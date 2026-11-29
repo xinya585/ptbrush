@@ -140,6 +140,12 @@ export default defineComponent({
             <el-footer class="app-footer" :height="isMobile ? '30px' : '34px'">
                 <div class="app-footer-meta">
                     <span v-if="version">PTBrush v{{ version }}</span>
+                    <a class="app-footer-link" href="https://t.me/+sfl6a3I76h45ZWQ1" target="_blank" rel="noopener" aria-label="Telegram 反馈群" title="Telegram 反馈群">
+                        <svg viewBox="0 0 24 24" aria-hidden="true">
+                            <path d="M21 4.5 3.2 11.4l5.6 2 2.1 6.1 3.2-3.7 5.4 4.1L21 4.5Z" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/>
+                            <path d="M8.8 13.4 18 7.2l-7.1 8.6" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+                        </svg>
+                    </a>
                 </div>
             </el-footer>
 
