@@ -164,6 +164,8 @@ class BaseSiteSpider(ABC):
             self.headers["user-agent"] = DEFAULT_UA
 
         self.timeout = float(self.options.get("timeout", 30))
+        if self.timeout < 0:
+            self.timeout = 0.0
         self.request_interval = float(self.options.get("request_interval", 3))
         self.retries = int(self.options.get("retries", 3))
         self.verify = bool(self.options.get("verify", True))
@@ -193,9 +195,13 @@ class BaseSiteSpider(ABC):
             for kw in re.split(r"[,，\n]", str(self.options.get("filter") or ""))
             if kw.strip()
         ]
-        # 代理开关：关掉时强制直连，不读容器的 HTTP_PROXY / HTTPS_PROXY
+        # 代理：站点开关打开时，上层会把系统设置里的全局代理拼成 proxy_url 注入
+        self.proxy_url = str(self.options.get("proxy_url") or "")
         self.use_proxy = bool(self.options.get("proxy", False))
         self._session.trust_env = self.use_proxy
+        if self.proxy_url:
+            self._session.proxies = {"http": self.proxy_url, "https": self.proxy_url}
+            self._session.trust_env = False
 
     # ---------------- 请求层 ---------------------------
 
@@ -232,7 +238,10 @@ class BaseSiteSpider(ABC):
 
     def fetch(self, url: str, method: str = "GET", data: Any = None, *args, **kwargs) -> requests.Response:
         """带重试和限速的请求。签名保持与老版本兼容。"""
-        kwargs.setdefault("timeout", (self.timeout, self.timeout))
+        kwargs.setdefault(
+            "timeout",
+            (self.timeout, self.timeout) if self.timeout > 0 else None,
+        )
         kwargs.setdefault("verify", self.verify)
         cookies = self.cookie_jar if self.cookie_jar else None
         last_error: Optional[Exception] = None

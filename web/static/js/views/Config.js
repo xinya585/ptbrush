@@ -32,6 +32,9 @@ function emptyForm() {
             // 名单留空时是否表示「一个都不参与」：只在关掉最后一个站点时才置 true，
             // 否则留空在旧语义里等于「全部参与」，唯一的开关会关掉又弹回来
             target_none: false,
+            // 多站点轮值：默认关闭，保持老配置「全部站点一起抓、按全局评分挑种」的行为
+            site_rotate_fetch: false,
+            site_rotate_download: false,
             // 对齐 MoviePilot 刷流：分享率控制、删种条件、选种增强、检查周期
             site_ratio_control: false,
             site_ratio_target: 2,
@@ -99,6 +102,8 @@ function stripPayload(form) {
             target_sites: (form.brush.target_sites || [])
                 .filter(k => form.sites.some(s => siteKey(s) === k)),
             target_none: !!form.brush.target_none,
+            site_rotate_fetch: !!form.brush.site_rotate_fetch,
+            site_rotate_download: !!form.brush.site_rotate_download,
             // ---- 对齐 MoviePilot 刷流的新增项 ----
             site_ratio_control: !!form.brush.site_ratio_control,
             site_ratio_target: Number(form.brush.site_ratio_target) || 0,
@@ -282,6 +287,8 @@ export default defineComponent({
                     base_url: site.base_url || '',
                     rss_url: site.rss_url || '',
                     cookie: site.cookie,
+                    api_key: site.api_key || '',
+                    proxy: !!site.proxy,
                     headers: site.headers,
                 });
                 if (res?.ok) ElMessage.success(res.message);
@@ -399,6 +406,24 @@ export default defineComponent({
                                 </div>
                                 <div class="field-help">
                                     开着的站点才会抓种、刷流；开关改动会立即保存。全部站点都打开时，新加的站点会自动加入；只打开部分站点时，新加的站点不会自动加入。
+                                </div>
+                            </el-form-item>
+                            <el-form-item label="抓种站点轮值">
+                                <div class="switch-row">
+                                    <el-switch v-model="form.brush.site_rotate_fetch" />
+                                    <span class="switch-hint">{{ form.brush.site_rotate_fetch ? '已开启：每轮只抓一个站，按顺序轮流' : '已关闭：每个周期抓全部站点' }}</span>
+                                </div>
+                                <div class="field-help">
+                                    同时开启 2 个以上站点时，每个抓种周期只抓一个站点，下一周期换下一个，降低多站同时请求的风控和频控压力。只开 1 个站时不受影响。修改后点右上角「保存」生效。
+                                </div>
+                            </el-form-item>
+                            <el-form-item label="下载位站点轮值">
+                                <div class="switch-row">
+                                    <el-switch v-model="form.brush.site_rotate_download" />
+                                    <span class="switch-hint">{{ form.brush.site_rotate_download ? '已开启：下载位按站点轮流分配' : '已关闭：按全局评分挑种' }}</span>
+                                </div>
+                                <div class="field-help">
+                                    同时开启 2 个以上站点时，每轮挑种按站点轮流取，避免某个高分站把并发位占满；多出来的位子每轮换站先拿。关闭则仍按全局评分竞争。修改后点右上角「保存」生效。
                                 </div>
                             </el-form-item>
                         </div>

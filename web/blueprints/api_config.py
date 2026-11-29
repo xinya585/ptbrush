@@ -64,6 +64,8 @@ def _serialize_brush(brush, sites=None) -> dict:
         "target_sites": normalize_target_sites(brush.target_sites, sites) if sites is not None else list(brush.target_sites or []),
         # 「一个都不参与」开关：留空名单 + True 表示不刷任何站点（旧配置留空仍等于全部参与）
         "target_none": bool(getattr(brush, "target_none", False)),
+        "site_rotate_fetch": bool(getattr(brush, "site_rotate_fetch", False)),
+        "site_rotate_download": bool(getattr(brush, "site_rotate_download", False)),
         # ---- 对齐 MoviePilot 刷流的新增项 ----
         "site_ratio_control": bool(getattr(brush, "site_ratio_control", False)),
         "site_ratio_target": getattr(brush, "site_ratio_target", 2.0),
@@ -209,6 +211,8 @@ def _payload_to_toml_dict(payload: ConfigPayload) -> dict:
         # 统一存域名：站点改成中文名之后选择项依然有效（同时剔除已删除的站点）
         "target_sites": normalize_target_sites(b.target_sites, sites_dict),
         "target_none": bool(getattr(b, "target_none", False)),
+        "site_rotate_fetch": bool(getattr(b, "site_rotate_fetch", False)),
+        "site_rotate_download": bool(getattr(b, "site_rotate_download", False)),
         # ---- 对齐 MoviePilot 刷流的新增项 ----
         "site_ratio_control": bool(b.site_ratio_control),
         "site_ratio_target": b.site_ratio_target,
@@ -559,6 +563,13 @@ def config_health():
             )
             if resolved == "mteam":
                 valid = valid or any(h.value for h in (s.headers or []))
+            elif resolved == "peergo":
+                # PeerGo：API Key 读账号/列表，Cookie 下种，两者都算有效凭证
+                valid = valid or bool(
+                    (getattr(s, "api_key", "") or "").strip()
+                    or (s.cookie or "").strip()
+                    or any(h.value for h in (s.headers or []))
+                )
             elif resolved == "nexusphp":
                 valid = valid or bool(s.base_url and (s.cookie or any(h.value for h in (s.headers or []))))
             elif resolved == "rss":
@@ -599,6 +610,10 @@ def test_site():
     base_url = (payload.base_url or (old_site.base_url if old_site else "") or "").strip()
     rss_url = (payload.rss_url or ((old_site.options or {}).get("rss_url") if old_site else "") or "").strip()
     site_type = (payload.type or (old_site.type if old_site else "") or "").strip()
+    # API Key：空或 *** 时沿用老配置；PeerGo / M-Team 测试拉种都靠它
+    api_key = _resolve_secret(
+        payload.api_key, (getattr(old_site, "api_key", "") or "") if old_site else ""
+    )
     options = dict(getattr(old_site, "options", None) or {})
     if base_url:
         options["base_url"] = base_url
@@ -612,6 +627,8 @@ def test_site():
             base_url=base_url,
             cookie=cookie,
             headers=headers,
+            api_key=api_key,
+            proxy=bool(payload.proxy),
             options=options,
         )
     except ValidationError as e:

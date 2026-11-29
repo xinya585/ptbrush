@@ -19,6 +19,7 @@ peewee==3.19.0
 pydantic==2.13.4
 pydantic-core==2.46.4
 pydantic-settings==2.14.2
+PySocks==1.7.1
 python-dotenv==1.2.2
 qbittorrent-api==2026.6.1
 requests==2.34.2

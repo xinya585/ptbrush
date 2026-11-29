@@ -1,20 +1,67 @@
-"""系统设置：CookieCloud 凭据 + Web 访问密码。
-
-配置备份功能已下线（不再生成快照、不提供下载与恢复），data/backups 目录也不再写入。
+"""系统设置：全局代理 + CookieCloud 凭据 + Web 访问密码。
 
 页面 `/security` 对应的接口：
 
-  GET    /api/security                      初始数据（CookieCloud 凭据不回填密码 + Web 登录状态）
+  GET    /api/security                      初始数据（全局代理、CookieCloud、Web 登录状态）
   PUT    /api/security/cookiecloud          只改 [cookiecloud] 段，不碰 brush / sites / downloaders
+  PUT    /api/security/proxy                只改 [proxy] 段
+  POST   /api/security/proxy/test           用当前填写的代理发一次测试请求
 """
+import time
+
+import requests
 from flask import Blueprint, jsonify, request
 
-from config.config import PTBrushConfig
+from config.config import PTBrushConfig, build_proxy_url
 from web.auth import is_login_required, login_required
 from web.config_io import atomic_write, read_raw
 from web.config_serializer import MASKED_SENTINEL
 
 api_security_bp = Blueprint("api_security", __name__)
+
+PROXY_TYPES = ("http", "https", "socks5", "socks5h")
+PROXY_TEST_URL = "https://www.cloudflare.com/cdn-cgi/trace"
+
+
+def _serialize_proxy(raw: dict) -> dict:
+    p = raw or {}
+    return {
+        "enabled": bool(p.get("enabled", False)),
+        "type": p.get("type", "http") or "http",
+        "host": p.get("host", "") or "",
+        "port": int(p.get("port", 0) or 0),
+        "username": p.get("username", "") or "",
+        # 同站点凭据一致：本机自用，密码明文回显方便核对和修改
+        "password": p.get("password", "") or "",
+    }
+
+
+def _validated_proxy(body: dict) -> dict:
+    enabled = bool(body.get("enabled", False))
+    proxy_type = (body.get("type") or "http").strip().lower()
+    host = (body.get("host") or "").strip()
+    try:
+        port = int(body.get("port") or 0)
+    except (TypeError, ValueError):
+        port = 0
+    username = (body.get("username") or "").strip()
+    password = body.get("password") or ""
+
+    if proxy_type not in PROXY_TYPES:
+        raise ValueError("代理类型只支持 HTTP / HTTPS / SOCKS5 / SOCKS5(远程DNS)")
+    if enabled or host or port:
+        if not host:
+            raise ValueError("请填写代理地址")
+        if not (0 < port <= 65535):
+            raise ValueError("代理端口必须是 1-65535")
+    return {
+        "enabled": enabled,
+        "type": proxy_type,
+        "host": host,
+        "port": port,
+        "username": username,
+        "password": password,
+    }
 
 
 def _serialize_cookiecloud(raw: dict) -> dict:
@@ -37,12 +84,85 @@ def get_security():
         PTBrushConfig()  # 能读通就说明 toml 本身没问题
     except Exception as e:
         return jsonify({"error": f"读取配置失败：{e}"}), 500
-    raw = read_raw().get("cookiecloud") or {}
+    raw = read_raw()
     return jsonify({
         # 以 toml 原文为准，避免 mask 逻辑把 password 变成 *** 之后看不出到底有没有设置
-        "cookiecloud": _serialize_cookiecloud(raw),
+        "proxy": _serialize_proxy(raw.get("proxy") or {}),
+        "cookiecloud": _serialize_cookiecloud(raw.get("cookiecloud") or {}),
         "web": {"login_required": is_login_required()},
     })
+
+
+@api_security_bp.route("/api/security/proxy", methods=["PUT"])
+@login_required
+def update_proxy():
+    body = request.get_json(silent=True) or {}
+    old = read_raw().get("proxy") or {}
+    if (body.get("password") or "") == MASKED_SENTINEL:
+        body["password"] = old.get("password", "") or ""
+    try:
+        proxy = _validated_proxy(body)
+    except ValueError as e:
+        return jsonify({"error": str(e)}), 400
+
+    raw = read_raw()
+    raw["proxy"] = proxy
+    try:
+        PTBrushConfig.model_validate(raw)
+    except Exception as e:
+        return jsonify({"error": f"配置校验失败：{e}"}), 400
+    try:
+        atomic_write(raw)
+    except Exception as e:
+        return jsonify({"error": f"保存失败：{e}"}), 500
+    return jsonify({
+        "ok": True,
+        "message": "代理配置已保存，打开站点开关后立即生效",
+        "proxy": _serialize_proxy(proxy),
+    })
+
+
+@api_security_bp.route("/api/security/proxy/test", methods=["POST"])
+@login_required
+def test_proxy():
+    body = request.get_json(silent=True) or {}
+    old = read_raw().get("proxy") or {}
+    if (body.get("password") or "") == MASKED_SENTINEL:
+        body["password"] = old.get("password", "") or ""
+    try:
+        proxy = _validated_proxy(body)
+    except ValueError as e:
+        return jsonify({"ok": False, "message": str(e)}), 200
+    if not proxy.get("enabled"):
+        return jsonify({"ok": False, "message": "全局代理未启用"}), 200
+    proxy_url = build_proxy_url(proxy)
+    if not proxy_url:
+        return jsonify({"ok": False, "message": "代理地址或端口不完整"}), 200
+
+    started = time.time()
+    try:
+        resp = requests.get(
+            PROXY_TEST_URL,
+            proxies={"http": proxy_url, "https": proxy_url},
+            timeout=(6, 12),
+            verify=False,
+        )
+        cost = int((time.time() - started) * 1000)
+        if resp.status_code >= 400:
+            return jsonify({"ok": False, "message": f"代理返回 HTTP {resp.status_code}"}), 200
+        ip = ""
+        for line in (resp.text or "").splitlines():
+            if line.startswith("ip="):
+                ip = line[3:].strip()
+                break
+        return jsonify({
+            "ok": True,
+            "message": f"代理可用，延迟 {cost} ms" + (f"，出口 IP {ip}" if ip else ""),
+            "latency": cost,
+            "ip": ip,
+        }), 200
+    except Exception as e:  # noqa: BLE001
+        return jsonify({"ok": False, "message": f"代理连接失败：{e}"}), 200
 
 
 @api_security_bp.route("/api/security/cookiecloud", methods=["PUT"])

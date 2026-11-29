@@ -15,7 +15,7 @@ import requests
 import urllib3
 from loguru import logger
 
-from config.config import SiteModel, site_domain_of, site_key
+from config.config import SiteModel, build_proxy_url, site_domain_of, site_key
 from ptsite import store as site_store
 from ptsite.throttle import (
     MAX_WAIT,
@@ -259,9 +259,19 @@ def _header_value(site: SiteModel, key: str) -> str:
 
 
 def _new_session(site: SiteModel) -> requests.Session:
-    """站点级会话：开了代理才读容器的 HTTP_PROXY，否则强制直连。"""
+    """站点级会话：站点开关打开时走系统设置里的全局代理，否则直连。"""
     sess = requests.Session()
-    sess.trust_env = bool(getattr(site, "proxy", False))
+    sess.trust_env = False
+    if bool(getattr(site, "proxy", False)):
+        try:
+            from config.config import PTBrushConfig
+
+            proxy_cfg = PTBrushConfig().proxy
+            proxy_url = build_proxy_url(proxy_cfg) if proxy_cfg and proxy_cfg.enabled else ""
+        except Exception:  # noqa: BLE001 - 配置读失败时按直连处理，不让刷新整站崩掉
+            proxy_url = ""
+        if proxy_url:
+            sess.proxies = {"http": proxy_url, "https": proxy_url}
     return sess
 
 
@@ -463,6 +473,46 @@ def _fetch_mteam(site: SiteModel, timeout: int = 20) -> Dict:
     }
 
 
+def _fetch_peergo(site: SiteModel, timeout: int = 20) -> Dict:
+    """PeerGo（rousi.pro 这类）：直接调 /api/v1/profile，Bearer API Key 鉴权。"""
+    base = _site_base(site)
+    if not base:
+        return {"ok": False, "message": "缺 base_url"}
+    key = (
+        (getattr(site, "api_key", "") or "")
+        or _header_value(site, "Authorization")
+        or (getattr(site, "token", "") or "")
+    ).strip()
+    if key.lower().startswith("bearer "):
+        key = key[7:].strip()
+    if not key:
+        return {
+            "ok": False,
+            "message": "PeerGo 站点需要 API Key：在站点设置里填「API Key」（用于读账号和种子列表），"
+            "再填 Cookie（用于下载种子）",
+        }
+    from ptsite.peergo import PeerGoSpider
+
+    spider = PeerGoSpider(
+        cookie=(site.cookie or "").strip(),
+        headers=list(getattr(site, "headers", None) or []),
+        site_name=site.name,
+        options={
+            "base_url": base,
+            "api_key": key,
+            "domain": _domain(site),
+            "timeout": timeout,
+            "verify": True,
+        },
+    )
+    try:
+        return spider.profile()
+    except Exception as e:  # noqa: BLE001
+        return {"ok": False, "message": str(e)[:160]}
+    finally:
+        spider.close()
+
+
 def fetch_site_profile(site: SiteModel, persist: bool = True) -> Dict:
     """抓单个站点的账号概览；失败不抛异常，返回 ok=False 与原因。"""
     started = time.time()
@@ -486,6 +536,8 @@ def fetch_site_profile(site: SiteModel, persist: bool = True) -> Dict:
     try:
         if stype == "mteam":
             data = _fetch_mteam(site)
+        elif stype == "peergo":
+            data = _fetch_peergo(site)
         elif stype == "rss":
             data = {"ok": False, "message": "RSS 订阅没有账号信息"}
         else:

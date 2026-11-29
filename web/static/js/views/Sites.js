@@ -45,7 +45,7 @@ function humanBytes(n) {
 function emptySite() {
     return {
         name: '',
-        type: 'nexusphp',
+        type: '',
         base_url: '',
         rss_url: '',
         cookie: '',
@@ -87,9 +87,10 @@ export default defineComponent({
 
         const modal = ref(false);
         const draft = ref(null);
-        // 解析器类型不再手选：有 API Key 就是 M-Team，否则 NexusPHP（RSS 站仍按 RSS 地址）
+        // 解析方式：默认自动推断（有 API Key 原本按 M-Team），也可以手动选 PeerGo 这类新站
         const isApiKeySite = computed(() => !!((draft.value && draft.value.api_key) || '').trim());
-        const autoTypeLabel = computed(() => (isApiKeySite.value ? 'M-Team 接口（按 API Key）' : 'NexusPHP（Cookie / RSS）'));
+        const TYPE_LABELS = { '': '自动（按凭证推断）', nexusphp: 'NexusPHP（Cookie）', mteam: 'M-Team（API Key）', peergo: 'PeerGo（API Key + Cookie）', rss: 'RSS 订阅' };
+        const typeLabel = computed(() => TYPE_LABELS[(draft.value && draft.value.type) || ''] || '自动（按凭证推断）');
         const oldDomain = ref('');
         const apiTab = ref('cookie');
         const limitPanel = ref(false);
@@ -99,6 +100,7 @@ export default defineComponent({
         const statusFilter = ref('all');
         const sortKey = ref('name');
         const menuKey = ref('');
+        const proxyBusy = ref('');
 
         const sortedSites = computed(() => {
             let arr = sites.value.slice();
@@ -331,8 +333,28 @@ export default defineComponent({
             }
         }
 
-        function openEdit(site) {
-            menuKey.value = '';
+        // 卡片代理按钮：只切换开关，不触发整站刷新
+        async function toggleProxy(site) {
+            if (proxyBusy.value) return;
+            const key = site.domain || site.name;
+            const next = !site.proxy;
+            proxyBusy.value = key;
+            try {
+                const res = await api.post(`${apiPath(key)}/proxy`, { proxy: next });
+                if (res && res.ok) {
+                    site.proxy = !!res.proxy;
+                    ElMessage.success(`${site.name} ${res.proxy ? '已开启' : '已关闭'}系统代理`);
+                } else {
+                    ElMessage.warning((res && res.message) || '代理开关保存失败');
+                }
+            } catch (e) {
+                ElMessage.error(e.message || '代理开关保存失败');
+            } finally {
+                proxyBusy.value = '';
+            }
+        }
+
+        function openEdit(site) {            menuKey.value = '';
             oldDomain.value = site.domain || '';
             pmIconFail.value = false;
             const aliases = downloaders.value.map(d => d.alias);
@@ -415,6 +437,8 @@ export default defineComponent({
         }
 
         function resolveType(d) {
+            const explicit = ((d && d.type) || '').trim().toLowerCase();
+            if (explicit && ['nexusphp', 'mteam', 'peergo', 'rss'].includes(explicit)) return explicit;
             const apiKey = ((d && d.api_key) || '').trim();
             if (apiKey) return 'mteam';
             const baseUrl = ((d && d.base_url) || '').trim();
@@ -435,8 +459,10 @@ export default defineComponent({
                 save_path: (d.save_path || '').trim(),
                 cookie: d.cookie || '',
                 api_key: d.api_key || '',
+                // proxy 是站点开关：打开后走系统设置里的全局代理
+                proxy: !!d.proxy,
                 token: d.token || '',
-                // proxy / public 已从界面下线，不上报，保存时沿用配置文件里的原值
+                // public 已从界面下线，不上报，保存时沿用配置文件里的原值
                 note: d.note || '',
                 limit_seconds: Number(d.limit_seconds) || 0,
                 limit_interval: Number(d.limit_interval) || 0,
@@ -464,6 +490,10 @@ export default defineComponent({
             }
             if (type === 'rss' && !(d.rss_url || '').trim()) {
                 ElMessage.warning('RSS 站必须填 RSS 地址');
+                return false;
+            }
+            if (type === 'peergo' && !(d.api_key || '').trim()) {
+                ElMessage.warning('PeerGo 站需要 API Key（读账号和种子列表），Cookie 用于下载种子');
                 return false;
             }
             if (d.base_url && !domainOf(d.base_url)) {
@@ -621,11 +651,11 @@ export default defineComponent({
         });
 
         return {
-            sites, siteTypes, isApiKeySite, autoTypeLabel, loading, refreshing, refreshingKey, saving, testing,
+            sites, siteTypes, isApiKeySite, typeLabel, loading, refreshing, refreshingKey, saving, testing,
             modal, draft, oldDomain, apiTab, limitPanel, pmIconFail,
-            keyword, statusFilter, sortKey, menuKey,
+            keyword, statusFilter, sortKey, menuKey, proxyBusy,
             sortedSites, counts, maxUp, maxDown,
-            load, refreshAll, refreshOne, openEdit, openNew, closeModal, toggleMenu,
+            load, refreshAll, refreshOne, openEdit, openNew, closeModal, toggleMenu, toggleProxy,
             libReport, libLoading, libText, libChanged, loadLib, syncLib,
             browse, statusMeta, statusTitle, upText, downText, ratioText, seedingText,
             initialOf, iconBroken, barStyle, domainOf, humanBytes,
@@ -696,20 +726,6 @@ export default defineComponent({
                     @click="openEdit(site)">
                     <div class="ptc-topline"></div>
 
-                    <div class="ptc-actions" @click.stop>
-                        <button class="ptc-action" title="浏览站点" @click="browse(site)">🌐</button>
-                        <button
-                            class="ptc-action"
-                            :class="{ spinning: refreshingKey === site.domain }"
-                            title="刷新这个站点"
-                            @click="refreshOne(site)">⟳</button>
-                        <button class="ptc-action" :class="{ active: menuKey === site.domain }" title="更多操作" @click="toggleMenu(site)">⋮</button>
-                        <div v-if="menuKey === site.domain" class="ptc-menu" @click.stop>
-                            <div class="ptc-menu-item" @click="openEdit(site)">编辑站点</div>
-                            <div class="ptc-menu-item danger" @click="removeSite(site)">删除站点</div>
-                        </div>
-                    </div>
-
                     <div class="ptc-head">
                         <div class="ptc-icon">
                             <img
@@ -719,10 +735,8 @@ export default defineComponent({
                             <span v-else class="ptc-icon-letter">{{ initialOf(site) }}</span>
                         </div>
                         <div class="ptc-title-wrap">
-                            <div class="ptc-title">{{ site.name }}</div>
-                            <div class="ptc-domain" :title="site.base_url || site.rss_url">{{ site.domain || site.base_url || '—' }}</div>
+                            <div class="ptc-title" :title="site.base_url || site.rss_url">{{ site.name }}</div>
                         </div>
-                        <span class="ptc-dot" :style="{ background: statusMeta(site).color }" :title="statusTitle(site)"></span>
                     </div>
 
                     <div class="ptc-metrics">
@@ -746,6 +760,58 @@ export default defineComponent({
                     <div v-if="site.message" class="ptc-msg" :class="{ 'ptc-msg-info': site.status !== 'error' }">
                         {{ site.message }}
                     </div>
+
+                    <div class="ptc-ops" @click.stop>
+                        <button class="ptc-op" title="在新标签页打开站点" @click="browse(site)">
+                            <svg class="ptc-op-icon" viewBox="0 0 24 24" aria-hidden="true">
+                                <path d="M14 4h6v6" />
+                                <path d="M20 4 11 13" />
+                                <path d="M18 14v4a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4" />
+                            </svg>
+                            <span>浏览</span>
+                        </button>
+                        <button
+                            class="ptc-op"
+                            :class="{ 'is-busy': refreshingKey === site.domain }"
+                            :disabled="refreshingKey === site.domain"
+                            title="刷新这个站点的账号数据"
+                            @click="refreshOne(site)">
+                            <svg class="ptc-op-icon" viewBox="0 0 24 24" aria-hidden="true">
+                                <path d="M20 11a8 8 0 1 0-1.3 5.2" />
+                                <path d="M20 4v7h-7" />
+                            </svg>
+                            <span>刷新</span>
+                        </button>
+                        <button
+                            class="ptc-op ptc-op-proxy"
+                            :class="{ on: site.proxy, 'is-busy': proxyBusy === site.domain }"
+                            :disabled="proxyBusy === site.domain"
+                            :title="site.proxy ? '已开启系统代理，点击关闭' : '已关闭系统代理，点击开启'"
+                            @click="toggleProxy(site)">
+                            <svg class="ptc-op-icon" viewBox="0 0 24 24" aria-hidden="true">
+                                <circle cx="12" cy="12" r="8.5" />
+                                <path d="M3.5 12h17" />
+                                <path d="M12 3.5c2.4 2.6 2.4 14.4 0 17M12 3.5c-2.4 2.6-2.4 14.4 0 17" />
+                            </svg>
+                            <span>代理</span>
+                        </button>
+                        <button class="ptc-op danger" title="删除站点" @click="removeSite(site)">
+                            <svg class="ptc-op-icon" viewBox="0 0 24 24" aria-hidden="true">
+                                <path d="M4 7h16" />
+                                <path d="M9 7V5h6v2" />
+                                <path d="M6.5 7l.9 13h9.2l.9-13" />
+                                <path d="M10 11v5M14 11v5" />
+                            </svg>
+                            <span>删除</span>
+                        </button>
+                        <button class="ptc-op" title="编辑站点" @click="openEdit(site)">
+                            <svg class="ptc-op-icon" viewBox="0 0 24 24" aria-hidden="true">
+                                <path d="M4 20h4l10-10-4-4L4 16v4z" />
+                                <path d="M13.5 6.5l4 4" />
+                            </svg>
+                            <span>编辑</span>
+                        </button>
+                    </div>
                 </div>
             </div>
 
@@ -767,7 +833,7 @@ export default defineComponent({
                             <span class="pm-badge" v-if="domainOf(draft.base_url) || domainOf(draft.rss_url)">
                                 域名键 {{ domainOf(draft.base_url) || domainOf(draft.rss_url) }}
                             </span>
-                            <span class="pm-badge" v-if="isApiKeySite">M-Team</span>
+                            <span class="pm-badge" v-if="isApiKeySite">{{ draft.type === 'peergo' ? 'PeerGo' : 'M-Team' }}</span>
                         </div>
                         <button class="pm-close" @click="closeModal">✕</button>
                     </div>
@@ -780,9 +846,20 @@ export default defineComponent({
                                 <div class="pm-help">名称会写进种子名，建好后尽量别再改；改成中文也不影响任何已存数据。</div>
                             </div>
                             <div class="pm-field">
-                                <div class="pm-label">解析方式（自动）</div>
-                                <div class="pm-auto-type">{{ autoTypeLabel }}</div>
-                                <div class="pm-help">不用手选：下面 API 页签填了 API Key 就走 M-Team 接口，否则按站点地址走 NexusPHP。</div>
+                                <div class="pm-label">解析方式</div>
+                                <el-select v-model="draft.type" placeholder="自动（按凭证推断）" style="width:100%;">
+                                    <el-option label="自动（按凭证推断）" value="" />
+                                    <el-option label="NexusPHP（Cookie）" value="nexusphp" />
+                                    <el-option label="M-Team（API Key）" value="mteam" />
+                                    <el-option label="PeerGo（API Key + Cookie）" value="peergo" />
+                                    <el-option label="RSS 订阅" value="rss" />
+                                </el-select>
+                                <div class="pm-help">
+                                    三种解析器：<br>
+                                    · NexusPHP：传统 PT 站，填站点地址 + 浏览器 Cookie；<br>
+                                    · M-Team：走 x-api-key 接口，只填 API Key；<br>
+                                    · PeerGo：新版 React 站（如 rousi.pro），API Key 读账号与种子列表，Cookie 用于下种，两条都填才完整。
+                                </div>
                             </div>
                         </div>
 
@@ -874,6 +951,14 @@ export default defineComponent({
                             </div>
                         </el-tab-pane>
                     </el-tabs>
+
+                    <div class="pm-limit-head">
+                        <el-switch v-model="draft.proxy" />
+                        <span class="pm-limit-head-text">使用系统代理</span>
+                    </div>
+                    <div class="pm-help" style="margin:-6px 0 10px 44px;">
+                        打开后本站的抓种、账号刷新与下载都走「系统设置 → 代理」里的全局代理；没配置全局代理时保持直连。
+                    </div>
 
                     <div class="pm-limit-head">
                         <el-switch v-model="limitPanel" />

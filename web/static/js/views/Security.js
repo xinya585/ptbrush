@@ -23,15 +23,54 @@ export default defineComponent({
         const loginRequired = ref(false);
         const tab = ref('settings');
 
+        // ---- 全局代理 ----
+        const proxyForm = ref({
+            enabled: false,
+            type: 'http',
+            host: '',
+            port: 7890,
+            username: '',
+            password: '',
+        });
+        const proxySaving = ref(false);
+        const proxyTesting = ref(false);
+
         async function load() {
             loading.value = true;
             try {
                 const res = await api.get('/api/security');
                 loginRequired.value = !!res?.web?.login_required;
+                if (res?.proxy) proxyForm.value = { ...proxyForm.value, ...res.proxy };
             } catch (e) {
                 ElMessage.error(e.message || '加载失败');
             } finally {
                 loading.value = false;
+            }
+        }
+
+        async function saveProxy() {
+            proxySaving.value = true;
+            try {
+                const res = await api.put('/api/security/proxy', proxyForm.value);
+                if (res?.proxy) proxyForm.value = { ...proxyForm.value, ...res.proxy };
+                ElMessage.success(res?.message || '代理配置已保存');
+            } catch (e) {
+                ElMessage.error(e.message || '保存失败');
+            } finally {
+                proxySaving.value = false;
+            }
+        }
+
+        async function testProxy() {
+            proxyTesting.value = true;
+            try {
+                const res = await api.post('/api/security/proxy/test', proxyForm.value);
+                if (res?.ok) ElMessage.success(res.message);
+                else ElMessage.error(res?.message || '代理不可用');
+            } catch (e) {
+                ElMessage.error(e.message || '测试失败');
+            } finally {
+                proxyTesting.value = false;
             }
         }
 
@@ -242,19 +281,12 @@ export default defineComponent({
 
         return {
             tab, loading, loginRequired, load,
+            proxyForm, proxySaving, proxyTesting, saveProxy, testProxy,
             exporting, importing, importDone, backupInfo,
             exportBackup, pickBackup, restartApp,
             nodeForm, nodeRows, nodeSaving, nodeProbing, deploy,
             saveNode, probeNodes,
             currentVersion, upd, checking, upgrading, updStatus, checkUpdate, upgradeNow,
-        };
-
-        return {
-            tab, loading, loginRequired, load,
-            exporting, importing, importDone, backupInfo,
-            exportBackup, pickBackup, restartApp,
-            nodeForm, nodeRows, nodeSaving, nodeProbing, portable,
-            saveNode, probeNodes,
         };
     },
     template: `
@@ -267,6 +299,56 @@ export default defineComponent({
 
             <el-tabs v-model="tab" class="settings-tabs">
                 <el-tab-pane label="常规设置" name="settings">
+                    <el-card shadow="hover" style="margin-bottom:16px;">
+                        <template #header>
+                            <div class="card-header-row">
+                                <strong>代理</strong>
+                                <span class="upd-badge">HTTP / SOCKS5</span>
+                            </div>
+                        </template>
+                        <div class="node-block">
+                            <div class="node-desc">
+                                这里配置全局代理服务器。站点配置里打开「使用代理」后，该站点的抓种、账号刷新和下载都会走这套代理；没打开的站点保持直连。
+                            </div>
+                            <div class="proxy-grid">
+                                <div class="proxy-item">
+                                    <span class="node-label">启用代理</span>
+                                    <el-switch v-model="proxyForm.enabled" />
+                                </div>
+                                <div class="proxy-item">
+                                    <span class="node-label">代理类型</span>
+                                    <el-select v-model="proxyForm.type" style="width:100%;">
+                                        <el-option label="HTTP" value="http" />
+                                        <el-option label="HTTPS" value="https" />
+                                        <el-option label="SOCKS5（本地 DNS）" value="socks5" />
+                                        <el-option label="SOCKS5（远程 DNS）" value="socks5h" />
+                                    </el-select>
+                                </div>
+                                <div class="proxy-item">
+                                    <span class="node-label">代理地址</span>
+                                    <el-input v-model="proxyForm.host" placeholder="127.0.0.1 或代理域名" clearable />
+                                </div>
+                                <div class="proxy-item">
+                                    <span class="node-label">端口</span>
+                                    <el-input-number v-model="proxyForm.port" :min="1" :max="65535" controls-position="right" style="width:100%;" />
+                                </div>
+                                <div class="proxy-item">
+                                    <span class="node-label">用户名（可选）</span>
+                                    <el-input v-model="proxyForm.username" placeholder="留空表示无认证" clearable />
+                                </div>
+                                <div class="proxy-item">
+                                    <span class="node-label">密码（可选）</span>
+                                    <el-input v-model="proxyForm.password" type="password" show-password placeholder="留空表示无认证" />
+                                </div>
+                            </div>
+                            <div class="node-save">
+                                <el-button type="primary" :loading="proxySaving" @click="saveProxy">保存代理</el-button>
+                                <el-button :loading="proxyTesting" @click="testProxy">测试代理</el-button>
+                                <span class="node-tip">保存后立即生效；测试会用当前填写的配置访问 Cloudflare 并回显出口 IP。</span>
+                            </div>
+                        </div>
+                    </el-card>
+
                     <div style="margin-bottom:16px;">
                         <PasswordCard :login-required="loginRequired" />
                     </div>

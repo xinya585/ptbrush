@@ -115,7 +115,7 @@ class SiteModel(BaseModel):
     api_key: Optional[str] = ""
     # 备用令牌：少数站点用 Authorization: Bearer <token> 而不是 API Key
     token: Optional[str] = ""
-    # 是否通过代理访问该站点（沿用容器的 HTTP_PROXY / HTTPS_PROXY 环境变量）
+    # 是否通过系统设置里的全局代理访问该站点
     proxy: bool = False
     # 本站排除关键词：种子名命中任意一个就跳过，逗号或换行分隔
     filter: str = ""
@@ -204,6 +204,43 @@ def _host_of(url: str) -> str:
         return netloc[4:] if netloc.startswith("www.") else netloc
     except Exception:
         return ""
+
+
+def build_proxy_url(source) -> str:
+    """
+    从全局代理配置（ProxyConfig 或字典）拼出 requests 用的代理地址。
+
+    支持 http / https / socks5 / socks5h；用户名密码会做 URL 编码。
+    没填或端口非法时返回空串。
+    """
+    from urllib.parse import quote
+
+    def _get(key: str, default: Any = "") -> Any:
+        if isinstance(source, dict):
+            value = source.get(key)
+        else:
+            value = getattr(source, key, default)
+        return default if value is None else value
+
+    proxy_type = str(_get("type") or _get("proxy_type") or "").strip().lower()
+    host = str(_get("host") or _get("proxy_host") or "").strip()
+    try:
+        port = int(_get("port") or _get("proxy_port") or 0)
+    except (TypeError, ValueError):
+        port = 0
+    if not proxy_type or not host or not (0 < port <= 65535):
+        return ""
+    scheme = {"socks5": "socks5", "socks5h": "socks5h", "http": "http", "https": "https"}.get(
+        proxy_type, "http"
+    )
+    username = str(_get("username") or _get("proxy_username") or "")
+    password = str(_get("password") or _get("proxy_password") or "")
+    auth = ""
+    if username:
+        auth = quote(username, safe="") + ":" + quote(password, safe="") + "@"
+    if ":" in host and not host.startswith("["):
+        host = f"[{host}]"  # IPv6 字面量
+    return f"{scheme}://{auth}{host}:{port}"
 
 
 def site_domain_of(url: str) -> str:
@@ -484,6 +521,13 @@ class BrushConfig(BaseModel):
     # 默认 False（保持老配置语义：留空=全部）。
     target_none: bool = False
 
+    # 多站点轮值（两个独立开关，默认关闭，老配置行为不变）：
+    # 抓种轮值：每个抓种周期只抓一个站点，按站点顺序轮流，降低多站同时请求的频控压力。
+    site_rotate_fetch: bool = False
+    # 下载位轮值：每一轮挑种按站点轮流分配下载位，避免高分站把并发位占满；
+    # 多出来的那个位子每轮换一个站，长期看各站拿到的槽位更平均。
+    site_rotate_download: bool = False
+
     # ---- 以下为对齐 MoviePilot 刷流的安全阀（新字段全部带默认值，老配置可直接加载）----
 
     # 站点分享率控制：参与站点的分享率达到目标就暂停新增，低于目标自动恢复
@@ -622,6 +666,17 @@ class UpdateConfig(BaseModel):
     download_node: str = "cf"
 
 
+class ProxyConfig(BaseModel):
+    """全局代理：站点里的「使用代理」开关打开后都走这一套。"""
+    enabled: bool = False
+    # http / https / socks5 / socks5h；socks5h 表示 DNS 也交给代理解析
+    type: str = "http"
+    host: str = ""
+    port: int = Field(default=0, ge=0, le=65535)
+    username: str = ""
+    password: str = ""
+
+
 class PTBrushConfig(BaseSettings):
     # 多下载器：[[downloaders]] 数组，每项带 alias 别名；站点按别名绑定
     downloaders: Optional[List[QBConfig]] = []
@@ -630,6 +685,7 @@ class PTBrushConfig(BaseSettings):
     sites: Optional[List[SiteModel]] = []
     brush: Optional[BrushConfig] = BrushConfig()
     web: Optional[WebConfig] = WebConfig()
+    proxy: Optional[ProxyConfig] = ProxyConfig()
     cookiecloud: Optional[CookieCloudConfig] = CookieCloudConfig()
     update: Optional[UpdateConfig] = UpdateConfig()
 

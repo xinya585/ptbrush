@@ -30,6 +30,10 @@ TYPE_ALIASES = {
     "rss": "rss",
     "rssfeed": "rss",
     "feed": "rss",
+    "peergo": "peergo",
+    "peer-go": "peergo",
+    "peer_go": "peergo",
+    "pg": "peergo",
 }
 
 # 给 Web 界面用的类型元数据
@@ -54,6 +58,17 @@ SITE_TYPE_META = [
         "default_name": "新站点",
         "default_headers": [],
     },
+    {
+        "value": "peergo",
+        "label": "PeerGo",
+        "description": "新版 React 站（如 rousi.pro）：API Key 读账号与种子列表，Cookie 用于下种，两条都要填",
+        "needs_cookie": True,
+        "needs_base_url": True,
+        "needs_rss_url": False,
+        "needs_api_key": True,
+        "default_name": "新站点",
+        "default_headers": [],
+    },
 ]
 
 
@@ -70,6 +85,7 @@ class TorrentFetch:
     # 放在类体里 import：此时 ptsite.base 已加载完，不会循环导入
     from ptsite.mteam import MTeamSpider
     from ptsite.nexusphp import NexusPhpSpider
+    from ptsite.peergo import PeerGoSpider
     from ptsite.rss import RssSpider
 
     # 老接口：按站点名找适配器（M-Team 老配置继续可用）
@@ -79,6 +95,7 @@ class TorrentFetch:
         "mteam": MTeamSpider,
         "nexusphp": NexusPhpSpider,
         "rss": RssSpider,
+        "peergo": PeerGoSpider,
     }
 
     def __init__(
@@ -132,7 +149,23 @@ class TorrentFetch:
         # 把站点级配置注入适配器：域名键、流控三元组、代理开关、排除关键词、备用令牌
         if site is not None and not isinstance(site, str):
             options.setdefault("domain", getattr(site, "domain", "") or "")
-            options.setdefault("proxy", bool(getattr(site, "proxy", False)))
+            use_proxy = bool(getattr(site, "proxy", False))
+            proxy_url = ""
+            if use_proxy:
+                try:
+                    from config.config import PTBrushConfig, build_proxy_url
+
+                    proxy_cfg = PTBrushConfig().proxy
+                    if proxy_cfg and getattr(proxy_cfg, "enabled", False):
+                        proxy_url = build_proxy_url(proxy_cfg)
+                except Exception as e:  # noqa: BLE001
+                    from loguru import logger
+
+                    logger.warning(f"读取全局代理配置失败，站点 {getattr(site, 'name', '')} 暂不走代理：{e}")
+            # 只有系统设置里启用了全局代理且地址有效，站点开关才真正生效
+            options["proxy"] = bool(proxy_url)
+            if proxy_url:
+                options["proxy_url"] = proxy_url
             options.setdefault("filter", getattr(site, "filter", "") or "")
             options.setdefault("limit_seconds", int(getattr(site, "limit_seconds", 0) or 0))
             options.setdefault("limit_interval", int(getattr(site, "limit_interval", 0) or 0))

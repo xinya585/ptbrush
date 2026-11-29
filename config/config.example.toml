@@ -52,6 +52,12 @@ exclude_hr = true
 # 免费种子剩余免费时间不足多少小时就不下载，0 表示不限制
 min_free_hours = 5
 
+# 多站点轮值（默认关闭，保持老行为）:
+# site_rotate_fetch = true：每个抓种周期只抓一个站，按站点顺序轮流
+# site_rotate_download = true：每一轮挑种按站点轮流分配下载位，避免高分站占满并发位
+site_rotate_fetch = false
+site_rotate_download = false
+
 
 # 下载器设置，仅支持 qBittorrent；可以配多个，用别名区分
 # 站点里的 downloader 字段填这里的别名，就表示该站点的种子推给这个下载器；
@@ -78,6 +84,17 @@ save_path = "/downloads"
 # username = "admin"
 # password = "xxxxxx"
 # save_path = "/downloads2"
+
+# 全局代理（可选）
+# 站点配置里打开「使用系统代理」后，该站点的抓种、账号刷新和下载都走这里。
+# type 支持 http / https / socks5 / socks5h（socks5h 表示 DNS 也交给代理解析）。
+[proxy]
+enabled = false
+type = "http"
+host = "127.0.0.1"
+port = 7890
+username = ""
+password = ""
 
 # 更新与下载节点
 # 检查更新时，CF / 海外两个节点并发拉版本清单，自动用最快的那份；

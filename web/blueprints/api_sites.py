@@ -429,6 +429,46 @@ def _raw_domain(item: dict) -> str:
     return site_domain_of(url) or ""
 
 
+@api_sites_bp.route("/api/sites/<path:key>/proxy", methods=["POST"])
+@login_required
+def sites_toggle_proxy(key: str):
+    """只翻转站点的「使用系统代理」开关，不触发账号刷新。
+
+    卡片上的代理按钮走这里：改完立刻返回，下一次抓种 / 刷新 / 下载自然按新开关走。
+    """
+    body = request.get_json(silent=True) or {}
+    value = bool(body.get("proxy", False))
+    site = _find_site(key)
+    if site is None:
+        return _bad_request(f"没有找到站点：{key}", 404)
+
+    raw = read_raw()
+    found = False
+    for item in raw.get("sites") or []:
+        if _raw_domain(item) == key or str(item.get("name") or "") == key:
+            item["proxy"] = value
+            found = True
+            break
+    if not found:
+        return _bad_request(f"配置里没有找到站点：{key}", 404)
+
+    try:
+        PTBrushConfig.model_validate(raw)
+    except Exception as e:  # noqa: BLE001
+        return _bad_request(f"配置校验失败：{e}", 400)
+    try:
+        atomic_write(raw)
+    except Exception as e:  # noqa: BLE001
+        return _bad_request(f"保存失败：{e}", 500)
+
+    logger.info(f"站点 {site.name}（{key}）代理开关 → {'开' if value else '关'}")
+    return jsonify({
+        "ok": True,
+        "proxy": value,
+        "message": f"{site.name} 已{'开启' if value else '关闭'}系统代理",
+    })
+
+
 @api_sites_bp.route("/api/sites/bulk-delete", methods=["POST"])
 @login_required
 def sites_bulk_delete():

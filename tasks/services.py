@@ -44,6 +44,19 @@ _WAIT_IDLE_SINCE: Dict[str, float] = {}
 # 两个任务读到的是同一份种子列表，同一个种子会被删两次、记两条记录。
 _DELETED_RECENT: Dict[str, float] = {}
 
+# 多站点轮值游标：抓种和下载位各用一套，记录下一轮从哪个站点开始。
+# 放模块级：BrushService / PtTorrentService 每轮都会重新 new，挂在实例上会每轮归零。
+_ROTATION_CURSOR: Dict[str, int] = {"fetch": 0, "download": 0}
+
+
+def _rotation_start(kind: str, count: int) -> int:
+    """取本轮轮值的起始下标，并把游标推进到下一轮。"""
+    if count <= 0:
+        return 0
+    start = int(_ROTATION_CURSOR.get(kind, 0)) % count
+    _ROTATION_CURSOR[kind] = (start + 1) % count
+    return start
+
 from loguru import logger
 from config.config import (
     PTBrushConfig,
@@ -125,6 +138,17 @@ class PtTorrentService():
             logger.info(
                 f"已按「参与刷流的站点」筛选：配置 {before} 个站点，本次只处理 {len(sites)} 个"
                 f"（{'、'.join(s.name for s in sites) or '无'}）"
+            )
+        # 抓种轮值：两个及以上站点时，每个抓种周期只抓一个站，按配置顺序轮流。
+        # 只影响「这一轮抓谁的种」，候选库里其它站的旧种子仍然可以参与下载位轮值。
+        rotate_fetch = bool(getattr(brush, "site_rotate_fetch", False))
+        if rotate_fetch and len(sites) > 1:
+            start = _rotation_start("fetch", len(sites))
+            total = len(sites)
+            sites = [sites[start]]
+            logger.info(
+                f"多站点抓种轮值：本轮只抓 {sites[0].name}"
+                f"（第 {start + 1}/{total} 个，共 {total} 个站点轮流）"
             )
         logger.info(
             f"开始抓取PT站点种子，准备处理{len(sites)}个站点"
@@ -978,16 +1002,38 @@ class BrushService():
             logger.info("「参与刷流的站点」一个都没开，本轮不挑种")
             return []
         target = {str(n) for n in (getattr(cfg, "target_sites", None) or []) if str(n).strip()}
-        query = TorrentDB.select().where(TorrentDB.brushed == False)  # noqa: E712
-        if target:
-            names = target_site_names(target, enabled_sites(self._config.sites or []))
-            if not names:
-                logger.warning("「参与刷流的站点」没匹配到任何站点，本次不挑种")
-                return []
-            query = query.where(TorrentDB.site.in_(names))
-        candidates = list(
-            query.order_by(TorrentDB.score.desc()).limit(pool_size)
-        )
+        all_sites = enabled_sites(self._config.sites or [])
+        names = target_site_names(target, all_sites)
+        if not names:
+            logger.warning("「参与刷流的站点」没匹配到任何已启用站点，本次不挑种")
+            return []
+
+        # 下载位轮值：按站点分别取候选池，再轮流取种。
+        # 不能只取全局 top N：高分站会把池子占满，其它站连进入筛选的机会都没有。
+        rotate_download = bool(getattr(cfg, "site_rotate_download", False)) and len(names) > 1
+        site_candidates: Dict[str, list] = {}
+        if rotate_download:
+            per_site_pool = max(count * 20, 120)
+            candidates = []
+            for name in names:
+                rows = list(
+                    TorrentDB.select()
+                    .where((TorrentDB.brushed == False) & (TorrentDB.site == name))  # noqa: E712
+                    .order_by(TorrentDB.score.desc())
+                    .limit(per_site_pool)
+                )
+                site_candidates[name] = rows
+                candidates.extend(rows)
+        else:
+            candidates = list(
+                TorrentDB.select()
+                .where(
+                    (TorrentDB.brushed == False)  # noqa: E712
+                    & (TorrentDB.site.in_(names))
+                )
+                .order_by(TorrentDB.score.desc())
+                .limit(pool_size)
+            )
         if not candidates:
             return []
 
@@ -1009,31 +1055,74 @@ class BrushService():
         # qB 里还没下完的同名种子（按站点归类），用于跨站同名保护
         unfinished = self._unfinished_titles_by_site()
 
-        selected_db = []
-        checked = 0
-        for row in candidates:
-            checked += 1
+        def _accept(row) -> tuple:
+            """按站点策略检查一个候选，返回 (是否合格, 不合格原因)。"""
             promotions, exclude_hr, min_free_hours = policies.get(row.site, fallback)
             if not filter_candidates([row], promotions, exclude_hr, min_free_hours):
-                reasons["促销/H&R/免费剩余时间不符"] = reasons.get("促销/H&R/免费剩余时间不符", 0) + 1
-                continue
+                return False, "促销/H&R/免费剩余时间不符"
             # 失败退避：上一轮加种失败过的候选，短期内不再重试，避免反复烧站点下载额度
             if self._in_backoff(row.site, row.torrent_id):
-                reasons["失败退避中"] = reasons.get("失败退避中", 0) + 1
-                continue
+                return False, "失败退避中"
             # 选种增强：包含/排除正则、体积区间、做种人数区间、发布时间区间
             ok, why = self._pass_extra_filters(row)
             if not ok:
-                reasons[why] = reasons.get(why, 0) + 1
-                continue
+                return False, why
             # 跨站同名未完成保护：别的站点正在下这个片子，先别重复下
             site_of_title = unfinished.get(str(row.name))
             if site_of_title and row.site not in site_of_title:
-                reasons["其他站点同名种子未下完"] = reasons.get("其他站点同名种子未下完", 0) + 1
-                continue
-            selected_db.append(row)
-            if len(selected_db) >= count:
-                break
+                return False, "其他站点同名种子未下完"
+            return True, ""
+
+        selected_db = []
+        checked = 0
+        if rotate_download:
+            # 每个站点先各自筛出至多 count 个合格候选，避免一个站把检查预算吃光
+            buckets: Dict[str, list] = {name: [] for name in names}
+            for name in names:
+                for row in site_candidates.get(name, []):
+                    if len(buckets[name]) >= count:
+                        break
+                    checked += 1
+                    ok, why = _accept(row)
+                    if not ok:
+                        reasons[why] = reasons.get(why, 0) + 1
+                        continue
+                    buckets[name].append(row)
+
+            # 按站点轮流取：每一轮每个站拿一个，多出来的位子下一轮换站先拿
+            start = _rotation_start("download", len(names))
+            order = names[start:] + names[:start]
+            while len(selected_db) < count:
+                moved = False
+                for name in order:
+                    if not buckets.get(name):
+                        continue
+                    selected_db.append(buckets[name].pop(0))
+                    moved = True
+                    if len(selected_db) >= count:
+                        break
+                if not moved:
+                    break
+
+            dist: Dict[str, int] = {}
+            for row in selected_db:
+                dist[row.site] = dist.get(row.site, 0) + 1
+            if dist:
+                logger.info(
+                    "多站点下载位轮值：本轮从 "
+                    + "、".join(f"{k} {v} 个" for k, v in dist.items())
+                    + f"（起始站点 {order[0]}）"
+                )
+        else:
+            for row in candidates:
+                checked += 1
+                ok, why = _accept(row)
+                if not ok:
+                    reasons[why] = reasons.get(why, 0) + 1
+                    continue
+                selected_db.append(row)
+                if len(selected_db) >= count:
+                    break
 
         # 只统计真正检查过的候选：选满即停，没看过的不能算成「被筛掉」
         self.last_stats = {
@@ -1043,6 +1132,8 @@ class BrushService():
             "added": 0,
             "added_items": [],
             "reasons": reasons,
+            "rotate_fetch": bool(getattr(cfg, "site_rotate_fetch", False)),
+            "rotate_download": rotate_download,
             "selected": [
                 {"name": r.name, "site": r.site, "size_gb": round((r.size or 0) / 1024 ** 3, 2)}
                 for r in selected_db
@@ -1358,6 +1449,8 @@ class BrushService():
             "pubtime": cfg.pubtime,
             "min_free_hours": cfg.min_free_hours,
             "exclude_hr": bool(cfg.exclude_hr),
+            "site_rotate_fetch": bool(getattr(cfg, "site_rotate_fetch", False)),
+            "site_rotate_download": bool(getattr(cfg, "site_rotate_download", False)),
             "target_sites": list(cfg.target_sites or []),
             # 界面显示用中文站名；target_sites 留域名键备查
             "target_site_names": self._target_site_labels(),

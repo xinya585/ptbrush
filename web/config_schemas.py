@@ -54,6 +54,9 @@ class BrushInput(BaseModel):
     target_sites: List[str] = []
     # 留空名单时是否表示「一个都不参与」：True 则不刷任何站点（只有少数站点时用来关掉最后一个）
     target_none: bool = False
+    # 多站点轮值：抓种侧每轮只抓一个站；下载侧按站点轮流分配并发位
+    site_rotate_fetch: bool = False
+    site_rotate_download: bool = False
 
     # ---- 对齐 MoviePilot 刷流的安全阀（全部带默认值，老前端不下发也不会报错）----
     site_ratio_control: bool = False
@@ -161,6 +164,8 @@ class SiteInput(BaseModel):
     user_agent: str = ""
     # 站点请求超时（秒），0 表示不限制（保存时写入 options.timeout）
     timeout: int = Field(default=15, ge=0, le=300)
+    # 是否走系统设置里的全局代理
+    proxy: bool = False
 
 
 class CookieCloudInput(BaseModel):
@@ -198,6 +203,10 @@ class TestSitePayload(BaseModel):
     base_url: str = ""
     rss_url: str = ""
     cookie: str = ""
+    # API Key（PeerGo / M-Team 这类走 API 的站需要；回传 *** 时后端保留旧值）
+    api_key: str = ""
+    # 测试连接也按站点的代理开关走全局代理
+    proxy: bool = False
     headers: List[HeaderInput] = []
 
 

@@ -1,0 +1,260 @@
+#!/usr/bin/env python
+# -*- encoding: utf-8 -*-
+"""
+PeerGo 站点适配器（rousi.pro 这类新版 PT 站）。
+
+和 NexusPHP / M-Team 都不一样：
+- 网页是 React 前端，数据走 /api/v1 的 JSON 接口
+- 账号 / 种子列表用个人 API Key：Authorization: Bearer pgk_xxx
+- 下种子只认网页登录态（__Host-peergo_session），API Key 请求下载接口会回
+  {"code":"web_session_required"}，所以站点配置里 API Key 和 Cookie 要一起填
+
+接口（2026-11 实测）：
+- GET /api/v1/profile             账号概览（上传/下载/分享率/做种与下载中）
+- GET /api/v1/torrents?page&page_size   最新种子列表（服务端会忽略 query / promotion 过滤）
+- GET /api/v1/torrents/{id}/download    种子文件（必须带 Cookie）
+"""
+from datetime import datetime, timedelta
+from time import sleep
+from typing import Any, Dict, Generator, List, Optional
+
+from loguru import logger
+
+from model import Torrent
+from ptsite import BaseSiteSpider
+from ptsite.base import human_size
+
+
+def _parse_iso(value: Any) -> Optional[datetime]:
+    """解析 PeerGo 的 ISO 时间（2026-11-29T03:09:28.97746Z），失败返回 None。"""
+    text = str(value or "").strip()
+    if not text:
+        return None
+    text = text.replace("Z", "+00:00")
+    try:
+        dt = datetime.fromisoformat(text)
+    except ValueError:
+        # 个别环境会带 7 位微秒，截到 6 位再试一次
+        try:
+            dt = datetime.fromisoformat(text[:26] + text[27:])
+        except ValueError:
+            return None
+    # 统一成本地 naive 时间，后续和 datetime.now() 比较时不会带时区
+    if dt.tzinfo is not None:
+        dt = dt.astimezone().replace(tzinfo=None)
+    return dt
+
+
+class PeerGoSpider(BaseSiteSpider):
+    TYPE = "peergo"
+    NAME = "PeerGo"
+    PAGE_SIZE = 100
+    #: 刷流每轮翻多少页最新种子；服务端不支持促销过滤，只能在本地筛
+    MAX_PAGES = 5
+    ERR_SNIPPET = 200
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.base_url = str(
+            self.options.get("base_url") or self.options.get("site_url") or ""
+        ).rstrip("/")
+        self.api_base = (self.base_url or "https://rousi.pro") + "/api/v1"
+        api_key = str(self.options.get("api_key") or "").strip()
+        if api_key:
+            self.headers["Authorization"] = f"Bearer {api_key}"
+        self.headers.setdefault("Accept", "application/json")
+
+    # ---------------- 请求层 ---------------------------
+
+    def _brief(self, text: str) -> str:
+        return " ".join((text or "").split())[: self.ERR_SNIPPET]
+
+    def _get_json(self, path: str, params: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+        """GET 一个 /api/v1 接口，返回 data；失败抛 RuntimeError（带服务端说明）。"""
+        url = f"{self.api_base}{path}"
+        resp = self.fetch(url, params=params or {})
+        text = resp.text or ""
+        try:
+            payload = resp.json()
+        except ValueError:
+            raise RuntimeError(
+                f"接口返回非 JSON（HTTP {resp.status_code}）：{self._brief(text)}"
+            )
+        if resp.status_code >= 400 or str(payload.get("code") or "0") not in ("0", ""):
+            message = payload.get("message") or payload.get("detail") or payload.get("title") or ""
+            raise RuntimeError(
+                f"接口拒绝（HTTP {resp.status_code} code={payload.get('code')}）：{message}"
+            )
+        return payload.get("data") or {}
+
+    # ---------------- 账号概览 ---------------------------
+
+    def profile(self) -> Dict[str, Any]:
+        data = self._get_json("/profile")
+        seeding = data.get("seeding_leeching_data") or {}
+        up = float(data.get("uploaded") or 0)
+        down = float(data.get("downloaded") or 0)
+        ratio_raw = data.get("ratio")
+        try:
+            ratio = float(str(ratio_raw).replace(",", "")) if ratio_raw not in (None, "") else None
+        except (TypeError, ValueError):
+            ratio = None
+        # 站点在零下载时会返回 999999 这种哨兵值，不能直接展示；按真实流量重算
+        if not ratio or ratio >= 999999:
+            ratio = round(up / down, 3) if down else 0
+        return {
+            "ok": True,
+            "username": str(data.get("username") or data.get("display_name") or ""),
+            # 等级文字（Lv.1）比数字好认，没有就退回数字
+            "user_level": str(data.get("level_text") or data.get("level") or ""),
+            "uploaded": human_size(up),
+            "downloaded": human_size(down),
+            "ratio": f"{ratio}",
+            "seeding": int(seeding.get("seeding_count") or 0),
+            "leeching": int(seeding.get("leeching_count") or 0),
+        }
+
+    # ---------------- 选种 ---------------------------
+
+    @staticmethod
+    def _promotion_of(item: Dict[str, Any]) -> str:
+        promo = item.get("promotion") or {}
+        if not promo.get("is_active"):
+            return "none"
+        until = _parse_iso(promo.get("until"))
+        if until and until < datetime.now():
+            return "none"
+        try:
+            down = float(promo.get("down_multiplier") if promo.get("down_multiplier") is not None else 1)
+            up = float(promo.get("up_multiplier") if promo.get("up_multiplier") is not None else 1)
+        except (TypeError, ValueError):
+            return "none"
+        if down == 0 and up >= 2:
+            return "free_2x"
+        if down == 0:
+            return "free"
+        if down <= 0.5:
+            return "half_down"
+        if up >= 2:
+            return "2x"
+        return "none"
+
+    def _promotion_allowed(self, promotion: str) -> bool:
+        if "all" in self.promotions:
+            return True
+        if promotion == "none":
+            return False
+        return promotion in self.promotions
+
+    def _free_end_time(self, item: Dict[str, Any], promotion: str) -> datetime:
+        promo = item.get("promotion") or {}
+        until = _parse_iso(promo.get("until"))
+        if until:
+            return until
+        # 列表接口的 promotion.until 恒为 null，单条详情接口才给精确到期时间。
+        # 免费/促销种数量很少，按需补查一次详情即可，失败再退回默认小时数。
+        if promotion != "none":
+            detail = self._detail(item.get("id"))
+            until = _parse_iso(((detail or {}).get("promotion") or {}).get("until"))
+            if until:
+                return until
+        # 站点没写截止时间的免费种：按全局默认小时数估，避免被当成永久免费
+        return datetime.now() + timedelta(hours=self.default_free_hours)
+
+    def _detail(self, torrent_id: Any) -> Dict[str, Any]:
+        """查单条种子详情；同一次运行内缓存，失败返回空。"""
+        key = str(torrent_id or "")
+        if not key:
+            return {}
+        cache = getattr(self, "_detail_cache", None)
+        if cache is None:
+            cache = self._detail_cache = {}
+        if key in cache:
+            return cache[key]
+        try:
+            data = self._get_json(f"/torrents/{key}")
+        except Exception as e:  # noqa: BLE001 - 详情失败不应影响刷流
+            logger.debug(f"[{self.site_name}] 查询种子 {key} 详情失败：{e}")
+            data = {}
+        cache[key] = data or {}
+        return cache[key]
+
+
+    def _to_torrent(self, item: Dict[str, Any], promotion: str) -> Torrent:
+        created = _parse_iso(item.get("created_at")) or datetime.now()
+        return Torrent(
+            id=int(item.get("id") or 0),
+            leechers=int(item.get("leechers") or 0),
+            seeders=int(item.get("seeders") or 0),
+            name=str(item.get("title") or ""),
+            created_time=created,
+            free_end_time=self._free_end_time(item, promotion),
+            size=int(item.get("size") or 0),
+            site=self.site_name,
+            promotion=promotion,
+            hit_and_run=bool(item.get("hit_and_run") or item.get("hr") or False),
+        )
+
+    def _list_page(self, page: int) -> Dict[str, Any]:
+        return self._get_json("/torrents", {"page": page, "page_size": self.PAGE_SIZE})
+
+    def free_torrents(self) -> Generator[Torrent, Torrent, Torrent]:
+        for page in range(1, self.MAX_PAGES + 1):
+            try:
+                data = self._list_page(page)
+            except RuntimeError as e:
+                logger.error(f"[{self.site_name}] 拉取种子列表失败（第 {page} 页）：{e}")
+                return
+            items = data.get("torrents") or []
+            if not items:
+                return
+            for item in items:
+                promotion = self._promotion_of(item)
+                if not self._promotion_allowed(promotion):
+                    continue
+                yield self._to_torrent(item, promotion)
+            total = int(data.get("total") or 0)
+            if total and page * self.PAGE_SIZE >= total:
+                return
+            sleep(1.5)
+
+    def search(self, keyword: str, limit: int = 60) -> List[Dict[str, Any]]:
+        """站内搜索：服务端的 query 过滤对 API Key 不生效，只能在最新列表里本地匹配。"""
+        kw = (keyword or "").strip().lower()
+        if len(kw) < 2:
+            return []
+        results: List[Dict[str, Any]] = []
+        for page in range(1, self.MAX_PAGES + 1):
+            try:
+                data = self._list_page(page)
+            except RuntimeError as e:
+                logger.warning(f"[{self.site_name}] 搜索「{kw}」第 {page} 页失败：{e}")
+                break
+            for item in data.get("torrents") or []:
+                text = f"{item.get('title') or ''} {item.get('subtitle') or ''}".lower()
+                if kw not in text:
+                    continue
+                size = int(item.get("size") or 0)
+                results.append({
+                    "id": item.get("id"),
+                    "name": item.get("title") or "",
+                    "subtitle": str(item.get("subtitle") or "").strip()[:220],
+                    "size": size,
+                    "size_text": human_size(size),
+                    "seeders": int(item.get("seeders") or 0),
+                    "leechers": int(item.get("leechers") or 0),
+                    "promotion": self._promotion_of(item),
+                    "hr": bool(item.get("hit_and_run") or item.get("hr") or False),
+                    "created": str(item.get("created_at") or "")[:16].replace("T", " "),
+                    "detail_url": f"{self.base_url}/torrents/{item.get('id')}",
+                })
+                if len(results) >= limit * 3:
+                    break
+            if len(results) >= limit * 3:
+                break
+            sleep(1.5)
+        results.sort(key=lambda x: x["seeders"], reverse=True)
+        return results[:limit]
+
+    def parse_torrent_link(self, torrent_id: str) -> str:
+        return f"{self.api_base}/torrents/{torrent_id}/download"
