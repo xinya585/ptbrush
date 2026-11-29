@@ -4,7 +4,7 @@ import { defineComponent } from 'vue';
  * 详单内容面板：嵌在「系统设置」页的「详单」页签里。
  *
  * 把「已实测适配」的站点摊开给用户看：站点、域名、列表页、实测到的免费 / 2X免费 数量、
- * 判定方式（列表 + 详情页双校验）。下面再说明覆盖有限，欢迎提交测试账号做适配，并给出联系方式。
+ * 判定方式（列表 + 详情页双校验）。下面再说明覆盖有限，欢迎通过 GitHub Issue 反馈站点适配问题。
  *
  * 页面是静态数据：站点适配情况由人工实测后写在这里，不依赖后端接口。
  */
@@ -23,6 +23,8 @@ const SITES = [
     { name: '观众', domain: 'audiences.me', type: 'NexusPHP', list: 'torrents.php', free: 78, free2x: 0, note: '无 spstate 筛选器，靠正文标记识别' },
     { name: '馒头', domain: 'zp.m-team.io', type: 'M-Team', list: 'api/search', free: 17, free2x: 0, note: '按 API discount 字段判定' },
     { name: '高清杜比', domain: 'uhddolby.com', type: 'NexusPHP', list: 'torrents.php', free: 73, free2x: 2, note: '标准标记，含 2X免费' },
+    { name: '肉丝', domain: 'rousi.pro', type: 'PeerGo', list: 'api/v1/torrents', free: 2, free2x: 0, note: 'PeerGo 接口，按 promotion 字段判定；下载种子需 Cookie' },
+    { name: '麒麟', domain: 'hdkyl.in', type: 'NexusPHP', list: 'torrents.php', free: 5, free2x: 0, note: '标准标记，列表与详情一致' },
 ];
 
 export default defineComponent({
@@ -54,17 +56,18 @@ export default defineComponent({
                 </template>
                 <div style="line-height:1.95;color:#4b5563;">
                     <p style="margin:0 0 8px;">
-                        PTBrush 的免费判定分两层：先在列表页按站点自己的促销标记识别（图标、class、文案各不相同），
-                        种子真的下载后，再定期回查详情页确认促销仍然存在；两层都对上，才算「已适配」。
+                        PTBrush 的促销识别按站点分别适配：先读列表页自己的促销标记（图标、class、文案各站不同），
+                        种子真正下载后再回查详情页，确认促销是否仍然有效。能稳定识别
+                        <el-tag size="small" type="success" effect="plain">免费</el-tag>
+                        <el-tag size="small" type="success" effect="plain">2X免费</el-tag>
+                        的站点才列入下表；2X上传、50%/30%下载和 1/3/14 日返还种不参与刷流。
                     </p>
                     <p style="margin:0 0 8px;">
-                        下表是实测跑通过的站点，共 {{ sites.length }} 个。每个站点都做过「列表判免费 / 详情判免费」的双向抽样核对，
-                        只认 <el-tag size="small" type="success" effect="plain">免费</el-tag>
-                        <el-tag size="small" type="success" effect="plain">2X免费</el-tag>，
-                        2X上传、50%下载、30%下载、1/3/14 日返还一律不抓。
+                        下表是已实际跑通并纳入维护的站点，共 {{ sites.length }} 个。核对以列表页和详情页能对上为准，
+                        不同站点、不同时间段的表现会有差异；表内数字是核对当天首页抽样，会随发种变化，不代表固定配额。
                     </p>
                     <p style="margin:0;">
-                        实测数字是核对当天的首页真实结果，会随站点发种变化，不代表固定配额。
+                        站点改版或促销规则调整后，适配结果可能变化，以最近一次实际核对为准。
                     </p>
                 </div>
             </el-card>
@@ -126,9 +129,6 @@ export default defineComponent({
                         </div>
                     </div>
                 </div>
-                <div class="field-help" style="margin-top:12px;">
-                    海豚（{{ maskDomain('dicmusic.com') }}）本轮没有参与核对，暂未列入。
-                </div>
             </el-card>
 
             <el-card shadow="hover">
@@ -139,23 +139,13 @@ export default defineComponent({
                     <p style="margin:0 0 8px;color:#1f2937;font-weight:600;">站点适配 / 抓取对不上</p>
                     <p style="margin:0 0 10px;">
                         一个人手上的站有限，做不到每个站都天生匹配。如果你的站没出现在上表，
-                        或者跑起来发现某一站「该抓的没抓到、不该抓的抓进来了」，把测试账号发给我，
-                        我用真实页面抓一次、把标记位置对上，适配好之后会补进这张表。
+                        或者跑起来发现某一站「该抓的没抓到、不该抓的抓进来了」，请到 GitHub 仓库的
+                        <a href="https://github.com/xinya585/ptbrush/issues" target="_blank" rel="noopener">Issues</a>
+                        里提交，附上站点地址、现象和复现步骤，方便按真实页面核对。
                     </p>
                     <p style="margin:0 0 10px;">
-                        需要提供：站点地址 + 账号密码（或者一份能用的 cookie）。只用于本地抓取测试，
-                        不会写进软件的默认配置，也不会拿去做别的事。
+                        涉及登录态的测试账号或完整 Cookie 不要直接贴在公开 Issue 里；需要时在 Issue 里先说明情况。
                     </p>
-                    <div class="verified-contact">
-                        <div class="verified-contact-item">
-                            <span class="verified-contact-label">邮箱</span>
-                            <a href="mailto:scyink@gmail.com">scyink@gmail.com</a>
-                        </div>
-                        <div class="verified-contact-item">
-                            <span class="verified-contact-label">电报群</span>
-                            <a href="https://t.me/+sfl6a3I76h45ZWQ1" target="_blank" rel="noopener">加入电报群</a>
-                        </div>
-                    </div>
 
                     <el-divider style="margin:22px 0 16px;" />
 
