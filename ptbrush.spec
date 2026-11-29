@@ -26,6 +26,8 @@ hiddenimports = [
     "flask_cors",
     "jsonpath",
     "tzlocal",
+    "socks",
+    "sockshandler",
     "jaraco",
     "jaraco.text",
     "jaraco.context",

@@ -119,9 +119,9 @@ def _site_payload(site, snapshot=None, statistic=None) -> dict:
         # ---- 运行数据（来自 SQLite，按 domain 关联）----
         "username": snap.get("username", ""),
         "user_level": snap.get("user_level", ""),
-        "uploaded": human_bytes(snap.get("upload")) if snap.get("upload") else "",
-        "downloaded": human_bytes(snap.get("download")) if snap.get("download") else "",
-        "ratio": ("%.3f" % snap["ratio"]) if snap.get("ratio") else "",
+        "uploaded": human_bytes(snap.get("upload")) if snap.get("upload") is not None else "",
+        "downloaded": human_bytes(snap.get("download")) if snap.get("download") is not None else "",
+        "ratio": ("%.3f" % snap["ratio"]) if snap.get("ratio") is not None else "",
         # 站点接口不给做种数时（馒头 member/profile 就没有）退回 qB 实际做种数
         "seeding": snap.get("seeding") or _qb_seed_stats().get(site.name, {}).get("seeding", 0),
         "leeching": snap.get("leeching", 0),
