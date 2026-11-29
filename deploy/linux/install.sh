@@ -79,7 +79,13 @@ esac
 [ "$PORT" -ge 1 ] && [ "$PORT" -le 65535 ] || die "端口超出范围：$PORT"
 
 if command -v ss >/dev/null 2>&1 && ss -ltn 2>/dev/null | awk '{print $4}' | grep -q ":$PORT$"; then
-    [ "$FORCE" -eq 1 ] || die "端口 $PORT 已被占用，换一个：--port 44446"
+    # 端口被现有 PTBrush 自己占用是升级的正常状态：下面会先 systemctl stop。
+    # 只有被别的程序占用才需要拒绝，避免误杀或换端口。
+    if systemctl is-active --quiet ptbrush 2>/dev/null; then
+        log "端口 $PORT 由现有 PTBrush 服务占用，升级时会先停止服务"
+    else
+        [ "$FORCE" -eq 1 ] || die "端口 $PORT 已被占用，换一个：--port 44446"
+    fi
 fi
 
 command -v systemctl >/dev/null 2>&1 || die "没有 systemd，无法注册开机自启；请用 tar 包手动运行"

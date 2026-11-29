@@ -703,7 +703,8 @@ def _apply_linux(pkg: Path) -> None:
     if not os.access(root, os.W_OK | os.X_OK):
         raise RuntimeError(
             f"安装目录 {root} 对当前用户不可写，无法在网页里替换。"
-            "请先执行一次 sudo bash /opt/ptbrush/install.sh --yes（数据不动），之后就能网页一键升级"
+            "请先执行一次 sudo chown -R ptbrush:ptbrush /opt/ptbrush/app（数据不动），"
+            "或 sudo bash /opt/ptbrush/install.sh --yes，之后就能网页一键升级"
         )
     if not os.environ.get("INVOCATION_ID"):
         raise RuntimeError("当前不是 systemd 托管运行，替换后不会自动重启；请用 sudo bash /opt/ptbrush/install.sh --yes 升级")

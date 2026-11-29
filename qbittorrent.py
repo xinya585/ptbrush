@@ -70,6 +70,9 @@ def _is_torrents_add_success(response) -> bool:
 
 class QBittorrent:
 
+    # 同一个下载器/分类/目标路径只提示一次，避免每次建客户端都刷日志
+    _category_mismatch_warned = set()
+
     def close(self):
         self.qb.auth_log_out()
 
@@ -247,8 +250,12 @@ class QBittorrent:
 
     def _create_category(self, category):
         """
-        分类不存在就创建；已存在则把分类的保存路径对齐到当前配置。
-        站点没单独填保存路径时，种子就是按分类路径落盘的，所以这里必须跟配置一致。
+        分类不存在就按配置路径创建。
+
+        分类已存在时**不再修改它的保存路径**：qB 4.3.9 会把部分分类路径在几秒内自动回退
+        （例如把 /var/lib/qbittorrent/downloads 回退成旧的 /home/admin/Downloads），
+        反复 editCategory 只会得到 409 “无法编辑分类”并每分钟刷日志。
+        现在加种一律显式传 save_path 且关闭 AutoTMM，分类路径是否陈旧不影响种子落盘。
         """
         try:
             save_path = self.default_save_path or str(Path(self.qb.app_default_save_path()) / "_ptbrush")
@@ -257,22 +264,31 @@ class QBittorrent:
             save_path = self.default_save_path
         if not save_path:
             return
+
         try:
             self.qb.torrents_create_category(name=category, save_path=save_path)
             return
         except qbittorrentapi.exceptions.Conflict409Error:
-            # 分类已存在，下面把路径改过来
             pass
+        except Exception as e:  # noqa: BLE001
+            logger.warning(f"创建 qB 分类 {category} 失败：{e}")
+            return
+
+        # 分类已存在：只核对，不修改，避免 qB 回退后无限重试
         try:
-            self.qb.torrents_edit_category(name=category, save_path=save_path)
-        except Exception as e:
-            logger.warning(f"分类 {category} 的保存路径没能改成 {save_path}：{e}")
-        # try:
-        #     self.qb.torrents_edit_category(name=category, save_path=save_path)
-        # except qbittorrentapi.exceptions.Conflict409Error:
-        #     # 路径冲突或不可访问
-        #     pass
-        # return None
+            current = (self.qb.torrents_categories().get(category) or {}).get("savePath", "")
+        except Exception:
+            current = ""
+        if str(current).rstrip("/") == str(save_path).rstrip("/"):
+            return
+
+        key = (self.qb_url, category, str(save_path).rstrip("/"))
+        if key not in type(self)._category_mismatch_warned:
+            type(self)._category_mismatch_warned.add(key)
+            logger.warning(
+                f"qB 分类 {category} 的保存路径是 {current or '默认目录'}，与配置 {save_path} 不一致；"
+                f"qB 会回退分类路径，PTBrush 加种时会显式指定保存路径，不影响下载目录"
+            )
 
     def download_torrent_url(
         self,
@@ -281,15 +297,17 @@ class QBittorrent:
         save_path: str = "",
     ) -> bool:
         """
-        加种。save_path 是站点级保存路径：填了就显式指定这个目录（同时关掉自动分类路径），
-        留空则跟随分类路径（= 下载器的默认保存路径）。
+        加种。保存路径优先级：站点级 save_path > 下载器默认 save_path > 跟随分类路径。
+
+        只要有一个明确路径，就一定显式传给 qB 并关闭 AutoTMM；不能依赖分类路径，
+        因为 qB 4.3.9 会把分类保存路径自动回退到旧目录，种子就会落到错误位置并报错。
 
         rename 不传：种子名保持 .torrent 里的原名，不再改成 "原名__meta.站点.id.endTime.时间"。
         注意 qB 的 rename 是「新名字」字符串参数（qbittorrentapi 签名 rename: str），
         传 False 会被当成字符串 "False" 直接改名（1.1.8 踩过这个坑），所以这里必须完全省略。
         站点、免费截止时间改为加种后按 infohash 记进数据库，转种到其他站点时文件名不会被污染。
         """
-        target = (save_path or "").strip()
+        target = (save_path or "").strip() or (self.default_save_path or "").strip()
         if target:
             res = self.qb.torrents_add(
                 torrent_files=torrent_content,
