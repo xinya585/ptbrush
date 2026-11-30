@@ -29,6 +29,10 @@ export default defineComponent({
             errMsg.value = '';
             try {
                 await api.post('/api/auth/login', { password: password.value });
+                const s = await api.get('/api/auth/state');
+                if (s.login_required && !s.authenticated) {
+                    throw new Error('浏览器没有保存登录状态，请允许本站 Cookie 后重试');
+                }
                 const from = new URLSearchParams(location.search).get('from') || '/dashboard';
                 window.location.replace(from);
             } catch (e) {

@@ -39,6 +39,10 @@ def create_app():
         secret = ensure_secret_key()
     app.config["SECRET_KEY"] = secret
     app.config["PERMANENT_SESSION_LIFETIME"] = timedelta(days=7)
+    # 避免和同域名下其它服务的通用 session Cookie 重名：浏览器会同时发送多个 session，
+    # Flask 取到旧的那个就会误判未登录，表现为“远程登录成功后又跳回登录页”。
+    app.config["SESSION_COOKIE_NAME"] = "ptbrush_session"
+    app.config["SESSION_COOKIE_SAMESITE"] = "Lax"
     # 静态资源走协商缓存（带 ETag/Last-Modified）：改了前端文件浏览器立刻拿到新版本，
     # 没改的时候仍然是 304，不会每次都全量下载
     app.config["SEND_FILE_MAX_AGE_DEFAULT"] = 0
