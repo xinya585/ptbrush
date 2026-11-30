@@ -203,6 +203,14 @@ data/
 **Q：换机器怎么迁移？**
 旧机器「系统设置 → 备份与恢复 → 导出备份」，新机器装好后「导入备份」再点「重启生效」。站点配置、下载器、CookieCloud 凭据、账号数据、缓存都会一起搬过去。
 
+**Q：忘记 Web 访问密码怎么办？**
+PTBrush 的 Web 密码没有做哈希，明文保存在 `data/config.toml` 的 `[web].password`。直接编辑这个文件即可，不需要重装：
+- Docker：宿主机挂载的 `data/config.toml`，也可在容器内查看 `docker exec <容器名> grep -A5 '^\[web\]' /app/data/config.toml`；
+- Linux 原生：`/var/lib/ptbrush/config.toml`；
+- Windows 便携版：程序目录下的 `data\config.toml`。
+
+把 `password = "旧密码"` 改成新密码，保存后重启 PTBrush：Docker 执行 `docker restart <容器名>`，Linux 执行 `sudo systemctl restart ptbrush`，Windows 退出托盘程序后重新打开。改完刷新页面重新登录。`password` 留空会关闭 Web 登录保护，公网环境不要留空。
+
 ## 版本
 
 统一用 `latest`，部署时不用写版本号，`latest` 始终指向最新构建。实际版本看页面左上角或 `GET /api/version`，`VERSION` 文件用于构建与 Windows 升级清单比对。
