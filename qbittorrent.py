@@ -36,7 +36,7 @@ class QBitorrentTorrent(BaseModel):
     dlspeed: int
     hash:str=""
     size:int=0
-    # ---- 删种条件要用的实时字段（对齐 MoviePilot 的 torrent_info）----
+    # ---- 删种条件要用的实时字段（qB 的 torrent_info）----
     progress: float = 0.0        # 下载进度 0~1
     ratio: float = 0.0           # 分享率
     seeding_time: int = 0        # 下载完成后已做种多少秒
@@ -116,6 +116,19 @@ class QBittorrent:
             upspeed=result.up_info_speed,
             dlspeed=result.dl_info_speed
         )
+
+    def count_torrents(self) -> int:
+        """分类里实际有多少个种子（直接问 qB，和 qB 界面上的分类计数一致）。
+
+        `torrents` 属性会拿数据库补站点/免费期，对不上库的种子会被跳过，
+        所以它只适合做刷流管理，不适合拿来当「分类总数」展示。
+        """
+        try:
+            data = self.qb.torrents_info(category=self.category).data
+        except Exception as e:  # noqa: BLE001
+            logger.warning(f"统计 qB 分类 {self.category} 种子数失败: {e}")
+            raise
+        return sum(1 for i in data if i.get("hash"))
 
     @property
     def torrents(self) -> List[QBitorrentTorrent]:
@@ -199,7 +212,7 @@ class QBittorrent:
 
             progress = float(i.get('progress') or 0)
             ratio = float(i.get('ratio') or 0)
-            # 完成判定用真实进度，比 completion_on 更贴近实际（对齐 MoviePilot）
+            # 完成判定用真实进度，比 completion_on 更贴近实际
             completed = progress >= 1 if progress else completion_on > 0
             total_size = i.get('total_size') or size
             state = i.get('state') or ''
@@ -399,7 +412,7 @@ class QBittorrent:
     def reannounce(self, hashes: List[str]) -> bool:
         """
         删除前先重新汇报一次：让站点尽快记下这一轮的做种数据，
-        避免刚做够时长/分享率就删、站点那边还没统计到。对齐 MoviePilot 的做法。
+        避免刚做够时长/分享率就删、站点那边还没统计到。
         """
         if not hashes:
             return True

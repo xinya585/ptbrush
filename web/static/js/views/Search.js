@@ -190,6 +190,15 @@ export default defineComponent({
 
         const onCount = computed(() => siteList.value.filter(s => flagOf(s)).length);
 
+        // 走接口取数的站点给一个类型标签，鼠标悬停能看到鉴权方式
+        const API_TAGS = {
+            mteam: { text: 'API', tip: 'x-api-key 接口取种子' },
+            peergo: { text: 'API', tip: 'API Key 读列表，Cookie 下种' },
+        };
+        function apiTag(site) {
+            return API_TAGS[String(site.type || '').toLowerCase()] || null;
+        }
+
         async function loadSettings() {
             try {
                 const data = await api.get('/api/search/settings');
@@ -428,7 +437,7 @@ export default defineComponent({
             showRes, resLoading, resData, resError, resTarget, openResources, downloadTorrent, promoLabel, promoClass,
             resView, resSort, resFilter, toggleResFilter, isResFilterOn, resetResFilters, resFilterActive,
             backFromRes, retryRes,
-            flagOf, toggleSite, setAll, posterUrl, backdropUrl, ytThumb, personUrl, hideThumb, typeLabel, doSearch,
+            flagOf, apiTag, toggleSite, setAll, posterUrl, backdropUrl, ytThumb, personUrl, hideThumb, typeLabel, doSearch,
             select, openItem, openDetail, saveSettings, loadSettings, loadSites,
         };
     },
@@ -494,8 +503,7 @@ export default defineComponent({
                     <div v-for="s in siteList" :key="s.key || s.domain" class="site-toggle-row">
                         <div class="site-toggle-main">
                             <strong class="site-toggle-name">{{ s.name }}</strong>
-                            <span class="site-toggle-domain">{{ s.key || s.domain }}</span>
-                            <el-tag v-if="s.type === 'mteam'" size="small" type="warning">API</el-tag>
+                            <el-tag v-if="apiTag(s)" size="small" type="warning" :title="apiTag(s).tip">{{ apiTag(s).text }}</el-tag>
                         </div>
                         <el-switch :model-value="flagOf(s)" @change="toggleSite(s, $event)" />
                     </div>

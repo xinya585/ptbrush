@@ -247,7 +247,7 @@ def site_domain_of(url: str) -> str:
     """
     把一个地址归一成站点域名键。
 
-    规则跟 MoviePilot 的 extract_domain 对齐：
+    域名提取规则：
     - 去掉 scheme、去掉末尾路径、去掉端口、去掉 www.
     - 域名标签 ≤3 段时取末两段（pt.example.com -> example.com，zp.m-team.io -> m-team.io）
     - 超过 3 段原样保留（避免把 a.b.c.d 这种真多级域名切错）
@@ -528,7 +528,7 @@ class BrushConfig(BaseModel):
     # 多出来的那个位子每轮换一个站，长期看各站拿到的槽位更平均。
     site_rotate_download: bool = False
 
-    # ---- 以下为对齐 MoviePilot 刷流的安全阀（新字段全部带默认值，老配置可直接加载）----
+    # ---- 刷流安全阀（新字段全部带默认值，老配置可直接加载）----
 
     # 站点分享率控制：参与站点的分享率达到目标就暂停新增，低于目标自动恢复
     site_ratio_control: bool = False

@@ -58,7 +58,7 @@ class BrushInput(BaseModel):
     site_rotate_fetch: bool = False
     site_rotate_download: bool = False
 
-    # ---- 对齐 MoviePilot 刷流的安全阀（全部带默认值，老前端不下发也不会报错）----
+    # ---- 刷流安全阀（全部带默认值，老前端不下发也不会报错）----
     site_ratio_control: bool = False
     site_ratio_target: float = Field(default=2.0, gt=0)
     seed_time: float = Field(default=12, ge=0)

@@ -16,6 +16,7 @@ export default defineComponent({
         });
         const torrents = ref([]);
         const totalActive = ref(0);
+        const managedCount = ref(null);
         const statsConfigured = ref(true);
         const statsStale = ref(false);
         const health = ref({ ok: true, missing: [] });
@@ -28,10 +29,26 @@ export default defineComponent({
                 Object.assign(stats, data.status);
                 torrents.value = data.torrents;
                 totalActive.value = data.total_active;
+                managedCount.value = typeof data.total_managed === 'number' ? data.total_managed : null;
             } catch (e) {
                 console.error('加载统计数据出错:', e);
             }
         }
+
+        // 五块状态卡：数字统一走 LED 面板
+        const statCards = computed(() => [
+            { label: '上传速度', unit: 'MiB/s', val: formatSpeed(stats.upspeed) },
+            { label: '下载速度', unit: 'MiB/s', val: formatSpeed(stats.dlspeed) },
+            { label: '活跃种子数', unit: '', val: totalActive.value },
+            {
+                label: '管理种子',
+                unit: '个',
+                val: managedCount.value === null || managedCount.value === undefined
+                    ? '—'
+                    : String(managedCount.value),
+            },
+            { label: '剩余空间', unit: 'GiB', val: formatGiB(stats.free_space) },
+        ]);
 
         // ---- 免费期监控：剩余多久、是否已结束 ----
         function parseFreeTime(str) {
@@ -301,6 +318,8 @@ export default defineComponent({
             statsStale,
             torrents,
             totalActive,
+            managedCount,
+            statCards,
             health,
             reportView,
             formatBytes,
@@ -355,22 +374,15 @@ export default defineComponent({
                 title="下载器状态已过期"
                 :description="'最近一次采样是 ' + (stats.timestamp || '未知时间') + '，已超过 15 分钟没有更新。连接恢复后会自动刷新。'" />
 
-            <el-row v-if="statsConfigured" :gutter="16">
-                <el-col :xs="12" :sm="6" v-for="card in [
-                    { label: '上传速度', unit: 'MiB/s', val: formatSpeed(stats.upspeed) },
-                    { label: '下载速度', unit: 'MiB/s', val: formatSpeed(stats.dlspeed) },
-                    { label: '活跃种子数', unit: '', val: totalActive },
-                    { label: '剩余空间', unit: 'GiB', val: formatGiB(stats.free_space) }
-                ]" :key="card.label">
-                    <el-card class="stat-card" shadow="hover">
-                        <div class="stat-value">{{ card.val }}</div>
-                        <div class="stat-label">
-                            {{ card.label }}
-                            <span class="speed-unit" v-if="card.unit">({{ card.unit }})</span>
-                        </div>
-                    </el-card>
-                </el-col>
-            </el-row>
+            <div v-if="statsConfigured" class="stat-grid">
+                <el-card v-for="card in statCards" :key="card.label" class="stat-card" shadow="hover">
+                    <div class="stat-value stat-led">{{ card.val }}</div>
+                    <div class="stat-label">
+                        {{ card.label }}
+                        <span class="speed-unit" v-if="card.unit">({{ card.unit }})</span>
+                    </div>
+                </el-card>
+            </div>
 
             <el-card v-if="!statsConfigured" class="stat-card" shadow="hover" style="margin-bottom:16px;">
                 <div style="display:flex;align-items:center;justify-content:space-between;gap:16px;flex-wrap:wrap;">

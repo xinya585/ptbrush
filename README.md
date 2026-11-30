@@ -1,6 +1,6 @@
 # PTBrush
 
-一个自用的 PT 站点刷流工具：Flask 后端 + Vue 3 / Element Plus 前端，提供 Linux 原生二进制（不依赖 Docker）和 Docker 镜像两种运行方式。按 MoviePilot 的站点管理与刷流思路重写，支持多站点、多下载器、免费种筛选、自动删种和可视化仪表盘。
+一个自用的 PT 站点刷流工具：Flask 后端 + Vue 3 / Element Plus 前端，提供 Linux 原生二进制（不依赖 Docker）和 Docker 镜像两种运行方式。支持多站点、多下载器、免费种筛选、自动删种和可视化仪表盘。
 
 - Linux 安装包：`ptbrush-linux-amd64.tar.gz`（GitHub Releases，原生二进制）
 - 镜像：`xinya585/ptbrush:latest`（统一用 latest，不指定版本号）

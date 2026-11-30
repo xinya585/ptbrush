@@ -1,17 +1,35 @@
 """快速开始与刷流参数套餐接口。
 
-策略页和规则引擎已经移除，这里只保留：
-  GET  /api/presets               套餐列表
-  POST /api/presets/<id>/preview  参数差异预览
-  POST /api/presets/<id>/import   应用参数
-  GET  /api/quickstart/summary    快速开始状态
+  GET  /api/presets                        套餐列表（含三个自定义位）
+  POST /api/presets/<id>/preview           参数差异预览
+  POST /api/presets/<id>/import            应用参数
+  POST /api/presets/custom/<slot>/save     把当前刷流参数写入自定义位
+  POST /api/presets/custom/<slot>/rename   修改自定义套餐名称
+  GET  /api/presets/custom/<slot>/export   导出可分享的自定义套餐
+  POST /api/presets/custom/<slot>/import   从分享文件导入到自定义位
+  DELETE /api/presets/custom/<slot>        清空自定义位
+  GET  /api/quickstart/summary             快速开始状态
 """
-from flask import Blueprint, jsonify
+from flask import Blueprint, jsonify, request
 
-from config.config import PTBrushConfig
+from config.config import BrushConfig, PTBrushConfig
 from web.auth import login_required
-from web.preset_config import GROUPS, apply_preset, matching_preset_id, preview_preset
-from web.presets import get_preset, preset_list
+from web.preset_config import (
+    GROUPS,
+    apply_preset,
+    matching_preset_id,
+    preview_preset,
+    snapshot_current_brush,
+)
+from web.presets import (
+    CUSTOM_SLOT_COUNT,
+    clear_custom_preset,
+    export_custom_preset,
+    get_preset,
+    preset_list,
+    rename_custom_preset,
+    save_custom_preset,
+)
 
 api_quickstart_bp = Blueprint("api_quickstart", __name__)
 
@@ -29,7 +47,7 @@ def api_presets():
 def api_preset_preview(preset_id):
     pack = get_preset(preset_id)
     if not pack:
-        return jsonify({"error": "套餐不存在"}), 404
+        return jsonify({"error": "套餐不存在，或自定义位还没有保存参数"}), 404
     return jsonify(preview_preset(pack, PTBrushConfig()))
 
 
@@ -38,8 +56,109 @@ def api_preset_preview(preset_id):
 def api_preset_import(preset_id):
     pack = get_preset(preset_id)
     if not pack:
-        return jsonify({"error": "套餐不存在"}), 404
+        return jsonify({"error": "套餐不存在，或自定义位还没有保存参数"}), 404
     return jsonify(apply_preset(pack))
+
+
+@api_quickstart_bp.route("/api/presets/custom/<int:slot>/save", methods=["POST"])
+@login_required
+def api_custom_preset_save(slot):
+    if slot < 1 or slot > CUSTOM_SLOT_COUNT:
+        return jsonify({"error": "自定义位不存在"}), 404
+    payload = request.get_json(silent=True) or {}
+    name = str(payload.get("name") or "").strip()
+    brush = snapshot_current_brush()
+    try:
+        BrushConfig.model_validate(brush)
+    except Exception as exc:  # noqa: BLE001
+        return jsonify({"error": f"当前刷流配置不合法，未保存：{exc}"}), 400
+    try:
+        pack = save_custom_preset(slot, name, brush)
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 400
+    return jsonify({
+        "ok": True,
+        "preset": {
+            "id": pack["id"],
+            "name": pack["name"],
+            "slot": pack["slot"],
+            "updated_at": pack["updated_at"],
+        },
+    })
+
+
+@api_quickstart_bp.route("/api/presets/custom/<int:slot>/rename", methods=["POST"])
+@login_required
+def api_custom_preset_rename(slot):
+    if slot < 1 or slot > CUSTOM_SLOT_COUNT:
+        return jsonify({"error": "自定义位不存在"}), 404
+    payload = request.get_json(silent=True) or {}
+    try:
+        pack = rename_custom_preset(slot, payload.get("name"))
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 400
+    return jsonify({
+        "ok": True,
+        "preset": {
+            "id": pack["id"],
+            "name": pack["name"],
+            "slot": pack["slot"],
+            "updated_at": pack["updated_at"],
+        },
+    })
+
+
+@api_quickstart_bp.route("/api/presets/custom/<int:slot>/export", methods=["GET"])
+@login_required
+def api_custom_preset_export(slot):
+    if slot < 1 or slot > CUSTOM_SLOT_COUNT:
+        return jsonify({"error": "自定义位不存在"}), 404
+    payload = export_custom_preset(slot)
+    if not payload:
+        return jsonify({"error": "这个自定义位还没有保存参数"}), 404
+    return jsonify(payload)
+
+
+@api_quickstart_bp.route("/api/presets/custom/<int:slot>/import", methods=["POST"])
+@login_required
+def api_custom_preset_import(slot):
+    if slot < 1 or slot > CUSTOM_SLOT_COUNT:
+        return jsonify({"error": "自定义位不存在"}), 404
+    payload = request.get_json(silent=True) or {}
+    name = str(payload.get("name") or "").strip()
+    raw = payload.get("brush")
+    if not name:
+        return jsonify({"error": "套餐名称不能为空"}), 400
+    if not isinstance(raw, dict):
+        return jsonify({"error": "文件里没有刷流参数"}), 400
+    allowed = set(snapshot_current_brush().keys())
+    missing = sorted(allowed - set(raw.keys()))
+    if missing:
+        return jsonify({"error": f"文件缺少 {len(missing)} 项刷流参数，无法导入"}), 400
+    brush = {key: raw[key] for key in allowed}
+    try:
+        BrushConfig.model_validate(brush)
+    except Exception as exc:  # noqa: BLE001
+        return jsonify({"error": f"自定义套餐参数不合法：{exc}"}), 400
+    pack = save_custom_preset(slot, name, brush, source="import")
+    return jsonify({
+        "ok": True,
+        "preset": {
+            "id": pack["id"],
+            "name": pack["name"],
+            "slot": pack["slot"],
+            "updated_at": pack["updated_at"],
+        },
+    })
+
+
+@api_quickstart_bp.route("/api/presets/custom/<int:slot>", methods=["DELETE"])
+@login_required
+def api_custom_preset_clear(slot):
+    if slot < 1 or slot > CUSTOM_SLOT_COUNT:
+        return jsonify({"error": "自定义位不存在"}), 404
+    clear_custom_preset(slot)
+    return jsonify({"ok": True})
 
 
 @api_quickstart_bp.route("/api/quickstart/summary", methods=["GET"])

@@ -1,4 +1,4 @@
-"""站点管理接口（对齐 MoviePilot 的 site 模块）。
+"""站点管理接口。
 
 三层数据分工：
 - 配置：config.toml 的 [[sites]]，由 web.site_store 做单站增删改（不再整份覆盖）
@@ -333,7 +333,7 @@ def sites_update():
 
 
 def _sync_references(domain: str, name: str) -> None:
-    """删站点后清掉引用：刷流选择项里如果有它，一并剔除（对齐 MoviePilot 的引用清理）。"""
+    """删站点后清掉引用：刷流选择项里如果有它，一并剔除（引用清理）。"""
     raw = read_raw()
     brush = dict(raw.get("brush") or {})
     targets = list(brush.get("target_sites") or [])

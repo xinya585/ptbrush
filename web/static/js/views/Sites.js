@@ -817,9 +817,9 @@ export default defineComponent({
 
             <div v-if="modal" class="pt-modal-mask" @click.self="closeModal">
                 <div class="pt-modal" v-if="draft">
-                    <div class="pm-head">
-                        <div class="pm-head-left">
-                            <div class="ptc-icon pm-icon">
+                    <div class="st-head">
+                        <div class="st-head-left">
+                            <div class="ptc-icon st-icon">
                                 <img
                                     v-if="oldDomain && !pmIconFail"
                                     :src="'/api/sites/icon?domain=' + oldDomain"
@@ -827,26 +827,26 @@ export default defineComponent({
                                 <span v-else class="ptc-icon-letter">{{ (draft.name || '新').slice(0, 2).toUpperCase() }}</span>
                             </div>
                             <div>
-                                <div class="pm-title">{{ oldDomain ? '编辑站点' : '新增站点' }}</div>
-                                <div class="pm-sub">{{ draft.name || '未命名站点' }}</div>
+                                <div class="st-title">{{ oldDomain ? '编辑站点' : '新增站点' }}</div>
+                                <div class="st-sub">{{ draft.name || '未命名站点' }}</div>
                             </div>
-                            <span class="pm-badge" v-if="domainOf(draft.base_url) || domainOf(draft.rss_url)">
+                            <span class="st-badge" v-if="domainOf(draft.base_url) || domainOf(draft.rss_url)">
                                 域名键 {{ domainOf(draft.base_url) || domainOf(draft.rss_url) }}
                             </span>
-                            <span class="pm-badge" v-if="isApiKeySite">{{ draft.type === 'peergo' ? 'PeerGo' : 'M-Team' }}</span>
+                            <span class="st-badge" v-if="isApiKeySite">{{ draft.type === 'peergo' ? 'PeerGo' : 'M-Team' }}</span>
                         </div>
-                        <button class="pm-close" @click="closeModal">✕</button>
+                        <button class="st-close" @click="closeModal">✕</button>
                     </div>
 
-                    <div class="pm-section">
-                        <div class="pm-grid">
-                            <div class="pm-field">
-                                <div class="pm-label">站点名称</div>
+                    <div class="st-section">
+                        <div class="st-grid">
+                            <div class="st-field">
+                                <div class="st-label">站点名称</div>
                                 <el-input v-model="draft.name" placeholder="例如 家园 / 天空 / 馒头" />
-                                <div class="pm-help">名称会写进种子名，建好后尽量别再改；改成中文也不影响任何已存数据。</div>
+                                <div class="st-help">名称会写进种子名，建好后尽量别再改；改成中文也不影响任何已存数据。</div>
                             </div>
-                            <div class="pm-field">
-                                <div class="pm-label">解析方式</div>
+                            <div class="st-field">
+                                <div class="st-label">解析方式</div>
                                 <el-select v-model="draft.type" placeholder="自动（按凭证推断）" style="width:100%;">
                                     <el-option label="自动（按凭证推断）" value="" />
                                     <el-option label="NexusPHP（Cookie）" value="nexusphp" />
@@ -854,7 +854,7 @@ export default defineComponent({
                                     <el-option label="PeerGo（API Key + Cookie）" value="peergo" />
                                     <el-option label="RSS 订阅" value="rss" />
                                 </el-select>
-                                <div class="pm-help">
+                                <div class="st-help">
                                     三种解析器：<br>
                                     · NexusPHP：传统 PT 站，填站点地址 + 浏览器 Cookie；<br>
                                     · M-Team：走 x-api-key 接口，只填 API Key；<br>
@@ -863,37 +863,37 @@ export default defineComponent({
                             </div>
                         </div>
 
-                        <div class="pm-grid">
-                            <div class="pm-field span2">
-                                <div class="pm-label">站点地址</div>
+                        <div class="st-grid">
+                            <div class="st-field span2">
+                                <div class="st-label">站点地址</div>
                                 <el-input v-model="draft.base_url" placeholder="https://pt.example.com" />
-                                <div class="pm-help">域名键由地址自动推导，改地址会重建键；图标/统计/账号快照都按域名存。</div>
+                                <div class="st-help">域名键由地址自动推导，改地址会重建键；图标/统计/账号快照都按域名存。</div>
                             </div>
                         </div>
 
-                        <div class="pm-grid">
-                            <div class="pm-field span2">
-                                <div class="pm-label">RSS 地址</div>
+                        <div class="st-grid">
+                            <div class="st-field span2">
+                                <div class="st-label">RSS 地址</div>
                                 <el-input v-model="draft.rss_url" placeholder="https://pt.example.com/torrentrss.php?passkey=..." />
-                                <div class="pm-help">订阅模式用的 RSS 链接，留空则用站点页面抓取。</div>
+                                <div class="st-help">订阅模式用的 RSS 链接，留空则用站点页面抓取。</div>
                             </div>
                         </div>
 
-                        <div class="pm-grid">
-                            <div class="pm-field">
-                                <div class="pm-label">超时（秒）</div>
+                        <div class="st-grid">
+                            <div class="st-field">
+                                <div class="st-label">超时（秒）</div>
                                 <el-input-number v-model="draft.timeout" :min="0" :max="300" controls-position="right" style="width:100%;" />
-                                <div class="pm-help">0 表示不限制。</div>
+                                <div class="st-help">0 表示不限制。</div>
                             </div>
-                            <div class="pm-field">
-                                <div class="pm-label">备注</div>
+                            <div class="st-field">
+                                <div class="st-label">备注</div>
                                 <el-input v-model="draft.note" placeholder="例如 主刷站 / 只刷免费种 / 每月上限 2 TiB" />
                             </div>
                         </div>
 
-                        <div class="pm-grid">
-                            <div class="pm-field">
-                                <div class="pm-label">下载器</div>
+                        <div class="st-grid">
+                            <div class="st-field">
+                                <div class="st-label">下载器</div>
                                 <el-select v-model="draft.downloader" placeholder="选择下载器" style="width:100%;">
                                     <el-option
                                         v-for="d in downloaders"
@@ -901,12 +901,12 @@ export default defineComponent({
                                         :value="d.alias"
                                         :label="d.alias + (d.url ? ' · ' + shortHost(d.url) : '')" />
                                 </el-select>
-                                <div class="pm-help">种子推给哪个 qBittorrent。选项来自「下载器配置」页的别名；没选过就默认用第一个。</div>
+                                <div class="st-help">种子推给哪个 qBittorrent。选项来自「下载器配置」页的别名；没选过就默认用第一个。</div>
                             </div>
-                            <div class="pm-field">
-                                <div class="pm-label">保存路径</div>
+                            <div class="st-field">
+                                <div class="st-label">保存路径</div>
                                 <el-input v-model="draft.save_path" :placeholder="savePathPlaceholder" clearable />
-                                <div class="pm-help">
+                                <div class="st-help">
                                     这个站点的种子落到哪个目录（qB 所在机器上的绝对路径）。
                                     留空就用所绑定下载器的默认保存路径，在「下载器配置」页里改。
                                 </div>
@@ -915,63 +915,63 @@ export default defineComponent({
 
                     </div>
 
-                    <el-tabs v-model="apiTab" class="pm-tabs">
+                    <el-tabs v-model="apiTab" class="st-tabs">
                         <el-tab-pane label="COOKIE" name="cookie">
-                            <div class="pm-field">
-                                <div class="pm-label">站点 Cookie</div>
+                            <div class="st-field">
+                                <div class="st-label">站点 Cookie</div>
                                 <el-input
                                     v-model="draft.cookie"
                                     type="textarea"
                                     :rows="5"
                                     :placeholder="secretPlaceholder(draft.cookie, '粘贴浏览器里该站点的整条 Cookie')" />
-                                <div class="pm-help">F12 → 网络 → 任意请求 → 请求头里的整条 Cookie；留空保存即沿用旧值。</div>
+                                <div class="st-help">F12 → 网络 → 任意请求 → 请求头里的整条 Cookie；留空保存即沿用旧值。</div>
                             </div>
                         </el-tab-pane>
                         <el-tab-pane label="API" name="api">
-                            <div class="pm-grid">
-                                <div class="pm-field span2">
-                                    <div class="pm-label">请求头 Authorization</div>
+                            <div class="st-grid">
+                                <div class="st-field span2">
+                                    <div class="st-label">请求头 Authorization</div>
                                     <el-input
                                         :model-value="headerValue('Authorization')"
                                         placeholder="Bearer xxxxxxxx"
                                         @update:model-value="v => setHeaderValue('Authorization', v)" />
-                                    <div class="pm-help">少数站点用 Authorization 头鉴权。</div>
+                                    <div class="st-help">少数站点用 Authorization 头鉴权。</div>
                                 </div>
                             </div>
-                            <div class="pm-grid">
-                                <div class="pm-field">
-                                    <div class="pm-label">API Key</div>
+                            <div class="st-grid">
+                                <div class="st-field">
+                                    <div class="st-label">API Key</div>
                                     <el-input v-model="draft.api_key" :placeholder="secretPlaceholder(draft.api_key, '例如 M-Team 的 x-api-key')" />
                                 </div>
-                                <div class="pm-field">
-                                    <div class="pm-label">备用令牌 Token</div>
+                                <div class="st-field">
+                                    <div class="st-label">备用令牌 Token</div>
                                     <el-input v-model="draft.token" :placeholder="secretPlaceholder(draft.token, '一般留空')" />
-                                    <div class="pm-help">有 API Key 时优先用 API Key。M-Team 只填 API Key 只能读账号名，要读上传/下载量必须填 Cookie。</div>
+                                    <div class="st-help">有 API Key 时优先用 API Key。M-Team 只填 API Key 只能读账号名，要读上传/下载量必须填 Cookie。</div>
                                 </div>
                             </div>
                         </el-tab-pane>
                     </el-tabs>
 
-                    <div class="pm-limit-head">
+                    <div class="st-limit-head">
                         <el-switch v-model="draft.proxy" />
-                        <span class="pm-limit-head-text">使用系统代理</span>
+                        <span class="st-limit-head-text">使用系统代理</span>
                     </div>
-                    <div class="pm-help" style="margin:-6px 0 10px 44px;">
+                    <div class="st-help" style="margin:-6px 0 10px 44px;">
                         打开后本站的抓种、账号刷新与下载都走「系统设置 → 代理」里的全局代理；没配置全局代理时保持直连。
                     </div>
 
-                    <div class="pm-limit-head">
+                    <div class="st-limit-head">
                         <el-switch v-model="limitPanel" />
-                        <span class="pm-limit-head-text">限制站点访问频率</span>
+                        <span class="st-limit-head-text">限制站点访问频率</span>
                     </div>
 
-                    <div v-if="limitPanel" class="pm-limit">
-                        <div class="pm-limit-cards">
-                            <div class="pm-limit-col">
-                            <div class="pm-limit-card">
-                                <span class="pm-limit-tag">单位周期（秒）</span>
-                                <div class="pm-limit-body">
-                                    <span class="pm-limit-ico">
+                    <div v-if="limitPanel" class="st-limit">
+                        <div class="st-limit-cards">
+                            <div class="st-limit-col">
+                            <div class="st-limit-card">
+                                <span class="st-limit-tag">单位周期（秒）</span>
+                                <div class="st-limit-body">
+                                    <span class="st-limit-ico">
                                         <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round">
                                             <circle cx="12" cy="12" r="9" />
                                             <path d="M12 7.5v5l3 1.8" />
@@ -982,16 +982,16 @@ export default defineComponent({
                                         :min="0"
                                         :max="86400"
                                         :controls="false"
-                                        class="pm-limit-input" />
+                                        class="st-limit-input" />
                                 </div>
                             </div>
-                                <div class="pm-limit-hint">限流控制的单位周期时长</div>
+                                <div class="st-limit-hint">限流控制的单位周期时长</div>
                             </div>
-                            <div class="pm-limit-col">
-                            <div class="pm-limit-card">
-                                <span class="pm-limit-tag">周期内访问次数</span>
-                                <div class="pm-limit-body">
-                                    <span class="pm-limit-ico">
+                            <div class="st-limit-col">
+                            <div class="st-limit-card">
+                                <span class="st-limit-tag">周期内访问次数</span>
+                                <div class="st-limit-body">
+                                    <span class="st-limit-ico">
                                         <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round">
                                             <rect x="3.5" y="5" width="17" height="14" rx="2.5" />
                                             <path d="M7.5 9.5h5M7.5 13h9M7.5 16.5h6" />
@@ -1002,16 +1002,16 @@ export default defineComponent({
                                         :min="0"
                                         :max="1000"
                                         :controls="false"
-                                        class="pm-limit-input" />
+                                        class="st-limit-input" />
                                 </div>
                             </div>
-                                <div class="pm-limit-hint">单位周期内允许的访问次数</div>
+                                <div class="st-limit-hint">单位周期内允许的访问次数</div>
                             </div>
-                            <div class="pm-limit-col">
-                            <div class="pm-limit-card">
-                                <span class="pm-limit-tag">访问间隔（秒）</span>
-                                <div class="pm-limit-body">
-                                    <span class="pm-limit-ico">
+                            <div class="st-limit-col">
+                            <div class="st-limit-card">
+                                <span class="st-limit-tag">访问间隔（秒）</span>
+                                <div class="st-limit-body">
+                                    <span class="st-limit-ico">
                                         <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round">
                                             <path d="M7 3.5h10M7 20.5h10M8 3.5c0 4 4 5.5 4 5.5s4-1.5 4-5.5M8 20.5c0-4 4-5.5 4-5.5s4 1.5 4 5.5" />
                                             <path d="M10.2 9.4h3.6v1.1h-3.6z" fill="currentColor" stroke="none" />
@@ -1023,28 +1023,28 @@ export default defineComponent({
                                         :min="0"
                                         :max="3600"
                                         :controls="false"
-                                        class="pm-limit-input" />
+                                        class="st-limit-input" />
                                 </div>
                             </div>
-                                <div class="pm-limit-hint">每次访问需要间隔的最小时间</div>
+                                <div class="st-limit-hint">每次访问需要间隔的最小时间</div>
                             </div>
                         </div>
-                        <div class="pm-limit-foot">
+                        <div class="st-limit-foot">
                             三项都填 0 表示不限制。抓种、下载种子、刷新账号数据共用这一份额度；站点回 429 时会自动整站冷却，不影响其它站点。
                         </div>
                     </div>
 
-                    <div class="pm-section pm-section-tight">
-                        <div class="pm-field">
-                            <div class="pm-label">站点 User-Agent</div>
+                    <div class="st-section st-section-tight">
+                        <div class="st-field">
+                            <div class="st-label">站点 User-Agent</div>
                             <el-input v-model="draft.user_agent" placeholder="留空则用默认 UA" />
-                            <div class="pm-help">建议和拿 Cookie 的浏览器保持一致。</div>
+                            <div class="st-help">建议和拿 Cookie 的浏览器保持一致。</div>
                         </div>
                     </div>
 
-                    <div class="pm-footer">
+                    <div class="st-footer">
                         <el-button :loading="testing" @click="testDraft">测试此站点</el-button>
-                        <div class="pm-footer-right">
+                        <div class="st-footer-right">
                             <el-button @click="closeModal">取消</el-button>
                             <el-button type="primary" :loading="saving" @click="saveDraft">保存</el-button>
                         </div>

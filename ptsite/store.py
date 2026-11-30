@@ -1,7 +1,7 @@
 #!/usr/bin/env python
 # -*- encoding: utf-8 -*-
 """
-站点运行数据的仓储层（对齐 MoviePilot 的 siteuserdata / sitestatistic / siteicon 三表）。
+站点运行数据的仓储层：账号快照、统计、图标三张表。
 
 三张表全部按 domain（域名键）关联：
 - 站点改名 → 数据都还在（键没变）

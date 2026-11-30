@@ -66,7 +66,7 @@ def _serialize_brush(brush, sites=None) -> dict:
         "target_none": bool(getattr(brush, "target_none", False)),
         "site_rotate_fetch": bool(getattr(brush, "site_rotate_fetch", False)),
         "site_rotate_download": bool(getattr(brush, "site_rotate_download", False)),
-        # ---- 对齐 MoviePilot 刷流的新增项 ----
+        # ---- 刷流新增项 ----
         "site_ratio_control": bool(getattr(brush, "site_ratio_control", False)),
         "site_ratio_target": getattr(brush, "site_ratio_target", 2.0),
         "seed_time": getattr(brush, "seed_time", 0),
@@ -213,7 +213,7 @@ def _payload_to_toml_dict(payload: ConfigPayload) -> dict:
         "target_none": bool(getattr(b, "target_none", False)),
         "site_rotate_fetch": bool(getattr(b, "site_rotate_fetch", False)),
         "site_rotate_download": bool(getattr(b, "site_rotate_download", False)),
-        # ---- 对齐 MoviePilot 刷流的新增项 ----
+        # ---- 刷流新增项 ----
         "site_ratio_control": bool(b.site_ratio_control),
         "site_ratio_target": b.site_ratio_target,
         "seed_time": b.seed_time,

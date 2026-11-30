@@ -24,6 +24,7 @@ def _empty_status():
         "dl_total": 0,
         "free_space": 0,
         "timestamp": "",
+        "total_managed": 0,
     }
 
 
@@ -50,6 +51,7 @@ def get_stats():
                 "status": _empty_status(),
                 "torrents": [],
                 "total_active": 0,
+                "total_managed": 0,
             })
 
         latest_status = QBStatus.select().order_by(QBStatus.created_time.desc()).first()
@@ -65,12 +67,17 @@ def get_stats():
             score_of[(t.site, str(t.torrent_id))] = int(t.score or 0)
 
         torrents_data = []
+        # qB 连不上时这个值给 None，前端显示「—」，不要拿历史记录凑数
+        total_managed = None
         try:
             from tasks.services import QBTorrentService
 
             svc = QBTorrentService()
             total_active = 0
+            total_managed = 0
             for qb in svc._qbs:
+                # 卡片显示的是「qB 分类里实际有多少个」，直接问 qB，不走库里补全那条路
+                total_managed += qb.count_torrents()
                 for t in qb.torrents:
                     if int(t.upspeed or 0) > 0 or int(t.dlspeed or 0) > 0:
                         total_active += 1
@@ -144,6 +151,7 @@ def get_stats():
                 },
                 "torrents": torrents_data,
                 "total_active": total_active,
+                "total_managed": total_managed,
             }
         )
     except Exception as e:

@@ -731,7 +731,7 @@ class QBTorrentService():
     def _delete_reason(self, t, is_hr: bool, hr_hours: float = 0) -> Optional[str]:
         """
         单个种子的删除理由，返回 None 表示不删。
-        顺序对齐 MoviePilot：H&R 种单独分支 → 做种时长 → 分享率（仅已完成）。
+        删种判定顺序：H&R 种单独分支 → 做种时长 → 分享率（仅已完成）。
         「累计上传量」「未完成下载耗时」「平均上传速度」三条已下线，配置字段保留只为兼容旧 config.toml。
         """
         cfg = self._config.brush
@@ -1374,7 +1374,7 @@ class BrushService():
 
     def _pass_extra_filters(self, row) -> tuple:
         """
-        选种增强条件（对齐 MoviePilot）：
+        选种增强条件：
         - include/exclude：对标题做正则匹配
         - size：单值是下限，区间要求落在区间内（单位 GiB）
         - seeder：单值是上限，区间要求落在区间内
@@ -1559,7 +1559,7 @@ def vacuum_database():
     logger.info("VACUUM 完成")
 
 
-# 站点运行数据：账号快照 + 健康统计 + 图标（对齐 MoviePilot 的站点数据刷新机制）
+# 站点运行数据：账号快照 + 健康统计 + 图标（定时刷新）
 class SiteDataService:
     def __init__(self):
         self._config = PTBrushConfig()

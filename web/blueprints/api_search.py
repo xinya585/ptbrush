@@ -1,6 +1,6 @@
 #!/usr/bin/env python
 # -*- encoding: utf-8 -*-
-"""搜片接口：关键字 → TMDB 候选（海报/年份/评分），对应 MP / MS 的「先识别再搜资源」第一步。
+"""搜片接口：关键字 → TMDB 候选（海报/年份/评分），搜片流程的第一步（先认片、再按站点名单找资源）。
 
 路由：
   GET  /api/search/settings          搜片自己的配置（TMDB Key 掩码、站点开关）
@@ -89,7 +89,26 @@ def search_site_list():
     搜片页只需要「名字 + 域名 + 类型」，单开一个快接口。
     """
     from config.config import site_domain_of
+    from ptsite import normalize_type
     from web.site_store import list_sites_raw
+
+    def _resolved_type(raw: dict) -> str:
+        """站点实际会走哪种解析器：显式类型优先，没填就按凭证推断，和运行时保持一致。
+
+        「自动（按凭证推断）」的站点配置里 type 是空的，直接回传空串会让前端
+        以为它是 Cookie 站，UI 上就少了「API」标签。
+        """
+        kind = normalize_type(str(raw.get("type") or ""))
+        if kind:
+            return kind
+        options = raw.get("options") or {}
+        if str(options.get("api_key") or "").strip():
+            return "mteam"
+        if raw.get("base_url"):
+            return "nexusphp"
+        if options.get("rss_url") or options.get("rss_urls"):
+            return "rss"
+        return ""
 
     sites = []
     for raw in list_sites_raw():
@@ -100,7 +119,7 @@ def search_site_list():
             "name": str(raw.get("name") or ""),
             "key": domain or str(raw.get("name") or ""),
             "domain": domain,
-            "type": str(raw.get("type") or ""),
+            "type": _resolved_type(raw),
         })
     sites.sort(key=lambda x: str(x["name"]))
     return jsonify({"sites": sites, "total": len(sites), "flags": site_flags()})
@@ -582,14 +601,27 @@ def search_poster():
         return Response(body, mimetype=_guess_mime(body), headers={"Cache-Control": "public, max-age=604800"})
 
     url = f"https://image.tmdb.org/t/p/{size}{path}"
-    try:
-        session = _http_session()
-        resp = session.get(url, timeout=_HTTP_TIMEOUT, stream=True)
-        if resp.status_code != 200:
-            return jsonify({"error": f"海报拉取失败：{resp.status_code}"}), 404
-        body = resp.content
-    except requests.RequestException as e:
-        logger.debug(f"海报拉取失败 {path}：{e}")
+    body = b""
+    last = ""
+    # 图片 CDN 的连接偶发超时（实测约 1/5 概率卡在握手），单次失败就报错会让整页海报变空白，
+    # 这里重试三次，仍然失败才返回 404，且不写缓存，下次访问还能再试
+    for attempt in range(3):
+        if attempt:
+            time.sleep(0.3 * attempt)
+        try:
+            resp = _http_session().get(url, timeout=(6, _HTTP_TIMEOUT), stream=True)
+        except requests.RequestException as e:
+            last = type(e).__name__
+            continue
+        if resp.status_code == 200:
+            body = resp.content
+            last = ""
+            break
+        last = f"HTTP {resp.status_code}"
+        if resp.status_code == 404:
+            break
+    if not body:
+        logger.warning(f"海报拉取失败 {path}：{last or '未知'}")
         return jsonify({"error": "海报拉取失败"}), 404
 
     if len(body) < 1024:

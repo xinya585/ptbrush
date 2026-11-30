@@ -170,7 +170,7 @@ def migrate_database():
         database.create_tables([
             Torrent, BrushTorrent, QBStatus,
             SiteUserData, SiteStatistic, SiteIcon,
-            # 刷流加种失败退避表（对齐 MoviePilot 的失败候选次日重试）
+            # 刷流加种失败退避表（失败候选次日重试）
             BrushFailRecord,
             # 每颗种子的当日下载流水（今日下载剔免费用）
             TorrentDayDl,

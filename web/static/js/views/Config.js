@@ -35,7 +35,7 @@ function emptyForm() {
             // 多站点轮值：默认关闭，保持老配置「全部站点一起抓、按全局评分挑种」的行为
             site_rotate_fetch: false,
             site_rotate_download: false,
-            // 对齐 MoviePilot 刷流：分享率控制、删种条件、选种增强、检查周期
+            // 刷流参数：分享率控制、删种条件、选种增强、检查周期
             site_ratio_control: false,
             site_ratio_target: 2,
             seed_time: 12,
@@ -104,7 +104,7 @@ function stripPayload(form) {
             target_none: !!form.brush.target_none,
             site_rotate_fetch: !!form.brush.site_rotate_fetch,
             site_rotate_download: !!form.brush.site_rotate_download,
-            // ---- 对齐 MoviePilot 刷流的新增项 ----
+            // ---- 刷流新增项 ----
             site_ratio_control: !!form.brush.site_ratio_control,
             site_ratio_target: Number(form.brush.site_ratio_target) || 0,
             seed_time: Number(form.brush.seed_time) || 0,
@@ -393,7 +393,6 @@ export default defineComponent({
                                         class="site-toggle-row">
                                         <div class="site-toggle-main">
                                             <strong class="site-toggle-name">{{ s.name }}</strong>
-                                            <span class="site-toggle-domain">{{ siteKey(s) }}</span>
                                             <el-tag v-if="s.enabled === false" size="small" type="info">已停用</el-tag>
                                         </div>
                                         <el-switch

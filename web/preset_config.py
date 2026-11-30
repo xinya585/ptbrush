@@ -9,7 +9,7 @@ from typing import Any, Dict, List, Tuple
 
 from config.config import PROMOTION_META, PTBrushConfig, parse_size
 from web.config_io import atomic_write, read_raw
-from web.presets import PRESETS
+from web.presets import PRESETS, saved_custom_presets
 from web.runtime import reschedule_brush, reschedule_check
 
 _PROMO_LABELS = {item["value"]: item["label"] for item in PROMOTION_META}
@@ -163,6 +163,11 @@ def _current_raw(config: PTBrushConfig) -> Dict[str, Any]:
     }
 
 
+def snapshot_current_brush() -> Dict[str, Any]:
+    """把当前已保存的刷流配置拍平成自定义套餐可用的参数。"""
+    return _current_raw(PTBrushConfig())
+
+
 def _normalize(key: str, value: Any) -> Any:
     if key == "slow_up_delete":
         return (
@@ -210,6 +215,11 @@ def preview_preset(pack: Dict[str, Any], config: PTBrushConfig) -> Dict[str, Any
 
 
 def matching_preset_id(config: PTBrushConfig) -> str:
+    # 自定义位优先：用户刚把当前参数存进自定义位时，应当显示这套自定义套餐，
+    # 而不是被内容相同的某套内置套餐抢走。
+    for pack in saved_custom_presets():
+        if preview_preset(pack, config)["changed"] == 0:
+            return pack["id"]
     matches = [p["id"] for p in PRESETS if preview_preset(p, config)["changed"] == 0]
     return matches[0] if len(matches) == 1 else ""
 
