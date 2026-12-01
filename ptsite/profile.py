@@ -244,7 +244,11 @@ def _clean(value: Optional[str]) -> str:
 
 
 def _site_base(site: SiteModel) -> str:
-    return (site.base_url or "").rstrip("/")
+    base = (site.base_url or "").strip().rstrip("/")
+    # 兜底：绕过 SiteModel 校验的路径（老配置直传 dict）也要能抓，裸域名补 https
+    if base and "://" not in base:
+        base = "https://" + base
+    return base
 
 
 def _domain(site: SiteModel) -> str:

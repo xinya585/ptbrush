@@ -1,5 +1,5 @@
 import { defineComponent, reactive, ref, computed, onMounted } from 'vue';
-import { ElMessage } from 'element-plus';
+import { ElMessage, ElMessageBox } from 'element-plus';
 import { api } from '../api.js';
 
 /**
@@ -17,6 +17,7 @@ export default defineComponent({
         });
         const loading = ref(false);
         const saving = ref(false);
+        const clearing = ref(false);
         const ccLoading = ref(false);
         const ccPreview = ref(null);
         // 密码输入框始终从空开始；是否已保存由后端 has_password 决定。
@@ -89,6 +90,34 @@ export default defineComponent({
                 ElMessage.error(e.message || '保存失败');
             } finally {
                 saving.value = false;
+            }
+        }
+
+        /**
+         * 清除整段 CookieCloud 凭据（DELETE 直接删掉 toml 里的 [cookiecloud] 段）。
+         * 已经同步进各站点的 cookie 属于站点自己的配置，不会被删。
+         */
+        async function clearCookieCloud() {
+            try {
+                await ElMessageBox.confirm(
+                    '会删除 CookieCloud 的服务器地址、UUID 和密码。已经同步进站点的 cookie 不受影响，之后需要重新填写凭据才能继续同步。',
+                    '清除 CookieCloud 凭据',
+                    { type: 'warning', confirmButtonText: '清除', cancelButtonText: '取消' },
+                );
+            } catch (e) {
+                return;
+            }
+            clearing.value = true;
+            try {
+                const res = await api.delete('/api/security/cookiecloud');
+                ccPreview.value = null;
+                ElMessage.success(res?.message || 'CookieCloud 凭据已清除');
+                await load();
+                emit('changed');
+            } catch (e) {
+                ElMessage.error(e.message || '清除失败');
+            } finally {
+                clearing.value = false;
             }
         }
 
@@ -165,9 +194,9 @@ export default defineComponent({
         onMounted(load);
 
         return {
-            form, loading, saving, ccLoading, ccPreview, ccOnlyPt, ccDomains,
+            form, loading, saving, clearing, ccLoading, ccPreview, ccOnlyPt, ccDomains,
             hasPassword, clearPassword, onPasswordInput, markClearPassword,
-            saveCookieCloud, previewCookieCloud, syncCookieCloud, addPtSites,
+            saveCookieCloud, clearCookieCloud, previewCookieCloud, syncCookieCloud, addPtSites,
         };
     },
     template: `
@@ -179,6 +208,7 @@ export default defineComponent({
                         <el-button size="small" plain :loading="ccLoading" @click="previewCookieCloud">预览</el-button>
                         <el-button size="small" :loading="ccLoading" @click="addPtSites">补全 PT 站点</el-button>
                         <el-button size="small" type="primary" :loading="ccLoading" @click="syncCookieCloud">同步到站点</el-button>
+                        <el-button size="small" type="danger" plain :loading="clearing" @click="clearCookieCloud">清除</el-button>
                     </div>
                 </div>
             </template>

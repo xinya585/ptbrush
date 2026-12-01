@@ -414,7 +414,6 @@ export default defineComponent({
                     <el-table-column label="站名" width="210">
                         <template #default="{ row }">
                             <div class="site-name">{{ row.name }}</div>
-                            <div class="site-domain">{{ row.domain }}</div>
                             <div v-if="row.note" class="site-note">{{ row.note }}</div>
                         </template>
                     </el-table-column>
@@ -452,7 +451,6 @@ export default defineComponent({
                         <div class="brush-mobile-head">
                             <img :src="row.icon" :alt="row.name" loading="lazy" />
                             <span class="brush-mobile-name">{{ row.name }}</span>
-                            <span class="brush-mobile-domain">{{ row.domain }}</span>
                         </div>
                         <div class="brush-mobile-grid">
                             <div class="brush-mobile-kv"><span>分享率</span><span>{{ ratioText(row) }}</span></div>

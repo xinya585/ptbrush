@@ -82,6 +82,9 @@ def _site_payload(site, snapshot=None, statistic=None) -> dict:
             "value": (getattr(h, "value", "") or (h.get("value") if isinstance(h, dict) else "") or ""),
         })
 
+    # 上传限速：默认 100 MiB/s，0 表示跟随全局（None 视为默认值）
+    _upload_limit = getattr(site, "upload_limit", None)
+    upload_limit = 100.0 if _upload_limit is None else float(_upload_limit)
 
     return {
         # ---- 配置 ----
@@ -102,6 +105,7 @@ def _site_payload(site, snapshot=None, statistic=None) -> dict:
         "note": getattr(site, "note", "") or "",
         "downloader": site.downloader or "",
         "save_path": site.save_path or "",
+        "upload_limit": upload_limit,
         "user_agent": options.get("user_agent") or "",
         "timeout": int(options.get("timeout") or 0),
         "request_interval": float(options.get("request_interval") or 0),
@@ -554,4 +558,5 @@ def sites_bulk_delete():
             "message": f"已删除 {len(removed)} 个站点",
         }
     )
+
 

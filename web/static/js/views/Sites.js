@@ -57,6 +57,8 @@ function emptySite() {
         downloader: '',
         // 该站点专用的保存路径；留空则用所绑定下载器的默认路径
         save_path: '',
+        // 本站种子写入 qB 的单种上传限速，单位 MiB/s；0 表示跟随全局
+        upload_limit: 100,
         proxy: false,
         public: false,
         note: '',
@@ -457,6 +459,8 @@ export default defineComponent({
                 enabled: d.enabled !== false,
                 downloader: (d.downloader || '').trim(),
                 save_path: (d.save_path || '').trim(),
+                // 上传限速：单位 MiB/s，0 = 不限速，留空按默认 100
+                upload_limit: (d.upload_limit === '' || d.upload_limit === null || d.upload_limit === undefined) ? 100 : Number(d.upload_limit),
                 cookie: d.cookie || '',
                 api_key: d.api_key || '',
                 // proxy 是站点开关：打开后走系统设置里的全局代理
@@ -485,7 +489,7 @@ export default defineComponent({
             }
             const type = resolveType(d);
             if (type === 'nexusphp' && !(d.base_url || '').trim()) {
-                ElMessage.warning('NexusPHP 站必须填站点地址');
+                ElMessage.warning('NexusPHP 站必须填域名');
                 return false;
             }
             if (type === 'rss' && !(d.rss_url || '').trim()) {
@@ -497,7 +501,7 @@ export default defineComponent({
                 return false;
             }
             if (d.base_url && !domainOf(d.base_url)) {
-                ElMessage.warning('站点地址格式不对，示例：https://pt.example.com');
+                ElMessage.warning('域名格式不对，示例：https://pt.example.com');
                 return false;
             }
             return true;
@@ -650,6 +654,36 @@ export default defineComponent({
             document.removeEventListener('visibilitychange', onVisibility);
         });
 
+        // ---- 上传限速风险提醒 / 免责说明 ----
+        const NOTICE_KEY = 'ptb.uploadLimitNoticeAck';
+        const noticeOpen = ref(false);
+        const noticeAck = ref(true);
+        try {
+            noticeAck.value = localStorage.getItem(NOTICE_KEY) === '1';
+        } catch (e) {
+            noticeAck.value = false;
+        }
+        // 0 表示跟随 qB 全局，不算“限速”；数值大小本身不判风险，交给站点规则判断
+        function openNotice() {
+            noticeOpen.value = true;
+        }
+
+        function ackNotice() {
+            noticeAck.value = true;
+            noticeOpen.value = false;
+            try {
+                localStorage.setItem(NOTICE_KEY, '1');
+            } catch (e) {
+                /* localStorage 不可用时只在本次会话生效 */
+            }
+        }
+
+        function limitText(site) {
+            const v = Number(site && site.upload_limit);
+            if (!Number.isFinite(v) || v <= 0) return '跟随全局';
+            return `${v} MiB/s`;
+        }
+
         return {
             sites, siteTypes, isApiKeySite, typeLabel, loading, refreshing, refreshingKey, saving, testing,
             modal, draft, oldDomain, apiTab, limitPanel, pmIconFail,
@@ -662,13 +696,17 @@ export default defineComponent({
             headerValue, setHeaderValue, secretPlaceholder, saveDraft, testDraft, removeSite,
             downloaders, shortHost, savePathPlaceholder,
             bulkDeleting, removeInvalid, removeAll,
+            noticeOpen, noticeAck, openNotice, ackNotice, limitText,
 };
     },
     template: `
         <div class="sites-page" v-loading="loading">
             <div class="sites-header">
                 <div>
-                    <div class="sites-title">站点配置</div>
+                    <div class="sites-title">
+                        站点配置
+                        <el-button link type="warning" size="small" class="sites-title-link" @click="openNotice">限速须知</el-button>
+                    </div>
                     <div class="sites-sub">
                         共 {{ counts.total }} 个站点 · 正常 {{ counts.ok }} 个
                         <span v-if="counts.bad" class="sites-sub-bad">· 异常 {{ counts.bad }} 个</span>
@@ -708,6 +746,24 @@ export default defineComponent({
                         @click="removeAll">删除全部站点</el-button>
                 </div>
             </div>
+
+            <el-alert
+                v-if="!noticeAck"
+                class="limit-notice"
+                type="warning"
+                show-icon
+                :closable="false">
+                <template #title>
+                    <span class="limit-notice-title">上传限速要按站点规则填：设得太高容易超速，被判刷流异常甚至封号</span>
+                </template>
+                <div class="limit-notice-body">
+                    PT 站最常见的封号原因是超速和刷流——短时间爆出大量上传、异常流量模式会被判「刷流 / 作弊」，轻则警告清流量，重则封号；但压得太低也不安全，长期低速会拉低分享率、影响 H&amp;R 考核。填之前先看站点规则里的速度上限和分享率要求；不确定就保持默认 100 MiB/s，或填 0 跟随 qB 全局。
+                    <a href="#" @click.prevent="openNotice">查看须知与免责说明</a>
+                </div>
+                <div class="limit-notice-actions">
+                    <el-button size="small" type="warning" plain @click="ackNotice">我已了解</el-button>
+                </div>
+            </el-alert>
 
             <CookieCloudCard @changed="load" />
 
@@ -755,6 +811,7 @@ export default defineComponent({
                     <div class="ptc-foot">
                         <span class="ptc-foot-item">分享率 {{ ratioText(site) }}</span>
                         <span class="ptc-foot-item">做种 {{ seedingText(site) }}</span>
+                        <span class="ptc-foot-item" title="本站种子写入 qB 的单种上传限速，请按站点规则设置">限速 {{ limitText(site) }}</span>
                     </div>
 
                     <div v-if="site.message" class="ptc-msg" :class="{ 'ptc-msg-info': site.status !== 'error' }">
@@ -864,10 +921,24 @@ export default defineComponent({
                         </div>
 
                         <div class="st-grid">
-                            <div class="st-field span2">
-                                <div class="st-label">站点地址</div>
+                            <div class="st-field">
+                                <div class="st-label">域名</div>
                                 <el-input v-model="draft.base_url" placeholder="https://pt.example.com" />
                                 <div class="st-help">域名键由地址自动推导，改地址会重建键；图标/统计/账号快照都按域名存。</div>
+                            </div>
+                            <div class="st-field">
+                                <div class="st-label">上传限速（MiB/s）</div>
+                                <el-input-number
+                                    v-model="draft.upload_limit"
+                                    :min="0"
+                                    :max="100000"
+                                    :step="10"
+                                    :precision="1"
+                                    controls-position="right"
+                                    style="width:100%;" />
+                                <div class="st-help">本站种子加进 qB 时写入的单种上传限速，默认 100 MiB/s；填 0 表示不单独限速，跟随 qB 全局设置。</div>
+                                <div class="st-help st-help-warn">请对照站点规则里的速度上限填：超速、刷流是封号主因，压得过低则会影响分享率与 H&amp;R。</div>
+                                <a class="st-help-link" href="#" @click.prevent="openNotice">限速须按站点规则设置 · 查看须知与免责</a>
                             </div>
                         </div>
 
@@ -1051,6 +1122,31 @@ export default defineComponent({
                     </div>
                 </div>
             </div>
+
+            <el-dialog v-model="noticeOpen" title="上传限速须知与免责说明" width="660px" class="limit-doc-dialog">
+                <div class="limit-doc">
+                    <p class="limit-doc-h">一、限速是怎么生效的</p>
+                    <p>每个站点的「上传限速」只作用于本站点的种子：加种成功后，PTBrush 把该数值写成 qBittorrent 里这个种子的单独上传限速。填 0 表示不单独限速，跟随 qB 的全局设置；默认 100 MiB/s。内存里已经在跑的旧种子不会回溯改限速，只对之后新加的种子生效。</p>
+
+                    <p class="limit-doc-h">二、为什么必须按站点规则填</p>
+                    <p>PT 站对上传 / 下载速度上限、并发连接、盒子使用、分享率和 H&amp;R 都有约定。最常见的处罚来源是<b>超速和刷流</b>：短时间内爆出大量上传、秒传、异常流量模式，会被判「刷流 / 作弊 / 流量异常」，轻则警告、清空流量，重则直接封号；靠上传量结算的刷流站对这类行为尤其敏感。</p>
+                    <p>反过来说，限速也不是压得越低越安全：长期低速会拉低分享率，影响 H&amp;R 和保号考核，同样会吃警告。关键是落在站点允许的范围里，而不是一味求快或求稳。</p>
+
+                    <p class="limit-doc-h">三、建议做法</p>
+                    <p>1. 先在目标站的规则页确认：允许的单种 / 账号上传速度上限、下载速度上限、并发与盒子限制、分享率和 H&amp;R 要求。<br>
+                        2. 不确定就保持默认 100 MiB/s，或填 0 跟随全局；前提是 qB 全局上传速度本身没有超过站点上限。<br>
+                        3. 建议先在 1～2 个非关键站小范围试跑几天，观察站点的上传速率统计和是否有警告，再推广到主站。<br>
+                        4. 站点明确禁止刷流 / 限制盒子速度时，不要开刷流，或者把速度压到站点允许的范围内再跑。</p>
+
+                    <p class="limit-doc-h">四、免责声明</p>
+                    <p class="limit-doc-danger">限速值由你在站点配置中自行填写。PTBrush 只负责把这个数值写入 qBittorrent，不读取、不判断、也不替代任何站点的规则。因限速设置过高（超速、被判刷流）或过低（分享率、H&amp;R 不达标）、站点规则变更、或在禁止刷流 / 限速的站点使用该功能，所产生的警告、降级、清空流量、封禁、分享率与 H&amp;R 损失等后果，均由使用者自行承担，本工具不承担任何责任。是否启用、如何取值，请自行判断并遵守各站点规则。</p>
+                </div>
+                <template #footer>
+                    <el-button @click="noticeOpen = false">关闭</el-button>
+                    <el-button type="primary" @click="ackNotice">我已知悉</el-button>
+                </template>
+            </el-dialog>
         </div>
     `,
 });
+

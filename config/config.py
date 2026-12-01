@@ -111,6 +111,8 @@ class SiteModel(BaseModel):
     downloader: str = ""
     # 此站点的保存路径：留空则用所绑定下载器的默认保存路径
     save_path: str = ""
+    # 本站种子写入 qB 时的单种上传限速，单位 MiB/s；0 表示不单独限速（跟随全局），None 等同默认 100
+    upload_limit: Optional[float] = 100.0
     # 站点 API Key（M-Team 这类走 x-api-key 的站）
     api_key: Optional[str] = ""
     # 备用令牌：少数站点用 Authorization: Bearer <token> 而不是 API Key
@@ -144,6 +146,12 @@ class SiteModel(BaseModel):
         for h in self.headers or []:
             h.key = (h.key or "").strip()
             h.value = clean_header_value(h.value)
+
+        # 站点地址没写协议时补 https://：requests 不做协议推断，裸域名会直接报
+        # Invalid URL 'xxx/index.php': No scheme supplied，抓账号、抓种、下载全挂
+        raw_base = (self.base_url or "").strip()
+        if raw_base:
+            self.base_url = raw_base if "://" in raw_base else "https://" + raw_base
 
         # 域名键：显式填了就归一化，没填就从站点地址推导
         raw_domain = self.domain or self.base_url or (self.options or {}).get("rss_url") or ""

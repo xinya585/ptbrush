@@ -763,7 +763,11 @@ class NexusPhpSpider(BaseSiteSpider):
                     return urljoin(self.base_url + "/", url)
                 if f"id={tid}" in url and ("sign=" in url or "passkey=" in url):
                     return urljoin(self.base_url + "/", url)
-        # 第二轮放宽：同一 id 的 download.php 就行（部分站不校验签名）
+        # 第二轮：部分站（樱花这类）用 download.php?downhash=<jwt> 做鉴权，链接里没有
+        # 字面的 id=，而裸 download.php?id= 会被站点直接跳登录页，所以带 token 的要先认
+        for m in re.finditer(r'download\.php\?downhash=[^"\'\s<>]+', text):
+            return urljoin(self.base_url + "/", html.unescape(m.group(0)).strip())
+        # 第三轮放宽：同一 id 的裸 download.php 就行（部分站不校验签名）
         for pattern in self.DETAIL_DL_RES:
             for m in pattern.finditer(text):
                 url = html.unescape(m.group(1)).strip()

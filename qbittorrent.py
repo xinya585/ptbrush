@@ -336,6 +336,30 @@ class QBittorrent:
             )
         return _is_torrents_add_success(res)
 
+    def set_upload_limit(self, torrent_hash: str, mib_per_sec: float) -> bool:
+        """
+        给单个种子写上传限速（qB 的 torrents/setUploadLimit）。
+        mib_per_sec 单位 MiB/s；0 或负数表示不单独限速，对应 qB 的 -1（跟随全局上传限速）。
+        返回是否写入成功，失败只记日志，不影响加种结果。
+        """
+        target = (torrent_hash or "").strip()
+        if not target:
+            return False
+        try:
+            limit = -1 if (not mib_per_sec or float(mib_per_sec) <= 0) else int(float(mib_per_sec) * 1024 * 1024)
+        except (TypeError, ValueError):
+            limit = -1
+        try:
+            self.qb.torrents_set_upload_limit(limit=limit, torrent_hashes=target)
+            logger.info(
+                "已设置上传限速: %s -> %s"
+                % (target[:12], "跟随全局" if limit < 0 else "%.1f MiB/s" % (limit / 1024 / 1024))
+            )
+            return True
+        except Exception as e:  # noqa: BLE001
+            logger.warning(f"设置上传限速失败（{target[:12]}，limit={limit}）: {e}")
+            return False
+
     def delete_torrent(self, torrent_hash: str) -> bool:
         """删单个种子，走统一入口，保证连数据文件一起删。"""
         return self.delete_torrents([torrent_hash])

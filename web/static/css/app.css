@@ -526,6 +526,8 @@ body {
 .cc-actions {
     display: flex;
     gap: 8px;
+    flex-wrap: wrap;
+    justify-content: flex-end;
 }
 
 .cc-preview {
@@ -1132,6 +1134,8 @@ body {
     align-items: center;
     justify-content: space-between;
     gap: 8px;
+    flex-wrap: wrap;
+    row-gap: 4px;
     border-top: 1px dashed #eef1f6;
     padding-top: 9px;
     font-size: 12px;
@@ -1362,6 +1366,74 @@ body {
     color: #9aa3b2;
     line-height: 1.5;
     margin-top: 5px;
+}
+
+/* 上传限速提示：风险方向提示（超速为主，低速影响分享率）+ 须知入口 */
+.st-help-warn {
+    color: #c2410c;
+    font-weight: 500;
+}
+
+.st-help-link {
+    display: inline-block;
+    margin-top: 5px;
+    font-size: 12px;
+    color: #c2410c;
+    text-decoration: underline;
+}
+
+/* 站点页顶部的限速警示条 */
+.limit-notice {
+    margin-bottom: 16px;
+    border-radius: 10px;
+}
+
+.limit-notice-title {
+    font-weight: 600;
+    font-size: 14px;
+}
+
+.limit-notice-body {
+    margin-top: 4px;
+    line-height: 1.65;
+    font-size: 13px;
+}
+
+.limit-notice-body a {
+    color: #b45309;
+    text-decoration: underline;
+    margin-left: 2px;
+}
+
+.limit-notice-actions {
+    margin-top: 10px;
+}
+
+.sites-title-link {
+    margin-left: 6px;
+    vertical-align: 2px;
+}
+
+/* 限速须知弹窗 */
+.limit-doc p {
+    margin: 0 0 10px;
+    line-height: 1.75;
+    font-size: 13px;
+    color: #4b5563;
+}
+
+.limit-doc-h {
+    margin-top: 4px;
+    font-weight: 600;
+    color: #111827;
+}
+
+.limit-doc-danger {
+    padding: 10px 12px;
+    border-radius: 8px;
+    background: #fff4f4;
+    border: 1px solid #f7c9cc;
+    color: #a8323c !important;
 }
 
 .st-tabs {

@@ -34,6 +34,7 @@ export default defineComponent({
         });
         const proxySaving = ref(false);
         const proxyTesting = ref(false);
+        const proxyClearing = ref(false);
 
         async function load() {
             loading.value = true;
@@ -61,8 +62,40 @@ export default defineComponent({
             }
         }
 
-        async function testProxy() {
-            proxyTesting.value = true;
+        /**
+         * 清除整段代理配置（DELETE 会直接删掉 toml 里的 [proxy] 段）。
+         * 站点上的「使用代理」开关不动，没有代理时这些站点自然直连。
+         */
+        async function clearProxy() {
+            try {
+                await ElMessageBox.confirm(
+                    '会删除整段代理配置：关闭全局代理，并清空地址、端口、用户名和密码。站点上的「使用代理」开关会保留，但没有代理时这些站点将直连。',
+                    '清除代理配置',
+                    { type: 'warning', confirmButtonText: '清除', cancelButtonText: '取消' },
+                );
+            } catch (e) {
+                return;
+            }
+            proxyClearing.value = true;
+            try {
+                const res = await api.delete('/api/security/proxy');
+                proxyForm.value = {
+                    enabled: false,
+                    type: 'http',
+                    host: '',
+                    port: 7890,
+                    username: '',
+                    password: '',
+                };
+                ElMessage.success(res?.message || '代理配置已清除');
+            } catch (e) {
+                ElMessage.error(e.message || '清除失败');
+            } finally {
+                proxyClearing.value = false;
+            }
+        }
+
+        async function testProxy() {            proxyTesting.value = true;
             try {
                 const res = await api.post('/api/security/proxy/test', proxyForm.value);
                 if (res?.ok) ElMessage.success(res.message);
@@ -281,7 +314,7 @@ export default defineComponent({
 
         return {
             tab, loading, loginRequired, load,
-            proxyForm, proxySaving, proxyTesting, saveProxy, testProxy,
+            proxyForm, proxySaving, proxyTesting, saveProxy, testProxy, proxyClearing, clearProxy,
             exporting, importing, importDone, backupInfo,
             exportBackup, pickBackup, restartApp,
             nodeForm, nodeRows, nodeSaving, nodeProbing, deploy,
@@ -344,6 +377,7 @@ export default defineComponent({
                             <div class="node-save">
                                 <el-button type="primary" :loading="proxySaving" @click="saveProxy">保存代理</el-button>
                                 <el-button :loading="proxyTesting" @click="testProxy">测试代理</el-button>
+                                <el-button type="danger" plain :loading="proxyClearing" @click="clearProxy">清除代理</el-button>
                                 <span class="node-tip">保存后立即生效；测试会用当前填写的配置访问 Cloudflare 并回显出口 IP。</span>
                             </div>
                         </div>

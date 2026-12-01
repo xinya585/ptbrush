@@ -25,6 +25,7 @@ const SITES = [
     { name: '高清杜比', domain: 'uhddolby.com', type: 'NexusPHP', list: 'torrents.php', free: 73, free2x: 2, note: '标准标记，含 2X免费' },
     { name: '肉丝', domain: 'rousi.pro', type: 'PeerGo', list: 'api/v1/torrents', free: 2, free2x: 0, note: 'PeerGo 接口，按 promotion 字段判定；下载种子需 Cookie' },
     { name: '麒麟', domain: 'hdkyl.in', type: 'NexusPHP', list: 'torrents.php', free: 5, free2x: 0, note: '标准标记，列表与详情一致' },
+    { name: '樱花', domain: 'pt.yinghuapt.top', type: 'NexusPHP', list: 'torrents.php', free: 1, free2x: 0, note: '下载走 download.php?downhash 令牌链接，已单独适配；当前站内种子较少' },
 ];
 
 export default defineComponent({

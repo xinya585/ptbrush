@@ -1262,7 +1262,15 @@ class BrushService():
                     f"保存路径:{target_path or 'qB默认(_ptbrush)'})"
                 )
                 self._set_brushed(torrent)
-                self._remember_hash(qb, torrent, torrent_content, end_time, before_hashes)
+                new_hash = self._remember_hash(qb, torrent, torrent_content, end_time, before_hashes)
+                # 站点上传限速：加种后立刻写进 qB（单位 MiB/s，0 表示不限速）
+                if new_hash:
+                    raw_limit = getattr(site_config, "upload_limit", None)
+                    try:
+                        site_limit = 100.0 if raw_limit is None else float(raw_limit)
+                    except (TypeError, ValueError):
+                        site_limit = 100.0
+                    qb.set_upload_limit(new_hash, site_limit)
                 self.last_stats["added"] = int(self.last_stats.get("added") or 0) + 1
                 self.last_stats.setdefault("added_items", []).append(
                     {
@@ -1311,7 +1319,7 @@ class BrushService():
                 logger.warning(f"按名字反查 infohash 失败: {e}")
         if not target_hash:
             logger.warning(f"没能拿到种子的 infohash，这颗种子暂时按名字兜底识别: {torrent.name}")
-            return
+            return ""
         try:
             SeedMeta.insert(
                 hash=target_hash,
@@ -1322,6 +1330,7 @@ class BrushService():
             ).on_conflict_replace().execute()
         except Exception as e:  # noqa: BLE001
             logger.warning(f"写入种子 hash 映射失败: {e}")
+        return target_hash
 
     # ------------------------------------------------------------ 选种辅助
 

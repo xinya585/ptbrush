@@ -57,7 +57,12 @@ def build_site(payload: Dict[str, Any], base: Optional[Dict[str, Any]] = None) -
                 old_options[key] = value
         merged["options"] = old_options
 
-    merged.update({k: v for k, v in incoming.items() if k != "options"})
+    # upload_limit 传 None 视为「没填」：沿用老站点的值（没有就用模型默认 100），
+    # 避免前端把输入框清空后提交 null 导致整站保存报校验失败
+    merged.update({
+        k: v for k, v in incoming.items()
+        if k != "options" and not (k == "upload_limit" and v is None)
+    })
 
     # 掩码 / 空值的敏感字段沿用原值
     for field in ("cookie", "api_key", "token"):

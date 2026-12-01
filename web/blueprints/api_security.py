@@ -4,7 +4,9 @@
 
   GET    /api/security                      初始数据（全局代理、CookieCloud、Web 登录状态）
   PUT    /api/security/cookiecloud          只改 [cookiecloud] 段，不碰 brush / sites / downloaders
+  DELETE /api/security/cookiecloud          整段清除 [cookiecloud]（服务器 / UUID / 密码）
   PUT    /api/security/proxy                只改 [proxy] 段
+  DELETE /api/security/proxy                整段清除 [proxy]（关闭全局代理并清空地址端口账号）
   POST   /api/security/proxy/test           用当前填写的代理发一次测试请求
 """
 import time
@@ -122,6 +124,31 @@ def update_proxy():
     })
 
 
+@api_security_bp.route("/api/security/proxy", methods=["DELETE"])
+@login_required
+def clear_proxy():
+    """整段删除 [proxy]：关闭全局代理并清空地址/端口/账号密码。
+
+    只动 [proxy] 段，站点上的「使用代理」开关保留；没有代理配置时这些站点自动直连。
+    """
+    raw = read_raw()
+    removed = raw.pop("proxy", None) is not None
+    try:
+        PTBrushConfig.model_validate(raw)
+    except Exception as e:
+        return jsonify({"error": f"配置校验失败：{e}"}), 400
+    try:
+        atomic_write(raw)
+    except Exception as e:
+        return jsonify({"error": f"保存失败：{e}"}), 500
+    return jsonify({
+        "ok": True,
+        "removed": removed,
+        "message": "代理配置已清除，全局代理已关闭（站点上的代理开关保留）",
+        "proxy": _serialize_proxy({}),
+    })
+
+
 @api_security_bp.route("/api/security/proxy/test", methods=["POST"])
 @login_required
 def test_proxy():
@@ -196,4 +223,29 @@ def update_cookiecloud():
         "ok": True,
         "message": "CookieCloud 凭据已保存",
         "cookiecloud": _serialize_cookiecloud(raw["cookiecloud"]),
+    })
+
+
+@api_security_bp.route("/api/security/cookiecloud", methods=["DELETE"])
+@login_required
+def clear_cookiecloud():
+    """整段删除 [cookiecloud]：服务器地址、UUID、密码一起清掉。
+
+    已经同步进站点的 cookie 不受影响（那是各站点自己的配置）。
+    """
+    raw = read_raw()
+    removed = raw.pop("cookiecloud", None) is not None
+    try:
+        PTBrushConfig.model_validate(raw)
+    except Exception as e:
+        return jsonify({"error": f"配置校验失败：{e}"}), 400
+    try:
+        atomic_write(raw)
+    except Exception as e:
+        return jsonify({"error": f"保存失败：{e}"}), 500
+    return jsonify({
+        "ok": True,
+        "removed": removed,
+        "message": "CookieCloud 凭据已清除（已同步到站点的 cookie 保留）",
+        "cookiecloud": _serialize_cookiecloud({}),
     })
