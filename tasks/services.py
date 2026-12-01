@@ -1255,7 +1255,16 @@ class BrushService():
                 before_hashes = {x.get("hash") for x in qb.qb.torrents_info(category=qb.category)}
             except Exception as e:  # noqa: BLE001
                 logger.debug(f"加种前读取种子列表失败（忽略）: {e}")
-            res = qb.download_torrent_url(torrent_content, torrent_rename, save_path=site_save_path)
+            # 站点上传限速（MiB/s，0 表示跟随全局）：加种请求里就带上，避免大种子
+            # 加进去后 1 秒内查不到 hash、补写被整段跳过的老问题
+            raw_limit = getattr(site_config, "upload_limit", None)
+            try:
+                site_limit = 100.0 if raw_limit is None else float(raw_limit)
+            except (TypeError, ValueError):
+                site_limit = 100.0
+            res = qb.download_torrent_url(
+                torrent_content, torrent_rename, save_path=site_save_path, upload_limit=site_limit
+            )
             if res:
                 logger.info(
                     f"成功添加种子到QB: {torrent.name} (大小:{torrent.size/1024/1024:.2f} MiB, "
@@ -1263,13 +1272,8 @@ class BrushService():
                 )
                 self._set_brushed(torrent)
                 new_hash = self._remember_hash(qb, torrent, torrent_content, end_time, before_hashes)
-                # 站点上传限速：加种后立刻写进 qB（单位 MiB/s，0 表示不限速）
+                # 加种时已带 upLimit；对忽略该参数的老 qB 再补写一次，幂等
                 if new_hash:
-                    raw_limit = getattr(site_config, "upload_limit", None)
-                    try:
-                        site_limit = 100.0 if raw_limit is None else float(raw_limit)
-                    except (TypeError, ValueError):
-                        site_limit = 100.0
                     qb.set_upload_limit(new_hash, site_limit)
                 self.last_stats["added"] = int(self.last_stats.get("added") or 0) + 1
                 self.last_stats.setdefault("added_items", []).append(
@@ -1289,24 +1293,28 @@ class BrushService():
         """加种成功后把 infohash 与该种子的站点、免费截止时间记进 seedmeta，读取时不再依赖种子名。"""
         target_hash = infohash_v1(torrent_content)
         if target_hash:
-            for _ in range(3):
+            # 大种子（几十上百 GiB）qB 解析慢，0.9 秒内常常还查不到，这里给到约 5 秒
+            for _ in range(10):
                 try:
                     if qb.qb.torrents_info(torrent_hashes=target_hash):
                         break
                 except Exception as e:  # noqa: BLE001
                     logger.debug(f"校验 infohash 出错: {e}")
-                time.sleep(0.3)
+                time.sleep(0.5)
             else:
                 target_hash = ""
         if not target_hash and before_hashes is not None:
             # 算不出 v1 hash（v2-only 种子等）：拿加种前后的差集，多出来那一个就是它
-            try:
-                after = {x.get("hash") for x in qb.qb.torrents_info(category=qb.category)}
-                added = [h for h in (after - before_hashes) if h]
-                if len(added) == 1:
-                    target_hash = added[0]
-            except Exception as e:  # noqa: BLE001
-                logger.debug(f"按差集定位新种子失败: {e}")
+            for _ in range(6):
+                try:
+                    after = {x.get("hash") for x in qb.qb.torrents_info(category=qb.category)}
+                    added = [h for h in (after - before_hashes) if h]
+                    if len(added) == 1:
+                        target_hash = added[0]
+                        break
+                except Exception as e:  # noqa: BLE001
+                    logger.debug(f"按差集定位新种子失败: {e}")
+                time.sleep(0.5)
         if not target_hash:
             # v2 种子算不出 v1 hash，或刚加进去还没被 qB 收录：按名字在分类里反查一次
             try:

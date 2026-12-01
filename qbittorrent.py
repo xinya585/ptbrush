@@ -10,7 +10,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 import re
 from collections.abc import Mapping
-from typing import List
+from typing import List, Optional
 import qbittorrentapi
 from loguru import logger
 from pydantic import BaseModel
@@ -308,6 +308,7 @@ class QBittorrent:
         torrent_content: bytes,
         torrent_name: str,
         save_path: str = "",
+        upload_limit: Optional[float] = None,
     ) -> bool:
         """
         加种。保存路径优先级：站点级 save_path > 下载器默认 save_path > 跟随分类路径。
@@ -319,7 +320,19 @@ class QBittorrent:
         注意 qB 的 rename 是「新名字」字符串参数（qbittorrentapi 签名 rename: str），
         传 False 会被当成字符串 "False" 直接改名（1.1.8 踩过这个坑），所以这里必须完全省略。
         站点、免费截止时间改为加种后按 infohash 记进数据库，转种到其他站点时文件名不会被污染。
+
+        upload_limit：单种上传限速，单位 MiB/s。加种请求里直接带 upLimit（bytes/s），
+        这样种子一进队列就有限速，不用等 infohash 查得到再补写 —— 大种子 qB 解析慢，
+        之前靠加种后 setUploadLimit 会漏（查不到 hash 就整个跳过）。
         """
+        limit_bytes = None
+        try:
+            if upload_limit is not None and float(upload_limit) > 0:
+                limit_bytes = int(float(upload_limit) * 1024 * 1024)
+        except (TypeError, ValueError):
+            limit_bytes = None
+        extra = {"upload_limit": limit_bytes} if limit_bytes else {}
+
         target = (save_path or "").strip() or (self.default_save_path or "").strip()
         if target:
             res = self.qb.torrents_add(
@@ -327,12 +340,19 @@ class QBittorrent:
                 category=self.category,
                 save_path=target,
                 use_auto_torrent_management=False,
+                **extra,
             )
         else:
             res = self.qb.torrents_add(
                 torrent_files=torrent_content,
                 category=self.category,
                 use_auto_torrent_management=True,
+                **extra,
+            )
+        if limit_bytes:
+            logger.info(
+                "加种时带上上传限速: %s -> %.1f MiB/s"
+                % ((torrent_name or "")[:40], limit_bytes / 1024 / 1024)
             )
         return _is_torrents_add_success(res)
 
