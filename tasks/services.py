@@ -66,6 +66,16 @@ from config.config import (
     site_key,
     target_site_names,
 )
+
+
+def _norm_domain(raw: str) -> str:
+    """站点域名归一成裸域名：去掉协议、路径、首尾空格，转小写。"""
+    d = str(raw or "").strip().lower()
+    for prefix in ("https://", "http://"):
+        if d.startswith(prefix):
+            d = d[len(prefix):]
+    d = d.split("/", 1)[0].split("?", 1)[0].strip()
+    return d
 from model import Torrent, brush_score
 from db import (
     BrushFailRecord,
@@ -353,12 +363,44 @@ class QBTorrentService():
                 logger.warning(f"按 hash 读站点映射失败（补标签继续）: {e}")
         return mapping
 
+    def _site_by_tracker(self, qb, hashes: List[str]) -> Dict[str, str]:
+        """infohash → 站点名，按 tracker 域名匹配配置里的站点。
+
+        seedmeta 和种子名都对不上时（早期版本加的种子、手工加进分类的种子），
+        tracker 的 announce 域名是最后一道可靠来源：tracker.totheglory.im → totheglory.im。
+        """
+        mapping: Dict[str, str] = {}
+        try:
+            sites = [(str(s.name), _norm_domain(getattr(s, "domain", "") or ""))
+                     for s in enabled_sites(self._config.sites)]
+        except Exception as e:  # noqa: BLE001
+            logger.warning(f"读取站点配置失败，跳过 tracker 兜底: {e}")
+            return mapping
+        sites = [(n, d) for n, d in sites if d]
+        for h in hashes:
+            try:
+                trackers = qb.qb.torrents_trackers(h) or []
+            except Exception:  # noqa: BLE001
+                continue
+            for tr in trackers:
+                url = str((tr or {}).get("url") or "")
+                if not url.lower().startswith(("http://", "https://")):
+                    continue
+                host = url.split("//", 1)[-1].split("/", 1)[0].split(":", 1)[0].lower()
+                for name, domain in sites:
+                    if host == domain or host.endswith("." + domain):
+                        mapping[h] = name
+                        break
+                if h in mapping:
+                    break
+        return mapping
+
     def sync_site_tags(self) -> int:
         """把 qB 里缺站点标签的种子补上标签，返回补标数量。
 
         「本轮加种」会直接带标签；老种子（1.3.x 之前加的、或手工加进分类的）没有标签，
         仪表盘按标签统计做种数/做种量就会漏算，所以定时扫一遍补齐。
-        站点来源：seedmeta 的 hash 映射优先，其次种子名在库里反查。
+        站点来源：seedmeta 的 hash 映射优先，其次种子名在库里反查，最后按 tracker 域名兜底。
         """
         if not self._qbs:
             return 0
@@ -383,13 +425,28 @@ class QBTorrentService():
             except Exception as e:  # noqa: BLE001
                 logger.warning(f"按种子名反查站点失败（补标签继续）: {e}")
 
-            grouped: Dict[str, List[str]] = {}
+            unresolved: List[str] = []
+            site_of: Dict[str, str] = {}
+            tagged: Dict[str, Set[str]] = {}
             for i in infos:
                 h = str(i.get("hash"))
+                tags = self._tags_of(i)
+                tagged[h] = tags
                 site = hash_map.get(h) or by_name.get(str(i.get("name") or "").split("__meta.")[0]) or ""
-                if not site:
-                    continue
-                if site in self._tags_of(i):
+                if site:
+                    site_of[h] = site
+                elif not tags:
+                    unresolved.append(h)
+            if unresolved:
+                # 只对完全没有标签、且前两步没查到的种子看 tracker，避免每轮几百次请求
+                site_of.update(self._site_by_tracker(qb, unresolved))
+                if unresolved:
+                    logger.info(f"tracker 兜底解析站点：{len(unresolved)} 颗待查，命中 "
+                                f"{sum(1 for h in unresolved if h in site_of)} 颗")
+
+            grouped: Dict[str, List[str]] = {}
+            for h, site in site_of.items():
+                if not site or site in tagged.get(h, set()):
                     continue
                 grouped.setdefault(site, []).append(h)
             for site, hashes in grouped.items():
