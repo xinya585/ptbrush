@@ -44,6 +44,8 @@ export default defineComponent({
     name: 'Downloader',
     setup() {
         const items = ref([]);
+        // 用户自定义的 tracker 域名映射规则（多行文本，跟下载器一起保存）
+        const trackerRules = ref('');
         const loading = ref(false);
         const saving = ref(false);
 
@@ -55,6 +57,7 @@ export default defineComponent({
                 const data = await api.get('/api/downloaders');
                 const list = (data && data.downloaders) || [];
                 items.value = list.map((d, i) => normalize(d, i + 1));
+                trackerRules.value = (data && data.tracker_map) || '';
             } catch (e) {
                 ElMessage.error(e.message || '读取下载器配置失败');
             } finally {
@@ -99,9 +102,21 @@ export default defineComponent({
             }
             saving.value = true;
             try {
-                const res = await api.put('/api/downloaders', { downloaders: payloads });
+                const res = await api.put('/api/downloaders', {
+                    downloaders: payloads,
+                    tracker_map: trackerRules.value || '',
+                });
                 if (res && res.downloaders) {
                     items.value = res.downloaders.map((d, i) => normalize(d, i + 1));
+                }
+                if (res && typeof res.tracker_map === 'string') {
+                    trackerRules.value = res.tracker_map;
+                }
+                const missing = (res && res.tracker_map_missing) || [];
+                if (missing.length) {
+                    ElMessage.warning(
+                        `这些映射的目标域名在站点管理里不存在，暂不生效：${missing.join('、')}`
+                    );
                 }
                 ElMessage.success((res && res.message) || '下载器配置已保存');
             } catch (e) {
@@ -136,6 +151,7 @@ export default defineComponent({
 
         return {
             items,
+            trackerRules,
             loading,
             saving,
             isEmpty,
@@ -250,6 +266,36 @@ export default defineComponent({
                         border: '1px solid ' + (item.testOk ? '#e1f3d8' : '#fde2e2'),
                     }">
                     {{ item.testOk ? '✓ ' : '✕ ' }}{{ item.testResult }}
+                </div>
+            </el-card>
+
+            <el-card shadow="never" style="margin-top:16px;" v-loading="loading">
+                <template #header>
+                    <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;">
+                        <strong>Tracker 域名映射规则</strong>
+                        <span style="font-size:12px;color:#909399;">命中后给 qB 里的种子打上对应站点的站点标签</span>
+                    </div>
+                </template>
+
+                <el-alert
+                    type="info"
+                    :closable="false"
+                    show-icon
+                    style="margin-bottom:12px;"
+                    title="以下为 tracker 映射规则，您可以根据需要修改或添加新的规则。" />
+
+                <el-input
+                    v-model="trackerRules"
+                    type="textarea"
+                    :rows="7"
+                    resize="vertical"
+                    placeholder="每行一个映射，格式：tracker域名 -> 映射域名&#10;例如：chdbits.xyz -> ptchdbits.co" />
+
+                <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;margin-top:10px;">
+                    <div class="field-help" style="margin:0;">
+                        支持的分隔符：-&gt;, →, :, 空格；# 开头的行和空行会被忽略，映射域名必须在站点管理里存在才生效。
+                    </div>
+                    <el-button type="primary" :loading="saving" @click="save">保存</el-button>
                 </div>
             </el-card>
         </div>

@@ -133,6 +133,8 @@ class DownloadersPayload(BaseModel):
     """下载器列表整体提交（新增/改名/删除都走这一个 PUT）。"""
 
     downloaders: List[DownloaderInput] = []
+    # 下载器页的 tracker 映射规则文本；不传表示这次不改规则
+    tracker_map: Optional[str] = None
 
 
 class HeaderInput(BaseModel):

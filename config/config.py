@@ -272,6 +272,86 @@ def site_domain_of(url: str) -> str:
     return ".".join(labels[-2:]) if len(labels) >= 2 else labels[0]
 
 
+def bare_host(value: str) -> str:
+    """把 tracker 地址/域名归一成裸主机名：小写、去 scheme、去端口和路径。"""
+    text = str(value or "").strip()
+    if not text:
+        return ""
+    host = _host_of(text) or text
+    return host.strip().lower().lstrip(".").strip(".")
+
+
+TRACKER_MAP_SEPARATORS = ("->", "→", "=>", "=", ":", "：")
+
+
+def normalize_tracker_rules(text: str) -> str:
+    """把映射规则文本整理成规整的 `a -> b` 行（去注释、去空行、统一分隔符）。"""
+    parsed = parse_tracker_map(text)
+    return "\n".join(f"{k} -> {v}" for k, v in parsed.items())
+
+
+def parse_tracker_map(text: str) -> Dict[str, str]:
+    """
+    解析下载器页里填的 tracker 映射规则，返回 {tracker 主机: 站点域名}。
+
+    每行一条，支持 -> / → / => / = / : / 空格 作为分隔符；空行与 # 开头的行忽略。
+    同一 tracker 出现多次时：后面的规则覆盖前面的。
+    """
+    rules: Dict[str, str] = {}
+    for raw in str(text or "").splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        left = right = ""
+        for sep in TRACKER_MAP_SEPARATORS:
+            if sep in line:
+                left, right = line.split(sep, 1)
+                break
+        else:
+            parts = line.split()
+            if len(parts) >= 2:
+                left, right = parts[0], parts[1]
+        left, right = bare_host(left), bare_host(right)
+        if left and right and left != right:
+            rules[left] = right
+    return rules
+
+
+def resolve_tracker_site(host: str, rules: Dict[str, str], sites) -> str:
+    """
+    按自定义映射规则把 tracker 主机解析成站点名。
+
+    - 规则按 tracker 主机精确匹配；匹配不到再按后缀匹配（a.b.com 命中规则 b.com）
+    - 映射目标必须是「站点管理」里已存在的域名，否则这条规则不生效，返回空串
+    """
+    key = bare_host(host)
+    if not key or not rules:
+        return ""
+    target = rules.get(key, "")
+    if not target:
+        for rule_key, rule_target in rules.items():
+            if key.endswith("." + rule_key):
+                target = rule_target
+                break
+    if not target:
+        return ""
+    want = site_domain_of(target) or target
+    for site in sites or []:
+        if isinstance(site, dict):
+            domain = str(site.get("domain") or "")
+            url = site.get("base_url") or (site.get("options") or {}).get("rss_url") or ""
+            name = str(site.get("name") or "")
+        else:
+            domain = str(getattr(site, "domain", "") or "")
+            url = getattr(site, "base_url", "") or ""
+            name = str(getattr(site, "name", "") or "")
+        if not name:
+            continue
+        if site_domain_of(domain) == want or (not domain and site_domain_of(url) == want):
+            return name
+    return ""
+
+
 def site_key(site) -> str:
     """
     站点的稳定标识。
@@ -710,6 +790,18 @@ class UpdateConfig(BaseModel):
     download_node: str = "cf"
 
 
+class TrackerMapConfig(BaseModel):
+    """
+    下载器页的「Tracker 域名映射规则」。
+
+    规则文本每行一条：tracker 域名 -> 映射域名（也支持 → / : / 空格 分隔），
+    # 开头与空行忽略。映射目标必须是「站点管理」里已有的域名才生效，
+    命中后 qB 里该 tracker 的种子会打上对应站点的站点标签。
+    """
+    # 原始规则文本，原样保存，便于在页面上继续编辑
+    rules: str = ""
+
+
 class ProxyConfig(BaseModel):
     """全局代理：站点里的「使用代理」开关打开后都走这一套。"""
     enabled: bool = False
@@ -732,6 +824,8 @@ class PTBrushConfig(BaseSettings):
     proxy: Optional[ProxyConfig] = ProxyConfig()
     cookiecloud: Optional[CookieCloudConfig] = CookieCloudConfig()
     update: Optional[UpdateConfig] = UpdateConfig()
+    # 下载器页的自定义 tracker 映射规则（TOML 段 [tracker_map]）
+    tracker_map: Optional[TrackerMapConfig] = TrackerMapConfig()
 
     model_config = SettingsConfigDict(toml_file=str(CONFIG_FILE_PATH))
 
@@ -806,6 +900,13 @@ class PTBrushConfig(BaseSettings):
                 if (dl.alias or "").strip() == key:
                     return dl
         return items[0]
+
+    def tracker_rules(self) -> Dict[str, str]:
+        """解析后的自定义 tracker 映射规则；没配或解析不出时返回空 dict。"""
+        try:
+            return parse_tracker_map((self.tracker_map.rules if self.tracker_map else "") or "")
+        except Exception:
+            return {}
 
 if __name__ == "__main__":
     e = PTBrushConfig()

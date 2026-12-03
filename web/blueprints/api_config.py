@@ -1,5 +1,6 @@
 import json
 import os
+import threading
 from pathlib import Path
 
 import qbittorrentapi
@@ -15,6 +16,8 @@ from config.config import (
     PTBrushConfig,
     SiteModel,
     normalize_target_sites,
+    parse_tracker_map,
+    site_domain_of,
     site_key,
 )
 from ptsite import TorrentFetch, normalize_type, site_type_options
@@ -412,10 +415,15 @@ def _clean_alias(raw: str, idx: int) -> str:
 @api_config_bp.route("/api/downloaders", methods=["GET"])
 @login_required
 def get_downloaders():
-    """下载器列表（支持多个 qBittorrent，每项带别名）。"""
+    """下载器列表（支持多个 qBittorrent，每项带别名）+ tracker 映射规则。"""
     try:
         cfg = PTBrushConfig()
-        return jsonify({"downloaders": _serialize_downloaders(cfg)})
+        return jsonify(
+            {
+                "downloaders": _serialize_downloaders(cfg),
+                "tracker_map": (cfg.tracker_map.rules if cfg.tracker_map else "") or "",
+            }
+        )
     except Exception as e:
         return jsonify({"error": f"读取下载器配置失败：{e}"}), 500
 
@@ -470,24 +478,69 @@ def update_downloaders():
             dl["password"] = _resolve_secret(dl["password"], prev.get("password", "") or "")
             dl["api_key"] = _resolve_secret(dl["api_key"], prev.get("api_key", "") or "")
 
+        # tracker 映射规则：一起提交时随本次保存落盘；不传（None）表示这次不动规则
+        rules_text = None
+        rules_missing = []
+        if payload.tracker_map is not None:
+            rules_text = str(payload.tracker_map or "").replace("\r\n", "\n").strip("\n")
+            try:
+                parsed_rules = parse_tracker_map(rules_text)
+                known = set()
+                for s in (PTBrushConfig().sites or []):
+                    domain = site_domain_of(getattr(s, "domain", "") or "")
+                    if not domain:
+                        domain = site_domain_of(getattr(s, "base_url", "") or "")
+                    if domain:
+                        known.add(domain)
+                rules_missing = [
+                    f"{k} -> {v}"
+                    for k, v in parsed_rules.items()
+                    if (site_domain_of(v) or v) not in known
+                ]
+            except Exception as e:  # noqa: BLE001
+                logger.warning(f"解析 tracker 映射规则失败: {e}")
+
         merged = dict(old)
         merged["downloaders"] = items
         # 迁移收口：删掉单下载器老段，避免两份真相
         merged.pop("downloader", None)
+        if rules_text is not None:
+            merged["tracker_map"] = {"rules": rules_text}
         PTBrushConfig.model_validate(merged)
         atomic_write(merged)
         logger.info(
             "下载器列表已保存：" + (", ".join(d["alias"] for d in items) if items else "（空）")
         )
+        if rules_text is not None:
+            logger.info(
+                "tracker 映射规则已保存："
+                + (str(len(parse_tracker_map(rules_text))) + " 条" if rules_text.strip() else "（空）")
+            )
+            # 规则刚改过：后台按新规则补一遍 qB 站点标签，不用等下一个 10 分钟周期
+            threading.Thread(target=_sync_site_tags_async, name="tracker-map-sync", daemon=True).start()
+        cfg_after = PTBrushConfig()
         return jsonify(
             {
                 "ok": True,
                 "message": "下载器配置已保存" if items else "已清空下载器配置",
-                "downloaders": _serialize_downloaders(PTBrushConfig()),
+                "downloaders": _serialize_downloaders(cfg_after),
+                "tracker_map": (cfg_after.tracker_map.rules if cfg_after.tracker_map else "") or "",
+                # 映射域名在站点管理里不存在时，这些规则不会生效，前端提示用户
+                "tracker_map_missing": rules_missing,
             }
         )
     except Exception as e:
         return jsonify({"error": f"保存下载器配置失败：{e}"}), 500
+
+
+def _sync_site_tags_async() -> None:
+    """保存 tracker 规则后异步补一次站点标签（失败只记日志，不影响保存接口）。"""
+    try:
+        from tasks import sync_qb_site_tags
+
+        sync_qb_site_tags()
+    except Exception as e:  # noqa: BLE001
+        logger.warning(f"按新的 tracker 映射规则补站点标签失败: {e}")
 
 
 @api_config_bp.route("/api/config/test-downloader", methods=["POST"])

@@ -63,6 +63,8 @@ from config.config import (
     SiteModel,
     enabled_sites,
     filter_target_sites,
+    parse_tracker_map,
+    resolve_tracker_site,
     site_key,
     target_site_names,
 )
@@ -366,8 +368,10 @@ class QBTorrentService():
     def _site_by_tracker(self, qb, hashes: List[str]) -> Dict[str, str]:
         """infohash → 站点名，按 tracker 域名匹配配置里的站点。
 
-        seedmeta 和种子名都对不上时（早期版本加的种子、手工加进分类的种子），
-        tracker 的 announce 域名是最后一道可靠来源：tracker.totheglory.im → totheglory.im。
+        两种来源，自定义规则优先：
+        1. 下载器页填的「Tracker 域名映射规则」（tracker 主机 → 站点域名，目标站点必须在站点管理里存在）
+        2. 规则没命中时按 tracker 的 announce 域名后缀自动匹配：
+           tracker.totheglory.im → totheglory.im
         """
         mapping: Dict[str, str] = {}
         try:
@@ -377,6 +381,12 @@ class QBTorrentService():
             logger.warning(f"读取站点配置失败，跳过 tracker 兜底: {e}")
             return mapping
         sites = [(n, d) for n, d in sites if d]
+        try:
+            rules = parse_tracker_map((self._config.tracker_map.rules if self._config.tracker_map else "") or "")
+        except Exception as e:  # noqa: BLE001
+            logger.warning(f"解析自定义 tracker 映射规则失败: {e}")
+            rules = {}
+        all_sites = list(self._config.sites or [])
         for h in hashes:
             try:
                 trackers = qb.qb.torrents_trackers(h) or []
@@ -387,6 +397,11 @@ class QBTorrentService():
                 if not url.lower().startswith(("http://", "https://")):
                     continue
                 host = url.split("//", 1)[-1].split("/", 1)[0].split(":", 1)[0].lower()
+                # 先看自定义规则：命中就直接用规则映射出的站点标签
+                custom = resolve_tracker_site(host, rules, all_sites) if rules else ""
+                if custom:
+                    mapping[h] = custom
+                    break
                 for name, domain in sites:
                     if host == domain or host.endswith("." + domain):
                         mapping[h] = name

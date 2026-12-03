@@ -103,6 +103,15 @@ password = ""
 [update]
 download_node = "cf"
 
+# Tracker 域名映射规则（可选，也可在 Web「下载器配置」页直接编辑保存）
+# 每行一条：tracker 域名 -> 映射域名，支持 -> / → / : / 空格 分隔；
+# 空行与 # 开头的行忽略；映射域名必须在站点管理里存在才生效。
+# 命中后 qB 里该 tracker 的种子会自动打上对应站点的站点标签。
+# [tracker_map]
+# rules = """
+# tracker.52dic.vip -> dicmusic.com
+# """
+
 
 # M-Team配置示例，请自行替换x-api-key参数
 [[sites]]
