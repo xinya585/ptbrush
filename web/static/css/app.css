@@ -2098,9 +2098,166 @@ body {
     }
 }
 
+/* 刷流诊断：概览数字做成小标签，一行铺开不堆成条目 */
+.brush-report-stats {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    margin-top: 8px;
+}
+
+.brush-stat {
+    display: inline-flex;
+    align-items: baseline;
+    gap: 5px;
+    padding: 2px 9px;
+    border-radius: 10px;
+    background: rgba(255, 255, 255, .78);
+    border: 1px solid rgba(31, 41, 55, .07);
+    font-size: 12px;
+    line-height: 1.7;
+    color: #303133;
+    white-space: nowrap;
+}
+
+.brush-stat em {
+    font-style: normal;
+    color: #909399;
+}
+
+/* 筛种原因：按类别汇总成表格，一行一类，不再逐条列具体数值 */
+.brush-reason {
+    margin-top: 10px;
+}
+
+.brush-reason-head {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 12px;
+    color: #6b7280;
+    margin-bottom: 4px;
+}
+
+.brush-reason-total {
+    color: #909399;
+}
+
+.brush-reason-table {
+    width: 100%;
+    max-width: 660px;
+    border-collapse: collapse;
+    font-size: 12px;
+    table-layout: fixed;
+}
+
+.brush-reason-table th {
+    text-align: left;
+    font-weight: 500;
+    color: #909399;
+    padding: 4px 8px;
+    border-bottom: 1px solid rgba(31, 41, 55, .09);
+}
+
+.brush-reason-table td {
+    padding: 4px 8px;
+    border-bottom: 1px dashed rgba(31, 41, 55, .07);
+    color: #374151;
+    vertical-align: middle;
+}
+
+.brush-reason-table tr:last-child td {
+    border-bottom: 0;
+}
+
+/* table-layout: fixed 下按首行（th）定列宽，td 上的宽度不生效 */
+.brush-reason-table th:first-child {
+    width: 150px;
+}
+
+.brush-reason-table th.r-num {
+    width: 60px;
+    text-align: right;
+}
+
+.brush-reason-table .r-label {
+    width: 150px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.brush-reason-table .r-num {
+    width: 60px;
+    text-align: right;
+    font-variant-numeric: tabular-nums;
+    color: #303133;
+}
+
+.brush-reason-table th.r-pct,
+.brush-reason-table td.r-pct {
+    width: auto;
+}
+
+.r-pctwrap {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+}
+
+.r-bar {
+    flex: 1;
+    height: 6px;
+    border-radius: 3px;
+    background: rgba(31, 41, 55, .07);
+    overflow: hidden;
+}
+
+.r-bar i {
+    display: block;
+    height: 100%;
+    border-radius: 3px;
+    background: #8fb3ff;
+}
+
+.r-val {
+    width: 34px;
+    text-align: right;
+    color: #6b7280;
+    font-variant-numeric: tabular-nums;
+}
+
+/* 选中 / 加种只报个数，名单放悬停提示 */
+.brush-picks {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    margin-top: 8px;
+}
+
+.brush-pick {
+    display: inline-flex;
+    align-items: center;
+    padding: 2px 9px;
+    border-radius: 10px;
+    background: #eef3ff;
+    color: #3b5bdb;
+    font-size: 12px;
+    line-height: 1.7;
+    cursor: default;
+}
+
+.brush-pick-tip {
+    max-width: 420px;
+    max-height: 240px;
+    overflow-y: auto;
+    white-space: pre-line;
+    font-size: 12px;
+    line-height: 1.6;
+}
+
 /* 刷流诊断明细：内容多了在卡内滚动，不把页面撑长 */
 .brush-report-detail {
-    margin-top: 8px;
     padding-top: 8px;
     border-top: 1px dashed rgba(31, 41, 55, .12);
     max-height: 176px;

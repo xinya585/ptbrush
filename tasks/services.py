@@ -113,6 +113,30 @@ def filter_candidates(candidates, promotions, exclude_hr=True, min_free_hours=3,
     return result
 
 
+def filter_candidate_reason(candidate, promotions, exclude_hr=True, min_free_hours=3, now=None):
+    """
+    与 filter_candidates 同一套规则，但返回具体不合格原因，供刷流诊断归类。
+    返回空串表示合格。
+    """
+    now = now or datetime.now()
+    allowed = set(str(p).lower() for p in (promotions or ["free", "free_2x"]))
+    allowed = set(["free", "free_2x"]) if not allowed else allowed
+    item = candidate
+    promotion = str(getattr(item, "promotion", "free") or "free").lower()
+    if "all" not in allowed and promotion not in allowed:
+        return "促销不符"
+    if exclude_hr and bool(getattr(item, "hit_and_run", False)):
+        return "H&R 排除"
+    free_end = getattr(item, "free_end_time", None)
+    if promotion in ("free", "free_2x") and min_free_hours and free_end:
+        try:
+            if free_end < now + timedelta(hours=float(min_free_hours)):
+                return "免费时间不足"
+        except TypeError:
+            pass
+    return ""
+
+
 # 从PT站获取种子
 class PtTorrentService():
 
@@ -1058,8 +1082,9 @@ class BrushService():
         def _accept(row) -> tuple:
             """按站点策略检查一个候选，返回 (是否合格, 不合格原因)。"""
             promotions, exclude_hr, min_free_hours = policies.get(row.site, fallback)
-            if not filter_candidates([row], promotions, exclude_hr, min_free_hours):
-                return False, "促销/H&R/免费剩余时间不符"
+            why = filter_candidate_reason(row, promotions, exclude_hr, min_free_hours)
+            if why:
+                return False, why
             # 失败退避：上一轮加种失败过的候选，短期内不再重试，避免反复烧站点下载额度
             if self._in_backoff(row.site, row.torrent_id):
                 return False, "失败退避中"
@@ -1396,6 +1421,9 @@ class BrushService():
         - size：单值是下限，区间要求落在区间内（单位 GiB）
         - seeder：单值是上限，区间要求落在区间内
         - pubtime：单值是上限（只看最近多少分钟），区间要求落在区间内
+
+        不合格原因只回类别（体积超限 / 做种人数不符 …），具体数值进日志，
+        避免诊断面板里堆出几十条「体积 125.1 GiB …」这种一次性文案。
         """
         cfg = self._config.brush
         name = str(getattr(row, "name", "") or "")
@@ -1416,17 +1444,21 @@ class BrushService():
             parts = [float(x) for x in str(cfg.size).split("-")]
             if len(parts) == 1:
                 if gb < parts[0]:
-                    return False, f"体积 {gb:.1f} GiB 低于下限 {parts[0]:g} GiB"
+                    logger.debug(f"体积不符: {gb:.1f} GiB 低于下限 {parts[0]:g} GiB")
+                    return False, "体积超限"
             elif not (parts[0] <= gb <= parts[1]):
-                return False, f"体积 {gb:.1f} GiB 不在 {cfg.size} GiB 区间内"
+                logger.debug(f"体积不符: {gb:.1f} GiB 不在 {cfg.size} GiB 区间内")
+                return False, "体积超限"
         if cfg.seeder:
             seeders = int(getattr(row, "seeders", 0) or 0)
             parts = [float(x) for x in str(cfg.seeder).split("-")]
             if len(parts) == 1:
                 if seeders > parts[0]:
-                    return False, f"做种人数 {seeders} 超过上限 {parts[0]:g}"
+                    logger.debug(f"做种人数不符: {seeders} 超过上限 {parts[0]:g}")
+                    return False, "做种人数不符"
             elif not (parts[0] <= seeders <= parts[1]):
-                return False, f"做种人数 {seeders} 不在 {cfg.seeder} 区间内"
+                logger.debug(f"做种人数不符: {seeders} 不在 {cfg.seeder} 区间内")
+                return False, "做种人数不符"
         if cfg.pubtime:
             created = getattr(row, "created_time", None)
             if created:
@@ -1434,9 +1466,11 @@ class BrushService():
                 parts = [float(x) for x in str(cfg.pubtime).split("-")]
                 if len(parts) == 1:
                     if minutes > parts[0]:
-                        return False, f"发布已 {minutes:.0f} 分钟，超过上限 {parts[0]:g} 分钟"
+                        logger.debug(f"发布时间超限: 已 {minutes:.0f} 分钟，超过上限 {parts[0]:g} 分钟")
+                        return False, "发布时间超限"
                 elif not (parts[0] <= minutes <= parts[1]):
-                    return False, f"发布已 {minutes:.0f} 分钟，不在 {cfg.pubtime} 区间内"
+                    logger.debug(f"发布时间不符: 已 {minutes:.0f} 分钟，不在 {cfg.pubtime} 区间内")
+                    return False, "发布时间超限"
         return True, ""
 
     def _site_ratio_block(self) -> tuple:

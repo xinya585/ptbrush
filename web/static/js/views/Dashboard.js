@@ -193,7 +193,31 @@ export default defineComponent({
             }
         }
 
-        // 一轮刷流诊断：卡片上只放「结论」，细节全塞进 details，条数多了在卡内滚动
+        // 筛种原因归类：同一条件因为具体数值不同会生成很多条，
+        // 界面上按类别合并（体积超限、免费时间不足各自一条），不再逐条铺细节。
+        const REASON_RULES = [
+            [/促销\s*\/\s*H&R/, '促销 / H&R 不符'],
+            [/^促销/, '促销不符'],
+            [/H&R/, 'H&R 排除'],
+            [/^体积/, '体积超限'],
+            [/^免费/, '免费时间不足'],
+            [/^做种人数/, '做种人数不符'],
+            [/^发布已|^发布时间/, '发布时间超限'],
+            [/包含规则/, '不符合包含规则'],
+            [/排除规则/, '命中排除规则'],
+            [/退避/, '失败退避中'],
+            [/同名/, '同名未下完'],
+        ];
+
+        function reasonLabel(raw) {
+            const text = String(raw || '').trim();
+            for (const [re, label] of REASON_RULES) {
+                if (re.test(text)) return label;
+            }
+            return text.length > 12 ? text.slice(0, 12) : (text || '其他');
+        }
+
+        // 一轮刷流诊断：结论一句话，数字用小标签，筛种原因按类别汇总成表格
         const reportView = computed(() => {
             const r = report.value;
             if (!r || !r.time) return null;
@@ -210,83 +234,74 @@ export default defineComponent({
             if (result === 'full') {
                 tone = 'warn';
                 head = r.message || '下载位已占满';
+                tail = '等有种子下完腾出位置后自动恢复';
             } else if (result === 'low_disk') {
                 tone = 'bad';
                 head = r.message || '下载盘空间不足';
+                tail = '清理磁盘或调低空间下限后自动恢复';
             } else if (result === 'site_ratio_blocked') {
                 tone = 'warn';
                 head = r.message || '站点分享率已达目标，暂停新增';
             } else if (added > 0) {
                 head = '本轮新增 ' + added + ' 个种子';
-                tail = '候选 ' + cand + ' 个（实际检查 ' + checked + ' 个，其中没取到种子的不算）';
             } else {
                 tone = 'warn';
                 head = '本轮没有加到种子';
-                tail = '候选 ' + cand + ' 个（实际检查 ' + checked + ' 个）';
             }
 
-            // 明细行：键值对，空值不占行
-            const details = [];
-            const push = (k, v) => {
+            // 概览数字：一行小标签，空值不占位
+            const stats = [];
+            const put = (k, v) => {
                 if (v === undefined || v === null || v === '' || v === '—') return;
-                details.push({ k, v });
+                stats.push({ k, v: String(v) });
             };
-
-            // 只有真正跑到选种那一步，候选/筛种统计才有意义；
-            // 下载位满、磁盘不足这类提前退出只报原因和现场状态。
+            // 只有真正跑到选种那一步，候选/筛种统计才有意义
             if (result === 'completed') {
-                push('候选池', cand + ' 个');
-                push('实际检查', checked + ' 个');
-                push('按选种条件筛掉', filtered + ' 个');
-                const reasonEntries = Object.entries(r.reasons || {}).sort((a, b) => b[1] - a[1]);
-                if (reasonEntries.length) {
-                    push('筛种原因', reasonEntries.map(([k, v]) => k + ' ' + v + ' 个').join(' ｜ '));
-                }
-                const picked = Array.isArray(r.selected) ? r.selected : [];
-                if (picked.length) {
-                    push('本轮选中', picked.map((i) => i.name + '（' + i.site + '，' + i.size_gb + ' GiB）').join(' ｜ '));
-                }
-                const addedItems = Array.isArray(r.added_items) ? r.added_items : [];
-                if (addedItems.length) {
-                    push('成功加种', addedItems.map((i) => i.name + '（' + i.site + '，' + i.size_gb + ' GiB）').join(' ｜ '));
-                }
+                put('候选池', cand);
+                put('实际检查', checked);
+                put('已筛掉', filtered);
             }
             if (r.uncompleted !== undefined && r.limit !== undefined) {
-                push('下载位', r.uncompleted + ' / ' + r.limit + ' 个');
+                put('下载位', r.uncompleted + ' / ' + r.limit);
             }
             if (r.disk_free_gb !== undefined) {
-                push('下载盘剩余', r.disk_free_gb + ' GiB');
-            }
-            if (r.min_disk_gb !== undefined) {
-                push('空间下限', r.min_disk_gb + ' GiB');
-            }
-            const sites = Array.isArray(r.target_site_names) && r.target_site_names.length
-                ? r.target_site_names
-                : (Array.isArray(r.target_sites) ? r.target_sites : []);
-            if (targetSitesForReport(sites)) {
-                push('参与站点', targetSitesForReport(sites));
-            }
-            if (Array.isArray(r.promotions) && r.promotions.length) {
-                push('促销要求', r.promotions.join(' / '));
+                put('盘剩余', r.disk_free_gb + ' GiB');
             }
             if (r.size_range) {
-                push('体积区间', r.size_range + ' GiB');
+                put('体积区间', r.size_range + ' GiB');
             }
             if (r.min_free_hours !== undefined) {
-                push('免费剩余门槛', r.min_free_hours + ' 小时');
-            }
-            if (r.exclude_hr !== undefined) {
-                push('排除 H&R', r.exclude_hr ? '是' : '否');
+                put('免费门槛', r.min_free_hours + ' 小时');
             }
 
-            return { tone, head, tail, time: r.time, details };
+            // 筛种原因：按类别合并后排序，带数量与占比
+            const reasons = [];
+            if (result === 'completed') {
+                const merged = new Map();
+                Object.entries(r.reasons || {}).forEach(([k, v]) => {
+                    const n = num(v);
+                    if (n <= 0) return;
+                    const label = reasonLabel(k);
+                    merged.set(label, (merged.get(label) || 0) + n);
+                });
+                const rows = [...merged.entries()]
+                    .map(([label, count]) => ({ label, count }))
+                    .sort((a, b) => b.count - a.count);
+                const total = rows.reduce((s, x) => s + x.count, 0);
+                rows.forEach((x) => reasons.push({ label: x.label, count: x.count, pct: total ? Math.round((x.count * 100) / total) : 0 }));
+            }
+
+            // 选中 / 加种只报个数，具体名单放进悬停提示
+            const picked = Array.isArray(r.selected) ? r.selected : [];
+            const addedItems = Array.isArray(r.added_items) ? r.added_items : [];
+            const picks = [];
+            const nameList = (items) => items.map((i) => i.name + '（' + i.site + '，' + i.size_gb + ' GiB）').join('\n');
+            if (picked.length) picks.push({ k: '本轮选中', n: picked.length, names: nameList(picked) });
+            if (addedItems.length) picks.push({ k: '成功加种', n: addedItems.length, names: nameList(addedItems) });
+
+            const reasonTotal = reasons.reduce((s, x) => s + x.count, 0);
+            return { tone, head, tail, time: r.time, stats, reasons, reasonTotal, picks };
         });
-
-        function targetSitesForReport(sites) {
-            if (!sites.length) return '';
-            const list = sites.slice(0, 8).join('、');
-            return sites.length > 8 ? list + ' 等 ' + sites.length + ' 个站' : list;
-        }
 
         let statsTimer = null;
         let reportTimer = null;
@@ -477,11 +492,45 @@ export default defineComponent({
                         <strong>{{ reportView.head }}</strong>
                         <span v-if="reportView.tail"> ｜ {{ reportView.tail }}</span>
                     </div>
-                    <div v-if="reportView.details.length" class="brush-report-detail">
-                        <div class="brush-report-row" v-for="d in reportView.details" :key="d.k">
-                            <span class="brush-report-k">{{ d.k }}</span>
-                            <span class="brush-report-v">{{ d.v }}</span>
+                    <div v-if="reportView.stats.length" class="brush-report-stats">
+                        <span class="brush-stat" v-for="s in reportView.stats" :key="s.k">
+                            <em>{{ s.k }}</em>{{ s.v }}
+                        </span>
+                    </div>
+                    <div v-if="reportView.reasons.length" class="brush-reason">
+                        <div class="brush-reason-head">
+                            筛种原因
+                            <span class="brush-reason-total">共 {{ reportView.reasonTotal }} 个</span>
                         </div>
+                        <table class="brush-reason-table">
+                            <thead>
+                                <tr>
+                                    <th>原因</th>
+                                    <th class="r-num">数量</th>
+                                    <th class="r-pct">占比</th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                <tr v-for="x in reportView.reasons" :key="x.label">
+                                    <td class="r-label">{{ x.label }}</td>
+                                    <td class="r-num">{{ x.count }}</td>
+                                    <td class="r-pct">
+                                        <span class="r-pctwrap">
+                                            <span class="r-bar"><i :style="{ width: x.pct + '%' }"></i></span>
+                                            <span class="r-val">{{ x.pct }}%</span>
+                                        </span>
+                                    </td>
+                                </tr>
+                            </tbody>
+                        </table>
+                    </div>
+                    <div v-if="reportView.picks.length" class="brush-picks">
+                        <el-tooltip v-for="p in reportView.picks" :key="p.k" placement="top" effect="dark">
+                            <template #content>
+                                <div class="brush-pick-tip">{{ p.names }}</div>
+                            </template>
+                            <span class="brush-pick">{{ p.k }} {{ p.n }} 个</span>
+                        </el-tooltip>
                     </div>
                 </div>
             </div>
