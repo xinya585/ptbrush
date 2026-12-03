@@ -13,13 +13,13 @@ from config.config import PTBrushConfig
 from ptsite.cookiecloud import (
     DEFAULT_SERVER,
     cookie_domains,
-    cookie_domain_related,
     cookie_string_for_site,
     fetch_cookie_cloud,
     host_of,
     match_domain,
     normalize_domain,
 )
+from ptsite.cookiecloud_sync import fingerprint, merge_into_sites, record_sync, site_host, site_matches
 from ptsite import ptnames
 from ptsite.ptlist import count_pt, get_lists, lookup, skip_reason
 from web.auth import login_required
@@ -41,30 +41,6 @@ def _credentials():
     if not password and saved and saved.password:
         password = saved.password
     return server, uuid, password
-
-
-def _site_host(site: dict) -> str:
-    for key in ("base_url", "rss_url"):
-        host = host_of(site.get(key) or "")
-        if host:
-            return host
-    options = site.get("options") or {}
-    return host_of(options.get("rss_url") or "")
-
-
-def _site_matches(site: dict, cookie_data: dict) -> str:
-    """返回与该站点匹配的 cookie 域名，没匹配到返回空串。"""
-    host = _site_host(site)
-    if not host:
-        return ""
-    best = ""
-    for domain in cookie_data.keys():
-        # 只算站点自己或它的父域：wiki 这类子站域的 cookie 不能算到主站头上
-        if cookie_domain_related(host, domain):
-            # 优先挑最具体的域名（.hdhome.org 优于 .org）
-            if len(domain) > len(best):
-                best = domain
-    return best
 
 
 def _suggest_name(host: str, saved_name: str = "") -> str:
@@ -137,7 +113,7 @@ def preview():
     domains = []
     pt_total = 0
     for domain, cookies in sorted(cookie_data.items()):
-        matched = [s.get("name") for s in sites if _site_matches(s, {domain: cookies})]
+        matched = [s.get("name") for s in sites if site_matches(s, {domain: cookies})]
         info = _pt_info(normalize_domain(domain), lists, names)
         entry = {
             "domain": domain,
@@ -189,34 +165,35 @@ def sync():
     if not sites:
         return jsonify({"ok": False, "message": "还没有配置任何站点，先把站点加进来再同步"}), 200
 
-    synced = []
-    skipped = []
-    for site in sites:
-        name = site.get("name") or "(未命名)"
-        host = _site_host(site)
-        if not host:
-            skipped.append({"site": name, "reason": "站点没填 base_url（或 rss_url），没法匹配 cookie"})
-            continue
-        # 合并这个站点的所有相关 cookie 域：登录态和 CF 通行证经常分家
-        value, domains, cookie_count = cookie_string_for_site(host, cookie_data)
-        if not value:
-            if (site.get("api_key") or "").strip():
-                skipped.append({"site": name, "reason": "该站用 API Key，不需要 CookieCloud 的 cookie"})
-            else:
-                skipped.append({"site": name, "reason": f"CookieCloud 里没有 {host} 可用的 cookie（可能都已过期）"})
-            continue
-        site["cookie"] = value
-        synced.append({"site": name, "host": host, "domains": domains, "cookies": cookie_count})
+    result = merge_into_sites(sites, cookie_data)
+    synced = result["synced"]
+    unchanged = result["unchanged"]
+    skipped = result["skipped"]
 
     if synced:
         raw["sites"] = sites
         atomic_write(raw)
 
+    message = f"已同步 {len(synced)} 个站点" if synced else "没有站点被更新"
+    if unchanged:
+        message += f"（{len(unchanged)} 个无变化）"
+    # 手动同步也记一次状态：自动同步靠这个指纹判断「数据有没有变」，否则刚同步完又会触发一次
+    record_sync(
+        fingerprint(cookie_data),
+        trigger="手动同步",
+        message=message,
+        synced=len(synced),
+        unchanged=len(unchanged),
+        skipped=len(skipped),
+        ok=True,
+    )
+
     return jsonify(
         {
             "ok": bool(synced),
-            "message": f"已同步 {len(synced)} 个站点" if synced else "没有站点被更新",
+            "message": message,
             "synced": synced,
+            "unchanged": unchanged,
             "skipped": skipped,
         }
     )
@@ -245,7 +222,7 @@ def add_pt_sites():
     names = ptnames.get_names(force=bool(body.get("refresh_list")))
     raw = read_raw()
     sites = raw.get("sites") or []
-    existing_hosts = [h for h in (_site_host(s) for s in sites) if h]
+    existing_hosts = [h for h in (site_host(s) for s in sites) if h]
 
     added = []
     skipped = []

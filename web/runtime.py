@@ -9,6 +9,8 @@ _scheduler = None
 BRUSH_JOB_ID = "brush_job"
 # 删种与状态检查的独立任务（周期由 [brush].check_interval 控制，与刷流周期分开）
 CHECK_JOB_ID = "brush_check_job"
+# CookieCloud 自动同步（周期由 [cookiecloud].sync_interval 控制）
+COOKIECLOUD_JOB_ID = "cookiecloud_sync_job"
 
 
 def set_scheduler(scheduler):
@@ -50,6 +52,25 @@ def reschedule_check(minutes) -> bool:
         return False
     try:
         scheduler.reschedule_job(CHECK_JOB_ID, trigger="interval", minutes=minutes)
+        return True
+    except Exception:
+        return False
+
+
+def reschedule_cookiecloud(minutes) -> bool:
+    """把 CookieCloud 自动同步改成每 minutes 分钟检查一次；返回是否改成功。
+
+    和刷流间隔一样：调度器没注册（单独跑 web 测试）时返回 False，调用方决定要不要提示重启。
+    """
+    scheduler = _scheduler
+    if scheduler is None:
+        return False
+    try:
+        minutes = max(5, min(1440, int(minutes)))
+    except (TypeError, ValueError):
+        return False
+    try:
+        scheduler.reschedule_job(COOKIECLOUD_JOB_ID, trigger="interval", minutes=minutes)
         return True
     except Exception:
         return False

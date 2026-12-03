@@ -1948,6 +1948,38 @@ body {
     .cc-grid { grid-template-columns: minmax(0, 1fr); }
 }
 
+/* CookieCloud 自动同步：开关一行 + 间隔/触发条件两列 */
+.cc-auto {
+    margin: 6px 0 4px;
+    padding-top: 14px;
+    border-top: 1px dashed #e4e7ed;
+}
+.cc-auto-head {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    margin-bottom: 12px;
+    flex-wrap: wrap;
+}
+.cc-auto-title {
+    font-weight: 600;
+    color: #1f2937;
+}
+.cc-auto-grid {
+    grid-template-columns: minmax(180px, 240px) minmax(0, 1fr);
+}
+.cc-trigger-row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px 16px;
+}
+@media (max-width: 980px) {
+    .cc-auto-grid { grid-template-columns: minmax(0, 1fr); }
+}
+.cc-last-sync {
+    margin-top: 2px;
+}
+
 /* 系统设置：Web 访问三个密码框排成一排（未启用登录时自动只剩两个也是等分一排） */
 .pw-grid {
     display: grid;

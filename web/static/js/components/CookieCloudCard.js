@@ -13,8 +13,23 @@ export default defineComponent({
     emits: ['changed'],
     setup(props, { emit }) {
         const form = reactive({
-            cookiecloud: { server: '', uuid: '', password: '' },
+            cookiecloud: {
+                server: '',
+                uuid: '',
+                password: '',
+                auto_sync: false,
+                sync_interval: 60,
+                sync_triggers: ['changed', 'failed'],
+            },
         });
+        // 自动同步的触发条件：可多选，任一命中就写回站点
+        const triggerOptions = [
+            { value: 'always', label: '到点就同步' },
+            { value: 'changed', label: 'CookieCloud 有更新' },
+            { value: 'failed', label: '站点 Cookie 失效' },
+            { value: 'missing', label: '站点缺少 Cookie' },
+        ];
+        const syncState = ref({});
         const loading = ref(false);
         const saving = ref(false);
         const clearing = ref(false);
@@ -31,6 +46,21 @@ export default defineComponent({
             const list = (ccPreview.value && ccPreview.value.domains) || [];
             return ccOnlyPt.value ? list.filter((d) => d && d.pt) : list;
         });
+        // 上次自动同步的结果：页面一打开就能看出定时任务有没有在跑、为什么跳过
+        const lastSyncText = computed(() => {
+            const s = syncState.value || {};
+            const r = s.last_result || {};
+            const parts = [];
+            if (s.last_sync_at) {
+                parts.push(`上次自动同步：${s.last_sync_at}${r.message ? '，' + r.message : ''}${r.trigger ? '（' + r.trigger + '）' : ''}`);
+            } else if (s.last_check_at) {
+                parts.push(`上次检查：${s.last_check_at}，本轮没有同步`);
+            }
+            if (s.last_skip) {
+                parts.push(`跳过原因：${s.last_skip}`);
+            }
+            return parts.join('；');
+        });
 
         async function load() {
             loading.value = true;
@@ -41,6 +71,12 @@ export default defineComponent({
                 form.cookiecloud.server = cc.server || '';
                 form.cookiecloud.uuid = cc.uuid || '';
                 form.cookiecloud.password = '';
+                form.cookiecloud.auto_sync = !!cc.auto_sync;
+                form.cookiecloud.sync_interval = Number(cc.sync_interval) || 60;
+                form.cookiecloud.sync_triggers = Array.isArray(cc.sync_triggers) && cc.sync_triggers.length
+                    ? [...cc.sync_triggers]
+                    : ['changed', 'failed'];
+                syncState.value = res?.cookiecloud_sync || {};
                 hasPassword.value = !!cc.has_password;
                 passwordDirty.value = false;
                 clearPassword.value = false;
@@ -48,6 +84,20 @@ export default defineComponent({
                 ElMessage.error(e.message || 'CookieCloud 配置加载失败');
             } finally {
                 loading.value = false;
+            }
+        }
+
+        function toggleTrigger(value) {
+            const list = form.cookiecloud.sync_triggers;
+            const index = list.indexOf(value);
+            if (index >= 0) {
+                if (list.length === 1) {
+                    ElMessage.warning('至少保留一个自动触发条件');
+                    return;
+                }
+                list.splice(index, 1);
+            } else {
+                list.push(value);
             }
         }
 
@@ -77,6 +127,9 @@ export default defineComponent({
                 server: form.cookiecloud.server || '',
                 uuid: form.cookiecloud.uuid || '',
                 password,
+                auto_sync: !!form.cookiecloud.auto_sync,
+                sync_interval: Number(form.cookiecloud.sync_interval) || 60,
+                sync_triggers: [...form.cookiecloud.sync_triggers],
             };
         }
 
@@ -195,6 +248,7 @@ export default defineComponent({
 
         return {
             form, loading, saving, clearing, ccLoading, ccPreview, ccOnlyPt, ccDomains,
+            triggerOptions, syncState, lastSyncText, toggleTrigger,
             hasPassword, clearPassword, onPasswordInput, markClearPassword,
             saveCookieCloud, clearCookieCloud, previewCookieCloud, syncCookieCloud, addPtSites,
         };
@@ -235,9 +289,40 @@ export default defineComponent({
                         </div>
                     </el-form-item>
                 </div>
+                <div class="cc-auto">
+                    <div class="cc-auto-head">
+                        <span class="cc-auto-title">自动同步</span>
+                        <el-switch v-model="form.cookiecloud.auto_sync" />
+                        <span class="field-help">开启后按间隔自动检查，命中条件才写回站点；关闭则只保留上面的手动同步</span>
+                    </div>
+                    <div class="form-grid cc-grid cc-auto-grid">
+                        <el-form-item label="检查间隔（分钟）">
+                            <el-input-number
+                                v-model="form.cookiecloud.sync_interval"
+                                :min="5" :max="1440" :step="5" step-strictly
+                                :disabled="!form.cookiecloud.auto_sync"
+                                style="width:100%" />
+                            <div class="field-help">最短 5 分钟，最长 1440 分钟（1 天）</div>
+                        </el-form-item>
+                        <el-form-item label="自动触发条件（可多选）">
+                            <div class="promotion-row cc-trigger-row">
+                                <el-checkbox
+                                    v-for="t in triggerOptions"
+                                    :key="t.value"
+                                    :model-value="form.cookiecloud.sync_triggers.includes(t.value)"
+                                    :disabled="!form.cookiecloud.auto_sync"
+                                    @change="toggleTrigger(t.value)">
+                                    {{ t.label }}
+                                </el-checkbox>
+                            </div>
+                            <div class="field-help">任一命中就同步；勾「到点就同步」后忽略其它条件</div>
+                        </el-form-item>
+                    </div>
+                    <div v-if="lastSyncText" class="field-help cc-last-sync">{{ lastSyncText }}</div>
+                </div>
                 <div class="form-stack">
                     <div class="password-actions">
-                        <el-button type="primary" :loading="saving" @click="saveCookieCloud">保存凭据</el-button>
+                        <el-button type="primary" :loading="saving" @click="saveCookieCloud">保存配置</el-button>
                     </div>
                     <div v-if="ccPreview" class="cc-preview">
                         <div class="cc-preview-title">

@@ -14,10 +14,12 @@ import time
 import requests
 from flask import Blueprint, jsonify, request
 
-from config.config import PTBrushConfig, build_proxy_url
+from config.config import COOKIECLOUD_TRIGGERS, PTBrushConfig, build_proxy_url
+from ptsite.cookiecloud_sync import read_state
 from web.auth import is_login_required, login_required
 from web.config_io import atomic_write, read_raw
 from web.config_serializer import MASKED_SENTINEL
+from web.runtime import reschedule_cookiecloud
 
 api_security_bp = Blueprint("api_security", __name__)
 
@@ -69,6 +71,13 @@ def _validated_proxy(body: dict) -> dict:
 def _serialize_cookiecloud(raw: dict) -> dict:
     cc = raw or {}
     saved = cc.get("password", "") or ""
+    triggers = cc.get("sync_triggers")
+    if not isinstance(triggers, list):
+        triggers = ["changed", "failed"]
+    try:
+        interval = int(cc.get("sync_interval") or 60)
+    except (TypeError, ValueError):
+        interval = 60
     return {
         "server": cc.get("server", "") or "",
         "uuid": cc.get("uuid", "") or "",
@@ -76,7 +85,34 @@ def _serialize_cookiecloud(raw: dict) -> dict:
         # 需要保留旧密码时，前端显式回传 *** 哨兵；空字符串表示用户确实要清空。
         "password": "",
         "has_password": bool(saved),
+        "auto_sync": bool(cc.get("auto_sync", False)),
+        "sync_interval": max(5, min(1440, interval)),
+        "sync_triggers": [t for t in triggers if t in COOKIECLOUD_TRIGGERS] or ["changed", "failed"],
     }
+
+
+def _normalize_auto(body: dict, old: dict) -> tuple:
+    """校验自动同步三项：开关 / 间隔 / 触发条件；请求里没带的沿用旧值。"""
+    auto_sync = bool(body["auto_sync"]) if "auto_sync" in body else bool(old.get("auto_sync", False))
+    raw_interval = body["sync_interval"] if "sync_interval" in body else old.get("sync_interval", 60)
+    try:
+        interval = int(raw_interval)
+    except (TypeError, ValueError):
+        raise ValueError("同步间隔必须是数字（分钟）")
+    if not 5 <= interval <= 1440:
+        raise ValueError("同步间隔需在 5 - 1440 分钟之间")
+
+    raw_triggers = body["sync_triggers"] if "sync_triggers" in body else old.get("sync_triggers", [])
+    if isinstance(raw_triggers, str):
+        raw_triggers = [raw_triggers]
+    triggers = []
+    for item in raw_triggers or []:
+        item = str(item).strip()
+        if item in COOKIECLOUD_TRIGGERS and item not in triggers:
+            triggers.append(item)
+    if not triggers:
+        raise ValueError("请至少勾选一个自动触发条件")
+    return auto_sync, interval, triggers
 
 
 @api_security_bp.route("/api/security", methods=["GET"])
@@ -91,6 +127,8 @@ def get_security():
         # 以 toml 原文为准，避免 mask 逻辑把 password 变成 *** 之后看不出到底有没有设置
         "proxy": _serialize_proxy(raw.get("proxy") or {}),
         "cookiecloud": _serialize_cookiecloud(raw.get("cookiecloud") or {}),
+        # 自动同步的上次检查 / 上次同步结果（data/cookiecloud_state.json）
+        "cookiecloud_sync": read_state(),
         "web": {"login_required": is_login_required()},
     })
 
@@ -208,7 +246,18 @@ def update_cookiecloud():
     # 只有显式回传 *** 才表示“沿用旧密码”；空字符串是用户清空了输入框，应当真正清除。
     if password == MASKED_SENTINEL:
         password = old.get("password", "") or ""
-    raw["cookiecloud"] = {"server": server, "uuid": uuid, "password": password}
+    try:
+        auto_sync, sync_interval, sync_triggers = _normalize_auto(body, old)
+    except ValueError as e:
+        return jsonify({"error": str(e)}), 400
+    raw["cookiecloud"] = {
+        "server": server,
+        "uuid": uuid,
+        "password": password,
+        "auto_sync": auto_sync,
+        "sync_interval": sync_interval,
+        "sync_triggers": sync_triggers,
+    }
 
     try:
         PTBrushConfig.model_validate(raw)
@@ -219,9 +268,18 @@ def update_cookiecloud():
         atomic_write(raw)
     except Exception as e:
         return jsonify({"error": f"保存失败：{e}"}), 500
+
+    # 间隔改了要让调度器立刻按新周期跑，不必重启容器
+    rescheduled = reschedule_cookiecloud(sync_interval)
+    message = "CookieCloud 配置已保存"
+    if auto_sync:
+        message += f"，自动同步已开启（每 {sync_interval} 分钟检查一次）"
+    else:
+        message += "，自动同步已关闭"
     return jsonify({
         "ok": True,
-        "message": "CookieCloud 凭据已保存",
+        "message": message,
+        "rescheduled": rescheduled,
         "cookiecloud": _serialize_cookiecloud(raw["cookiecloud"]),
     })
 

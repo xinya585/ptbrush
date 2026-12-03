@@ -70,7 +70,7 @@ import tasks as tasks
 from config.config import BrushConfig, PTBrushConfig
 from version import get_version
 from web.server import start_web_server_thread
-from web.runtime import set_scheduler, BRUSH_JOB_ID, CHECK_JOB_ID
+from web.runtime import set_scheduler, BRUSH_JOB_ID, CHECK_JOB_ID, COOKIECLOUD_JOB_ID
 from db import migrate_database
 
 if ARGS.version:
@@ -231,6 +231,23 @@ def main():
         replace_existing=True
     )
     logger.info(f"删种与状态检查周期: {check_interval} 分钟")
+
+    # CookieCloud 自动同步：每 sync_interval 分钟检查一次，按勾选的触发条件决定要不要写回站点。
+    # 开关关着也照样注册任务（任务内部自己判断），这样 Web 端打开开关不用重启容器。
+    cookiecloud_interval = 60
+    try:
+        cookiecloud_interval = max(5, min(1440, int(PTBrushConfig().cookiecloud.sync_interval)))
+    except Exception as e:
+        logger.warning(f"读取 CookieCloud 同步间隔失败，按默认 60 分钟执行: {e}")
+    scheduler.add_job(
+        tasks.cookiecloud_auto_sync,
+        "interval",
+        minutes=cookiecloud_interval,
+        next_run_time=datetime.now() + timedelta(seconds=90),
+        id=COOKIECLOUD_JOB_ID,
+        replace_existing=True
+    )
+    logger.info(f"CookieCloud 自动同步检查周期: {cookiecloud_interval} 分钟")
     
     # 每15秒记录一次QB状态
     scheduler.add_job(

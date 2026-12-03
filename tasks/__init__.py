@@ -127,3 +127,11 @@ def predessert_update():
     from tasks.predessert import update_library
 
     update_library(reason="计划任务")
+
+
+# CookieCloud 自动同步：周期内检查一次，按勾选的触发条件决定要不要把 cookie 写回站点
+@catch_error
+def cookiecloud_auto_sync():
+    from tasks.cookiecloud_auto import auto_sync
+
+    auto_sync()

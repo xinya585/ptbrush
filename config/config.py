@@ -652,6 +652,10 @@ class BrushConfig(BaseModel):
         return any(start <= now <= end for start, end in ranges)
 
 
+# CookieCloud 自动同步的触发条件（可多选，任一命中就同步）
+COOKIECLOUD_TRIGGERS = ("always", "changed", "failed", "missing")
+
+
 class CookieCloudConfig(BaseModel):
     # CookieCloud 服务器地址（自建或公共）。留空则用公共的 https://ccc.youcl.com
     server: str = ""
@@ -659,6 +663,38 @@ class CookieCloudConfig(BaseModel):
     uuid: str = ""
     # CookieCloud 的密码，只在本机解密用
     password: str = ""
+    # 自动同步开关：关掉后只保留手动「同步到站点」
+    auto_sync: bool = False
+    # 检查间隔（分钟）：每这么久去 CookieCloud 拉一次数据、判断要不要写回站点
+    sync_interval: int = 60
+    # 自动触发条件，任一命中即同步：
+    #   always  = 到点就同步（忽略其它条件）
+    #   changed = CookieCloud 里的 cookie 内容有变化
+    #   failed  = 有站点的 Cookie 已失效（最近一次抓取提示 Cookie 失效）
+    #   missing = 有站点没填 Cookie，而 CookieCloud 里正好有这个站的登录态
+    sync_triggers: List[str] = ["changed", "failed"]
+
+    @field_validator("sync_interval")
+    @classmethod
+    def _check_sync_interval(cls, value):
+        try:
+            value = int(value)
+        except (TypeError, ValueError):
+            return 60
+        return max(5, min(1440, value))
+
+    @field_validator("sync_triggers", mode="before")
+    @classmethod
+    def _check_sync_triggers(cls, value):
+        if isinstance(value, str):
+            value = [value]
+        items = [str(v).strip() for v in (value or []) if str(v).strip()]
+        keep: List[str] = []
+        for item in items:
+            if item in COOKIECLOUD_TRIGGERS and item not in keep:
+                keep.append(item)
+        # 全空等于永不触发，退回默认条件，免得开关打开了却什么都不做
+        return keep or ["changed", "failed"]
 
 
 class WebConfig(BaseModel):
