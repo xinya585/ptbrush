@@ -179,10 +179,13 @@ class PtTorrentService():
             f"（促销类型:{'/'.join(brush.promotions)}，排除H&R:{brush.exclude_hr}）"
         )
         count = 0
+        site_rows: List[Dict[str, object]] = []
         for site in sites:
             logger.info(f'开始处理站点:{site.name}, 正在初始化抓取器...')
             torrent_fetcher = None
             site_count = 0
+            ok = True
+            error = ""
             try:
                 torrent_fetcher = TorrentFetch(
                     site,
@@ -202,11 +205,34 @@ class PtTorrentService():
                 logger.info(f"站点{site.name}处理完成，已抓取{site_count}个种子")
             except Exception as e:
                 # 单个站点出错不拖垮其它站
+                ok = False
+                error = str(e)[:120]
                 logger.error(f"站点{site.name}抓取失败，跳过：{e}")
             finally:
                 if torrent_fetcher is not None:
                     torrent_fetcher.close()
+            # 每站都要留痕（包括 0 个和抓失败的）：仪表盘「本轮抓取站点」直接读这份
+            site_rows.append({"name": site.name, "count": site_count, "ok": ok, "error": error})
         logger.info(f"抓取PT站点种子完成，本轮共抓取到{count}个种子")
+        self._write_fetch_round(count, site_rows, rotate_fetch)
+
+    def _write_fetch_round(self, total: int, sites: List[Dict[str, object]], rotated: bool) -> None:
+        """把本轮抓种结果落成 data/fetch_round.json，供仪表盘「本轮抓取站点」直接展示。
+
+        刷流（挑种加种）和抓种是两个独立周期，所以这份记录带自己的时间戳；
+        界面按「抓取时间」显示，避免把上一轮的抓种结果当成这一轮。
+        """
+        payload = {
+            "time": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+            "total": int(total),
+            "rotated": bool(rotated),
+            "sites": sites,
+        }
+        try:
+            path = data_dir() / "fetch_round.json"
+            path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+        except Exception as e:
+            logger.warning(f"写抓种轮次记录失败（不影响抓种）: {e}")
 
     def _insert_or_update_torrent(self, torrent: Torrent):
         updated_time = datetime.now()
@@ -308,6 +334,97 @@ class QBTorrentService():
                 if getattr(t, "site", ""):
                     names.add(str(t.site))
         return sorted(names)
+
+    # ------------------------------------------------------------ 站点标签
+    @staticmethod
+    def _tags_of(info: dict) -> Set[str]:
+        raw = str((info or {}).get("tags") or "")
+        return {x.strip() for x in raw.split(",") if x.strip()}
+
+    def _site_by_hash(self, hashes: List[str]) -> Dict[str, str]:
+        """infohash → 站点名。优先 seedmeta（加种时写的最准），查不到再按种子名兜底。"""
+        mapping: Dict[str, str] = {}
+        for chunk in [hashes[i:i + 200] for i in range(0, len(hashes), 200)]:
+            try:
+                for row in SeedMeta.select().where(SeedMeta.hash.in_(chunk)):
+                    if row.site:
+                        mapping[str(row.hash)] = str(row.site)
+            except Exception as e:  # noqa: BLE001
+                logger.warning(f"按 hash 读站点映射失败（补标签继续）: {e}")
+        return mapping
+
+    def sync_site_tags(self) -> int:
+        """把 qB 里缺站点标签的种子补上标签，返回补标数量。
+
+        「本轮加种」会直接带标签；老种子（1.3.x 之前加的、或手工加进分类的）没有标签，
+        仪表盘按标签统计做种数/做种量就会漏算，所以定时扫一遍补齐。
+        站点来源：seedmeta 的 hash 映射优先，其次种子名在库里反查。
+        """
+        if not self._qbs:
+            return 0
+        total = 0
+        for qb in self._qbs:
+            try:
+                infos = [i for i in (qb.qb.torrents_info(category=qb.category) or []) if i.get("hash")]
+            except Exception as e:  # noqa: BLE001
+                logger.warning(f"补站点标签时读取种子列表失败: {e}")
+                continue
+            if not infos:
+                continue
+            hash_map = self._site_by_hash([str(i.get("hash")) for i in infos])
+            # 名字兜底：老种子没进 seedmeta 时，用库里的种子名反查站点
+            by_name: Dict[str, str] = {}
+            try:
+                names = [str(i.get("name") or "").split("__meta.")[0] for i in infos]
+                names = [n for n in names if n]
+                for chunk in [names[i:i + 200] for i in range(0, len(names), 200)]:
+                    for row in TorrentDB.select().where(TorrentDB.name.in_(chunk)):
+                        by_name.setdefault(str(row.name), str(row.site or ""))
+            except Exception as e:  # noqa: BLE001
+                logger.warning(f"按种子名反查站点失败（补标签继续）: {e}")
+
+            grouped: Dict[str, List[str]] = {}
+            for i in infos:
+                h = str(i.get("hash"))
+                site = hash_map.get(h) or by_name.get(str(i.get("name") or "").split("__meta.")[0]) or ""
+                if not site:
+                    continue
+                if site in self._tags_of(i):
+                    continue
+                grouped.setdefault(site, []).append(h)
+            for site, hashes in grouped.items():
+                try:
+                    qb.qb.torrents_add_tags(tags=site, torrent_hashes=hashes)
+                    total += len(hashes)
+                    logger.info(f"给 {len(hashes)} 颗种子补站点标签「{site}」")
+                except Exception as e:  # noqa: BLE001
+                    logger.warning(f"补站点标签「{site}」失败（{len(hashes)} 颗）: {e}")
+        return total
+
+    def seeding_by_site_tag(self) -> Dict[str, Dict[str, int]]:
+        """按 qB 站点标签统计做种数/做种量（只认已完成、正在做种的种子）。
+
+        返回 {站点名: {"seeding": 个数, "seeding_size": 字节}}。标签取 qB 的 tags 字段，
+        没有标签的种子不计入——老种子由 sync_site_tags 定时补齐。
+        """
+        result: Dict[str, Dict[str, int]] = {}
+        for qb in self._qbs:
+            try:
+                infos = qb.qb.torrents_info(category=qb.category) or []
+            except Exception as e:  # noqa: BLE001
+                logger.warning(f"按标签统计做种失败: {e}")
+                continue
+            for i in infos:
+                progress = float(i.get("progress") or 0)
+                if progress < 1.0:
+                    continue
+                size = int(i.get("total_size") or i.get("size") or 0)
+                for tag in self._tags_of(i):
+                    agg = result.setdefault(tag, {"seeding": 0, "seeding_size": 0})
+                    agg["seeding"] += 1
+                    agg["seeding_size"] += size
+            # 统计里带上标签清单，方便调用方区分「站名标签」和用户自己的其它标签
+        return result
 
     def clean_by_slow_speed(self):
         """
@@ -1288,7 +1405,11 @@ class BrushService():
             except (TypeError, ValueError):
                 site_limit = 100.0
             res = qb.download_torrent_url(
-                torrent_content, torrent_rename, save_path=site_save_path, upload_limit=site_limit
+                torrent_content,
+                torrent_rename,
+                save_path=site_save_path,
+                upload_limit=site_limit,
+                site_tag=str(torrent.site or ""),
             )
             if res:
                 logger.info(
@@ -1507,11 +1628,28 @@ class BrushService():
             "target_site_names": self._target_site_labels(),
         }
 
+    @staticmethod
+    def _read_fetch_round() -> Optional[Dict[str, object]]:
+        """读最近一次抓种结果（data/fetch_round.json）；缺失或损坏返回 None，界面自行隐藏。"""
+        try:
+            raw = (data_dir() / "fetch_round.json").read_text(encoding="utf-8")
+            payload = json.loads(raw)
+            if not isinstance(payload, dict) or not isinstance(payload.get("sites"), list):
+                return None
+            return payload
+        except Exception:
+            return None
+
     def _write_report(self, **extra) -> None:
         """把本轮刷流结果写成 data/brush_report.json，供 Web 端展示运行诊断。"""
         data = {"time": datetime.now().strftime("%Y-%m-%d %H:%M:%S")}
         data.update(self.last_stats)
         data.update(extra)
+        # 「本轮没有加到种子」时最需要知道的是「这轮到底抓了哪几个站、抓没抓到」，
+        # 所以把最近一次抓种结果一并带上（带时间戳，和刷流轮次分开）。
+        fetch = self._read_fetch_round()
+        if fetch:
+            data["fetch"] = fetch
         try:
             path = data_dir() / "brush_report.json"
             path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")

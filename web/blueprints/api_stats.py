@@ -183,23 +183,14 @@ def get_brush_sites():
 
         # 「正在执行」还包括 qB 里还挂着刷流种的站点：用户可能刚把某站踢出参与名单，
         # 但它的种子还在做种赚上传，这里也要能看到。
-        # 顺带统计每站在 qB 里的做种数/做种量，站点接口不给做种量时用它兜底。
+        # 做种数/做种量只按 qB 的站点标签统计（老种子缺标签时由定时任务补齐）。
         qb_map = {}
         try:
             from tasks.services import QBTorrentService
 
             svc = QBTorrentService()
-            live_sites = set()
-            for qb in svc._qbs:
-                for t in qb.torrents:
-                    name = str(t.site or "")
-                    if not name:
-                        continue
-                    live_sites.add(name)
-                    agg = qb_map.setdefault(name, {"seeding": 0, "seeding_size": 0})
-                    if float(t.progress or 0) >= 1.0 and int(t.upspeed or 0) >= 0:
-                        agg["seeding"] += 1
-                        agg["seeding_size"] += int(t.total_size or 0)
+            qb_map = svc.seeding_by_site_tag()
+            live_sites = set(svc.brush_site_names())
             known = {getattr(x, "name", "") for x in picked}
             for s in sites:
                 if getattr(s, "name", "") in live_sites and getattr(s, "name", "") not in known:
@@ -293,13 +284,9 @@ def get_brush_sites():
             today_dl = max(0, today_dl - free_dl)
 
             qb_agg = qb_map.get(str(site.name), {})
-            seeding = int(snap.seeding or 0) if snap else 0
-            seeding_size = int(snap.seeding_size or 0) if snap else 0
-            # 站点接口常常不返回做种量（家园就是这样），退回 qB 里这批种子的实际体积
-            if not seeding_size:
-                seeding_size = int(qb_agg.get("seeding_size") or 0)
-            if not seeding:
-                seeding = int(qb_agg.get("seeding") or 0)
+            # 做种数/做种量一律按 qB 标签口径：标签里带这个站名的已完成种子才算
+            seeding = int(qb_agg.get("seeding") or 0)
+            seeding_size = int(qb_agg.get("seeding_size") or 0)
             # 账号数据三项全零 = 这个站接口不给我们流量（馒头），按「未获取」处理，不要显示成 0
             has_account = bool(snap) and bool(up or dl or float(snap.ratio or 0))
             rows.append(

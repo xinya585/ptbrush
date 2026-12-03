@@ -300,7 +300,24 @@ export default defineComponent({
             if (addedItems.length) picks.push({ k: '成功加种', n: addedItems.length, names: nameList(addedItems) });
 
             const reasonTotal = reasons.reduce((s, x) => s + x.count, 0);
-            return { tone, head, tail, time: r.time, stats, reasons, reasonTotal, picks };
+
+            // 本轮抓种：抓了哪几个站、每站抓到几个。抓种和挑种是两条独立周期，
+            // 所以单独带抓种时间，避免把上一轮抓种结果误当成本轮。
+            const fetchInfo = r.fetch && Array.isArray(r.fetch.sites) ? r.fetch : null;
+            const fetchSites = fetchInfo
+                ? fetchInfo.sites.map((s) => ({
+                    name: s.name || '未知',
+                    count: num(s.count),
+                    ok: s.ok !== false,
+                }))
+                : [];
+            const fetchTime = fetchInfo && fetchInfo.time ? String(fetchInfo.time).slice(11, 16) : '';
+            const fetchTotal = fetchInfo ? num(fetchInfo.total) : 0;
+            // 轮值抓取：一轮只抓一个站，标出来免得以为别的站挂了
+            const fetchRotated = !!(fetchInfo && fetchInfo.rotated);
+
+            return { tone, head, tail, time: r.time, stats, reasons, reasonTotal, picks,
+                     fetchSites, fetchTime, fetchTotal, fetchRotated };
         });
 
         let statsTimer = null;
@@ -495,6 +512,19 @@ export default defineComponent({
                     <div v-if="reportView.stats.length" class="brush-report-stats">
                         <span class="brush-stat" v-for="s in reportView.stats" :key="s.k">
                             <em>{{ s.k }}</em>{{ s.v }}
+                        </span>
+                    </div>
+                    <div v-if="reportView.fetchSites.length" class="brush-report-fetch">
+                        <span class="brush-fetch-label">本轮抓取站点<em v-if="reportView.fetchRotated">轮值</em></span>
+                        <span
+                            v-for="s in reportView.fetchSites"
+                            :key="s.name"
+                            class="brush-fetch-site"
+                            :class="{ 'is-empty': s.ok && !s.count, 'is-fail': !s.ok }">
+                            {{ s.name }}<em>{{ s.ok ? s.count + ' 个' : '抓取失败' }}</em>
+                        </span>
+                        <span v-if="reportView.fetchTime" class="brush-fetch-time">
+                            {{ reportView.fetchTime }} 抓种 · 共 {{ reportView.fetchTotal }} 个
                         </span>
                     </div>
                     <div v-if="reportView.reasons.length" class="brush-reason">

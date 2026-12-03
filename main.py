@@ -274,6 +274,17 @@ def main():
         replace_existing=True
     )
     
+    # qB 站点标签补齐：老种子（早期加种没有标签）和手工加进分类的种子都要补，
+    # 仪表盘「做种数/做种量」按标签核对口径统计，缺标签就会漏算。
+    scheduler.add_job(
+        tasks.sync_qb_site_tags,
+        "interval",
+        minutes=10,
+        next_run_time=datetime.now() + timedelta(seconds=60),
+        id="qb_site_tags",
+        replace_existing=True
+    )
+
     # 每 7 天对数据库执行一次 VACUUM 瘦身（从 clean_long_time_no_activate_torrents 拆出，
     # 原先每分钟一次会导致整库重写约 ~120MB，对 SSD 寿命冲击极大）
     scheduler.add_job(

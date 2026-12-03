@@ -55,6 +55,12 @@ def brush():
         QBTorrentService().torrent_thinned()
     
 
+# 给 qB 里缺站点标签的种子补标签（仪表盘做种数/做种量按标签核对）
+@catch_error
+def sync_qb_site_tags():
+    QBTorrentService().sync_site_tags()
+
+
 # 清理长时间没有上传的种子
 @catch_error
 def clean_long_time_no_activate_torrents():

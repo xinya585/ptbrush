@@ -303,12 +303,20 @@ class QBittorrent:
                 f"qB 会回退分类路径，PTBrush 加种时会显式指定保存路径，不影响下载目录"
             )
 
+    def _ensure_tag(self, tag: str) -> None:
+        """标签不存在就建一个（qB 2.x 的 createTags；老版本没有这个接口时忽略）。"""
+        try:
+            self.qb.torrents_create_tags(tags=tag)
+        except Exception as e:  # noqa: BLE001
+            logger.debug(f"创建 qB 标签 {tag} 失败（可能已存在或不支持，忽略）: {e}")
+
     def download_torrent_url(
         self,
         torrent_content: bytes,
         torrent_name: str,
         save_path: str = "",
         upload_limit: Optional[float] = None,
+        site_tag: str = "",
     ) -> bool:
         """
         加种。保存路径优先级：站点级 save_path > 下载器默认 save_path > 跟随分类路径。
@@ -324,6 +332,8 @@ class QBittorrent:
         upload_limit：单种上传限速，单位 MiB/s。加种请求里直接带 upLimit（bytes/s），
         这样种子一进队列就有限速，不用等 infohash 查得到再补写 —— 大种子 qB 解析慢，
         之前靠加种后 setUploadLimit 会漏（查不到 hash 就整个跳过）。
+
+        site_tag：站点名写进 qB 标签，仪表盘做种数/做种量就按这个标签核对口径统计。
         """
         limit_bytes = None
         try:
@@ -332,6 +342,10 @@ class QBittorrent:
         except (TypeError, ValueError):
             limit_bytes = None
         extra = {"upload_limit": limit_bytes} if limit_bytes else {}
+        tag = (site_tag or "").strip()
+        if tag:
+            extra["tags"] = tag
+            self._ensure_tag(tag)
 
         target = (save_path or "").strip() or (self.default_save_path or "").strip()
         if target:

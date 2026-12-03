@@ -92,10 +92,30 @@ HR_DETAIL_CACHE_TTL = 6 * 3600
 TAG_ANY_RE = re.compile(r"<[^>]+>")
 TITLE_ATTR_RE = re.compile(r"""title\s*=\s*["']([^"']+)["']""", re.I)
 DATETIME_RE = re.compile(r"(\d{4}-\d{2}-\d{2})\s*(\d{2}:\d{2}(?::\d{2})?)")
-REMAIN_RE = re.compile(r"(?:剩余时间|剩余|time left|left)[:：]?\s*([0-9天日时分秒小时\s]+)", re.I)
-REMAIN_DAY_RE = re.compile(r"(\d+)\s*[天日]")
-REMAIN_HOUR_RE = re.compile(r"(\d+)\s*(?:小时|hour|h)")
-REMAIN_MIN_RE = re.compile(r"(\d+)\s*(?:分钟|min|m)")
+# 「优惠剩余时间」的写法各家不同：天空/家园/观众/猫站写「4时9分」（小时=时、分钟=分），
+# 高清杜比写「1天23时」，另一些站写「3小时20分钟」「2 days 5 hrs」「left: 30 min」。
+# 原来的正则只认「小时/分钟」，遇到短格式会把 0 天 0 时 0 分算出来，直接掉进 +24h 兜底，
+# 免费截止被系统性高估一天，免费到期后种子还在跑，站点就把流量记成下载量。
+# 注意：不要用裸 left 做锚点，种子名里 "The Leftovers" 这种词会被误当成剩余时间。
+REMAIN_RE = re.compile(
+    r"(?:优惠剩余时间|剩余时间|剩餘時間|剩余|剩餘|time\s*left)\s*[:：]?\s*"
+    r"([0-9０-９a-zA-Z天日時时分秒小時\s]+)",
+    re.I,
+)
+REMAIN_DAY_RE = re.compile(r"([0-9０-９]+)\s*[天日]")
+REMAIN_HOUR_RE = re.compile(r"([0-9０-９]+)\s*(?:小时|小時|hour|hrs|hr|h|时|時)", re.I)
+REMAIN_MIN_RE = re.compile(r"([0-9０-９]+)\s*(?:分钟|分鐘|minute|mins|min|m|分)", re.I)
+REMAIN_SEC_RE = re.compile(r"([0-9０-９]+)\s*(?:秒|sec|s)", re.I)
+# 促销格里的绝对截止时间：<span title="2026-12-04 00:28:41">4时9分</span>
+# 绝对时间比「还剩多少」可靠（不受请求延迟/页面缓存影响），优先用它。
+FREE_END_ABS_RE = re.compile(
+    r"""title\s*=\s*["']([0-9]{4}-[0-9]{1,2}-[0-9]{1,2}\s+[0-9]{1,2}:[0-9]{2}(?::[0-9]{2})?)["']""",
+    re.I,
+)
+# 绝对时间的可信窗口：只认「未来且不超过 40 天」的时间戳，避免把发种时间、做种记录算进来
+FREE_END_MAX_DAYS = 40
+
+_FULLWIDTH_DIGITS = str.maketrans("０１２３４５６７８９", "0123456789")
 
 LOGIN_RE = re.compile(r"(takelogin\.php|login\.php\?returnto|你还没有登录|请先登录|please login)", re.I)
 
@@ -401,7 +421,7 @@ class NexusPhpSpider(BaseSiteSpider):
             hit_and_run, hr_hours = self._hr_from_detail(torrent_id)
         created_time = self._parse_created_time(row, plain)
         if promotion in ("free", "free_2x"):
-            free_end = self._parse_free_end(plain, created_time)
+            free_end = self._parse_free_end(row, plain, created_time)
         else:
             # 非免费促销没有「免费截止」的概念，给个占位值，避免被当成过期种子
             free_end = datetime.now() + timedelta(days=7)
@@ -596,17 +616,64 @@ class NexusPhpSpider(BaseSiteSpider):
         except ValueError:
             return datetime.now()
 
-    def _parse_free_end(self, plain: str, created_time: datetime) -> datetime:
-        m = REMAIN_RE.search(plain)
+    @staticmethod
+    def _abs_to_datetime(value: str) -> Optional[datetime]:
+        """把 title 里的 'YYYY-MM-DD HH:MM(:SS)' 转成 datetime，格式不认返回 None（不回落到当前时间）。"""
+        m = DATETIME_RE.search(value or "")
+        if not m:
+            return None
+        date_str, time_str = m.group(1), m.group(2)
+        fmt = "%Y-%m-%d %H:%M:%S" if time_str.count(":") == 2 else "%Y-%m-%d %H:%M"
+        try:
+            return datetime.strptime(f"{date_str} {time_str}", fmt)
+        except ValueError:
+            return None
+
+    def _parse_free_end(self, row: str, plain: str, created_time: datetime) -> datetime:
+        """算免费截止时间：绝对时间优先，「还剩多久」其次，两个都拿到就取更早的那个。
+
+        为什么要两个来源 + 取更早：
+        - 绝对时间（`title="2026-12-04 00:28:41"`）是站点算好的，最准；
+        - 「剩余 4时9分」依赖请求时刻，页面有缓存/延迟时会偏大；
+        - 两者任一被高估，后果都是「已经不免费了还以为免费」，直接烧下载量。
+          所以宁可提前几分钟停种，也不要多跑半小时。都拿不到才回落 default_free_hours，
+          再由每轮的「促销复核」用详情页权威信号兜底。
+        """
+        now = datetime.now()
+        candidates: List[datetime] = []
+
+        normalized = html.unescape(plain or "").translate(_FULLWIDTH_DIGITS).replace("\xa0", " ")
+        m = REMAIN_RE.search(normalized)
         if m:
             chunk = m.group(1)
             days = sum(int(x) for x in REMAIN_DAY_RE.findall(chunk))
             hours = sum(int(x) for x in REMAIN_HOUR_RE.findall(chunk))
             minutes = sum(int(x) for x in REMAIN_MIN_RE.findall(chunk))
-            delta = timedelta(days=days, hours=hours, minutes=minutes)
+            seconds = sum(int(x) for x in REMAIN_SEC_RE.findall(chunk))
+            delta = timedelta(days=days, hours=hours, minutes=minutes, seconds=seconds)
             if delta.total_seconds() > 0:
-                return datetime.now() + delta
-        return datetime.now() + timedelta(hours=self.default_free_hours)
+                candidates.append(now + delta)
+
+        # 绝对时间优先在「剩余时间」这段附近找（促销格里才有 title），找不到再扫整行
+        raw = html.unescape(row or "").translate(_FULLWIDTH_DIGITS).replace("\xa0", " ")
+        anchor = REMAIN_RE.search(raw)
+        latest = now + timedelta(days=FREE_END_MAX_DAYS)
+        texts = [raw[max(0, anchor.start() - 300): anchor.end() + 300]] if anchor else []
+        texts.append(raw)
+        for text in texts:
+            stamps = []
+            for value in FREE_END_ABS_RE.findall(text):
+                dt = self._abs_to_datetime(value)
+                # 只认「未来（留 2 小时容差，正在结束的也算）+ 不超过 40 天」的时间戳
+                if dt and now - timedelta(hours=2) <= dt <= latest:
+                    stamps.append(dt)
+            if stamps:
+                candidates.append(min(stamps))
+                break
+
+        if candidates:
+            return min(candidates)
+        return now + timedelta(hours=self.default_free_hours)
 
     # ---------------- 站内搜索（跨站搜资源） ---------------------------
 

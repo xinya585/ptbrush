@@ -186,6 +186,18 @@ class TorrentFetch:
             options=options,
         )
 
+    def promotion_of_torrent(self, torrent_id) -> Optional[str]:
+        """透传：读种子详情页判断当前促销，供「促销复核」每轮止损用。
+
+        之前只有 `_spider`，没把适配器的方法暴露到 TorrentFetch 上，调用方用
+        `hasattr(client, "promotion_of_torrent")` 判断，永远拿到 False —— 促销复核
+        实际上从未执行过，免费结束的种子会一直跑到下完。这里补上显式委托。
+        """
+        fn = getattr(self._spider, "promotion_of_torrent", None)
+        if fn is None:
+            return None
+        return fn(torrent_id)
+
     @classmethod
     def resolve_type(cls, name: str, type_hint: str, base_url: str, options: Optional[Dict[str, Any]]) -> str:
         options = options or {}

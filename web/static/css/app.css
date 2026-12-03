@@ -2157,6 +2157,67 @@ body {
     color: #909399;
 }
 
+/* 本轮抓取站点：抓了哪几个站、每站几个，0 个的压暗，抓失败的标红 */
+.brush-report-fetch {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+    margin-top: 6px;
+    font-size: 12px;
+}
+
+.brush-fetch-label {
+    color: #6b7280;
+    margin-right: 2px;
+}
+
+/* 「轮值」说明：一轮只抓一个站，避免看成别的站没抓 */
+.brush-fetch-label em {
+    font-style: normal;
+    margin-left: 4px;
+    padding: 0 5px;
+    border-radius: 3px;
+    font-size: 11px;
+    color: #8a9099;
+    background: rgba(31, 41, 55, .05);
+}
+
+.brush-fetch-site {
+    display: inline-flex;
+    align-items: baseline;
+    gap: 4px;
+    padding: 1px 8px;
+    border-radius: 4px;
+    background: rgba(255, 255, 255, .78);
+    border: 1px solid rgba(31, 41, 55, .07);
+    color: #303133;
+    white-space: nowrap;
+}
+
+.brush-fetch-site em {
+    font-style: normal;
+    color: #409eff;
+}
+
+.brush-fetch-site.is-empty em {
+    color: #c0c4cc;
+}
+
+.brush-fetch-site.is-fail {
+    border-color: rgba(245, 108, 108, .35);
+    color: #f56c6c;
+}
+
+.brush-fetch-site.is-fail em {
+    color: #f56c6c;
+}
+
+.brush-fetch-time {
+    color: #909399;
+    margin-left: 2px;
+}
+
 /* 筛种原因：按类别汇总成表格，一行一类，不再逐条列具体数值 */
 .brush-reason {
     margin-top: 10px;
