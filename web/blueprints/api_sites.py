@@ -18,12 +18,13 @@
 """
 import base64
 import time
+from datetime import datetime, timedelta
 
 from flask import Blueprint, Response, jsonify, request
 from loguru import logger
 
 from config.config import PTBrushConfig, site_domain_of
-from ptsite import site_type_options, throttle
+from ptsite import TorrentFetch, site_type_options, throttle
 from ptsite import store as site_store_db
 from ptsite.profile import clear_cache, fetch_site_icon, fetch_site_profile, fetch_sites_overview, human_bytes
 from web.auth import login_required
@@ -40,7 +41,19 @@ from web.site_store import (
 api_sites_bp = Blueprint("api_sites", __name__)
 
 # 站点编辑框里可改的 options 项：其余开关（pages / request_interval 等）留在 toml 里不暴露
-_EDITABLE_OPTIONS = ("rss_url", "user_agent", "timeout", "request_interval", "pages")
+_EDITABLE_OPTIONS = (
+    "rss_url", "rss_fetch", "rss_detail_check", "rss_rows",
+    "user_agent", "timeout", "request_interval", "pages",
+)
+
+
+def _truthy(value, default: bool = True) -> bool:
+    """配置开关归一：true/1/yes 为真，false/0/no/off 为假。"""
+    if value is None:
+        return default
+    if isinstance(value, bool):
+        return value
+    return str(value).strip().lower() not in ("", "0", "false", "no", "off", "否")
 
 
 def _key_of(site) -> str:
@@ -110,6 +123,10 @@ def _site_payload(site, snapshot=None, statistic=None) -> dict:
         "timeout": int(options.get("timeout") or 0),
         "request_interval": float(options.get("request_interval") or 0),
         "pages": int(options.get("pages") or 0),
+        # RSS 抓种：填了 rss_url 时默认用 RSS 当种子来源，cookie 只用来核对详情
+        "rss_fetch": _truthy(options.get("rss_fetch"), True),
+        "rss_detail_check": _truthy(options.get("rss_detail_check"), True),
+        "rss_rows": int(options.get("rss_rows") or 0),
         "limit_seconds": int(getattr(site, "limit_seconds", 0) or 0),
         "limit_interval": int(getattr(site, "limit_interval", 0) or 0),
         "limit_count": int(getattr(site, "limit_count", 0) or 0),
@@ -422,6 +439,160 @@ def sites_test():
         return _bad_request(str(e))
     result = fetch_site_profile(site, persist=False)
     return jsonify({"ok": bool(result.get("ok")), "result": result})
+
+
+# 模拟抓取一次最多返回多少条：详情页核对是逐条请求，条数太大会把页面拖到超时
+_PROBE_DEFAULT = 20
+_PROBE_MAX = 100
+
+
+@api_sites_bp.route("/api/sites/probe", methods=["POST"])
+@login_required
+def sites_probe():
+    """模拟抓取：按站点当前配置跑一次抓种，只读、不落库、不动 QB。
+
+    与正式抓种的区别只有两点：
+    1. 促销不预过滤（用 all 抓全），每条单独标出「按刷流设置是否会被拦、拦在哪」；
+    2. 请求间隔压到 1 秒，条数默认 20 条，避免一次点按钮打出上百个详情页请求。
+    """
+    payload = request.get_json(silent=True) or {}
+    old_key = str(payload.pop("old_domain", "") or "")
+    try:
+        limit = int(payload.pop("limit", _PROBE_DEFAULT) or _PROBE_DEFAULT)
+    except (TypeError, ValueError):
+        limit = _PROBE_DEFAULT
+    limit = max(1, min(limit, _PROBE_MAX))
+
+    base = None
+    if old_key:
+        for item in list_sites_raw():
+            if _raw_domain(item) == old_key or str(item.get("name") or "") == old_key:
+                base = item
+                break
+    try:
+        site = build_site(payload, base=base)
+    except SiteStoreError as e:
+        return _bad_request(str(e))
+
+    brush = PTBrushConfig().brush
+    options = dict(site.options or {})
+    try:
+        options["request_interval"] = min(float(options.get("request_interval") or 3), 1.0)
+    except (TypeError, ValueError):
+        options["request_interval"] = 1.0
+    options["promotions"] = ["all"]
+    options["exclude_hr"] = False
+    options["min_free_hours"] = 0
+    options["rss_max"] = limit
+    site.options = options
+
+    mode = "rss" if (options.get("rss_url") and _truthy(options.get("rss_fetch"), True)) else "page"
+    if (site.type or "").lower() in ("mteam", "peergo", "rss"):
+        mode = (site.type or "").lower()
+
+    allowed = {str(p).lower() for p in (brush.promotions or ["free", "free_2x"])} or {"free", "free_2x"}
+    exclude_hr = bool(brush.exclude_hr)
+    try:
+        min_free_hours = float(brush.min_free_hours or 0)
+    except (TypeError, ValueError):
+        min_free_hours = 0.0
+    now = datetime.now()
+
+    def reason_of(torrent) -> str:
+        promo = str(getattr(torrent, "promotion", "") or "").lower()
+        if "all" not in allowed and promo not in allowed:
+            return "促销不符"
+        if exclude_hr and bool(getattr(torrent, "hit_and_run", False)):
+            return "H&R 排除"
+        if promo in ("free", "free_2x") and min_free_hours and getattr(torrent, "free_end_time", None):
+            if torrent.free_end_time < now + timedelta(hours=min_free_hours):
+                return "免费时间不足"
+        return ""
+
+    started = time.time()
+    items: list = []
+    error = ""
+    fetcher = None
+    try:
+        fetcher = TorrentFetch(site)
+        for torrent in fetcher.free_torrents:
+            reason = reason_of(torrent)
+            try:
+                free_left = round((torrent.free_end_time - now).total_seconds() / 3600.0, 1)
+            except (TypeError, AttributeError):
+                free_left = None
+            items.append({
+                "id": torrent.id,
+                "name": torrent.name,
+                "site": torrent.site,
+                "promotion": torrent.promotion,
+                "size": int(torrent.size or 0),
+                "size_text": human_bytes(int(torrent.size or 0)),
+                "seeders": int(torrent.seeders or 0),
+                "leechers": int(torrent.leechers or 0),
+                "created": torrent.created_time.strftime("%Y-%m-%d %H:%M") if torrent.created_time else "",
+                "free_end": torrent.free_end_time.strftime("%Y-%m-%d %H:%M") if torrent.free_end_time else "",
+                "free_left_hours": free_left,
+                "hit_and_run": bool(torrent.hit_and_run),
+                "hr_hours": float(getattr(torrent, "hr_hours", 0) or 0),
+                "score": int(getattr(torrent, "score", 0) or 0),
+                "reason": reason,
+                "allowed": not reason,
+            })
+            if len(items) >= limit:
+                break
+    except Exception as e:  # noqa: BLE001
+        logger.warning(f"站点 {site.name} 模拟抓取失败：{e}")
+        error = str(e)[:300]
+    finally:
+        if fetcher is not None:
+            try:
+                fetcher.close()
+            except Exception:  # noqa: BLE001
+                pass
+
+    promo_stat: dict = {}
+    free_stat = {"expired": 0, "lt1h": 0, "h1_6": 0, "gt6h": 0, "none": 0}
+    reasons: dict = {}
+    for it in items:
+        promo_stat[it["promotion"]] = promo_stat.get(it["promotion"], 0) + 1
+        if it["reason"]:
+            reasons[it["reason"]] = reasons.get(it["reason"], 0) + 1
+        if it["promotion"] in ("free", "free_2x"):
+            left = it["free_left_hours"]
+            if left is None:
+                free_stat["none"] += 1
+            elif left <= 0:
+                free_stat["expired"] += 1
+            elif left < 1:
+                free_stat["lt1h"] += 1
+            elif left <= 6:
+                free_stat["h1_6"] += 1
+            else:
+                free_stat["gt6h"] += 1
+        else:
+            free_stat["none"] += 1
+
+    return jsonify({
+        "ok": not error,
+        "error": error,
+        "site": site.name,
+        "type": site.type or "",
+        "mode": mode,
+        "elapsed": round(time.time() - started, 1),
+        "count": len(items),
+        "passed": sum(1 for it in items if it["allowed"]),
+        "limit": limit,
+        "promotions": promo_stat,
+        "free": free_stat,
+        "reasons": reasons,
+        "filter": {
+            "promotions": list(brush.promotions or []),
+            "exclude_hr": exclude_hr,
+            "min_free_hours": min_free_hours,
+        },
+        "items": items,
+    })
 
 
 def _raw_domain(item: dict) -> str:

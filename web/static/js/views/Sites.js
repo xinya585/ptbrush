@@ -64,6 +64,10 @@ function emptySite() {
         note: '',
         user_agent: '',
         timeout: 15,
+        // 填了 RSS 地址时，默认用它当种子来源；详情页核对默认打开
+        rss_fetch: true,
+        rss_detail_check: true,
+        rss_rows: 0,
         limit_seconds: 0,
         limit_interval: 0,
         limit_count: 0,
@@ -474,6 +478,10 @@ export default defineComponent({
                 headers: (d.headers || []).map(h => ({ key: h.key, value: h.value || '' })),
                 options: {
                     rss_url: rssUrl,
+                    // 填了 RSS 就用它抓种；详情页核对默认开（cookie 才有用武之地）
+                    rss_fetch: rssUrl ? !!d.rss_fetch : false,
+                    rss_detail_check: !!d.rss_detail_check,
+                    rss_rows: Number(d.rss_rows) || 0,
                     user_agent: d.user_agent || '',
                     timeout: Number(d.timeout) || 0,
                 },
@@ -684,6 +692,79 @@ export default defineComponent({
             return `${v} MiB/s`;
         }
 
+        // ---- 模拟抓取：单站跑一次抓种，结果显示在抽屉里，不落库、不动下载器 ----
+        const probeOpen = ref(false);
+        const probeBusy = ref(false);
+        const probeSite = ref(null);
+        const probeResult = ref(null);
+        const probeError = ref('');
+        const probeLimit = ref(20);
+
+        function payloadOf(site) {
+            const rssUrl = ((site && site.rss_url) || '').trim();
+            return {
+                old_domain: (site && site.domain) || '',
+                name: (site && site.name) || '',
+                type: (site && site.type) || '',
+                base_url: (site && site.base_url) || '',
+                cookie: (site && site.cookie) || '',
+                api_key: (site && site.api_key) || '',
+                token: (site && site.token) || '',
+                headers: ((site && site.headers) || []).map(h => ({ key: h.key, value: h.value || '' })),
+                options: {
+                    rss_url: rssUrl,
+                    rss_fetch: rssUrl ? !!site.rss_fetch : false,
+                    rss_detail_check: !!site.rss_detail_check,
+                    rss_rows: Number(site.rss_rows) || 0,
+                    user_agent: (site && site.user_agent) || '',
+                    timeout: Number(site && site.timeout) || 0,
+                },
+            };
+        }
+
+        function openProbe(site) {
+            probeSite.value = site;
+            probeResult.value = null;
+            probeError.value = '';
+            probeOpen.value = true;
+            runProbe();
+        }
+
+        async function runProbe() {
+            if (!probeSite.value || probeBusy.value) return;
+            probeBusy.value = true;
+            probeError.value = '';
+            const started = Date.now();
+            try {
+                const body = payloadOf(probeSite.value);
+                body.limit = probeLimit.value;
+                const res = await api.post('/api/sites/probe', body);
+                probeResult.value = res;
+                if (!res.ok) probeError.value = res.error || '抓取失败';
+            } catch (e) {
+                probeError.value = e.message || '请求失败';
+                probeResult.value = null;
+            } finally {
+                // 少于 400ms 的返回会让 loading 一闪而过，看起来像没执行
+                const wait = 400 - (Date.now() - started);
+                if (wait > 0) await new Promise(r => setTimeout(r, wait));
+                probeBusy.value = false;
+            }
+        }
+
+        function probeLeftText(hours) {
+            const v = Number(hours);
+            if (!Number.isFinite(v)) return '—';
+            if (v <= 0) return '已过期';
+            if (v < 1) return `${Math.round(v * 60)} 分钟`;
+            if (v < 48) return `${v.toFixed(1)} 小时`;
+            return `${(v / 24).toFixed(1)} 天`;
+        }
+
+        function probeSizeText(item) {
+            return (item && item.size_text) || humanBytes((item && item.size) || 0);
+        }
+
         return {
             sites, siteTypes, isApiKeySite, typeLabel, loading, refreshing, refreshingKey, saving, testing,
             modal, draft, oldDomain, apiTab, limitPanel, pmIconFail,
@@ -697,6 +778,8 @@ export default defineComponent({
             downloaders, shortHost, savePathPlaceholder,
             bulkDeleting, removeInvalid, removeAll,
             noticeOpen, noticeAck, openNotice, ackNotice, limitText,
+            probeOpen, probeBusy, probeSite, probeResult, probeError, probeLimit,
+            openProbe, runProbe, probeLeftText, probeSizeText,
 };
     },
     template: `
@@ -840,6 +923,17 @@ export default defineComponent({
                             <span>刷新</span>
                         </button>
                         <button
+                            class="ptc-op ptc-op-probe"
+                            title="按当前配置模拟抓取一次，只读不落库"
+                            @click="openProbe(site)">
+                            <svg class="ptc-op-icon" viewBox="0 0 24 24" aria-hidden="true">
+                                <path d="M10 3v4M14 3v4" />
+                                <path d="M6 9h12v4a6 6 0 0 1-12 0z" />
+                                <path d="M12 19v3" />
+                            </svg>
+                            <span>测种</span>
+                        </button>
+                        <button
                             class="ptc-op ptc-op-proxy"
                             :class="{ on: site.proxy, 'is-busy': proxyBusy === site.domain }"
                             :disabled="proxyBusy === site.domain"
@@ -945,8 +1039,29 @@ export default defineComponent({
                         <div class="st-grid">
                             <div class="st-field span2">
                                 <div class="st-label">RSS 地址</div>
-                                <el-input v-model="draft.rss_url" placeholder="https://pt.example.com/torrentrss.php?passkey=..." />
-                                <div class="st-help">订阅模式用的 RSS 链接，留空则用站点页面抓取。</div>
+                                <el-input v-model="draft.rss_url" placeholder="https://pt.example.com/torrentrss.php?rows=50&amp;passkey=..." />
+                                <div class="st-help">
+                                    填了就走 RSS 抓种：RSS 只负责「有哪些新种」，促销、免费剩余、H&amp;R、做种数、体积由 Cookie 逐条打开详情页核对。
+                                    留空则按站点列表页抓取。条数默认按地址里的 rows=，也可以在下面单独指定。
+                                </div>
+                            </div>
+                        </div>
+
+                        <div class="st-grid" v-if="(draft.rss_url || '').trim()">
+                            <div class="st-field">
+                                <div class="st-label">用 RSS 抓种</div>
+                                <el-switch v-model="draft.rss_fetch" />
+                                <div class="st-help">关闭后仍按站点列表页抓取，RSS 只是留在配置里。</div>
+                            </div>
+                            <div class="st-field">
+                                <div class="st-label">详情页核对</div>
+                                <el-switch v-model="draft.rss_detail_check" />
+                                <div class="st-help">用 Cookie 逐条读 details.php，确认当前促销、H&amp;R、免费截止和做种数。关闭后只看标题文字，容易把非免费种当免费。</div>
+                            </div>
+                            <div class="st-field">
+                                <div class="st-label">每次抓几条</div>
+                                <el-input-number v-model="draft.rss_rows" :min="0" :max="200" :step="10" controls-position="right" style="width:100%;" />
+                                <div class="st-help">0 表示按 RSS 地址里的 rows 原样取；填了就覆盖成这个条数。</div>
                             </div>
                         </div>
 
@@ -1146,6 +1261,121 @@ export default defineComponent({
                     <el-button type="primary" @click="ackNotice">我已知悉</el-button>
                 </template>
             </el-dialog>
+
+            <el-drawer v-model="probeOpen" size="82%" :destroy-on-close="false" class="probe-drawer">
+                <template #header>
+                    <div class="probe-head">
+                        <div class="probe-title">模拟抓取 · {{ probeSite && probeSite.name }}</div>
+                        <div class="probe-sub" v-if="probeResult">
+                            来源 {{ probeResult.mode === 'rss' ? 'RSS + 详情页核对' : probeResult.mode === 'page' ? '站点列表页' : probeResult.mode }}
+                            · 抓到 {{ probeResult.count }} 条
+                            · 按刷流设置通过 {{ probeResult.passed }} 条
+                            · 耗时 {{ probeResult.elapsed }}s
+                        </div>
+                    </div>
+                </template>
+
+                <div class="probe-body" v-loading="probeBusy" element-loading-text="正在抓取，RSS 模式会逐条核对详情页…">
+                    <el-alert v-if="probeError" :title="probeError" type="error" show-icon :closable="false" style="margin-bottom:12px;" />
+
+                    <div class="probe-toolbar">
+                        <span class="probe-label">最多抓</span>
+                        <el-input-number v-model="probeLimit" :min="5" :max="100" :step="5" size="small" controls-position="right" style="width:110px;" />
+                        <span class="probe-label">条</span>
+                        <el-button size="small" type="primary" :loading="probeBusy" @click="runProbe">重新抓取</el-button>
+                        <span class="probe-tip">只读测试：不写种子库、不加进下载器、不改配置</span>
+                    </div>
+
+                    <template v-if="probeResult">
+                        <div class="probe-stats">
+                            <div class="probe-stat">
+                                <div class="probe-stat-k">促销分布</div>
+                                <div class="probe-stat-v">
+                                    <el-tag v-for="(n, k) in probeResult.promotions" :key="k" size="small" style="margin:0 6px 4px 0;">
+                                        {{ k === 'free' ? '免费' : k === 'free_2x' ? '2X免费' : k === '2x' ? '2X上传' : k === 'half_down' ? '50%下载' : k === 'none' ? '无促销' : k }} × {{ n }}
+                                    </el-tag>
+                                </div>
+                            </div>
+                            <div class="probe-stat">
+                                <div class="probe-stat-k">免费剩余</div>
+                                <div class="probe-stat-v">
+                                    <el-tag size="small" type="danger" effect="plain">已过期 {{ probeResult.free.expired }}</el-tag>
+                                    <el-tag size="small" type="warning" effect="plain">不足 1h {{ probeResult.free.lt1h }}</el-tag>
+                                    <el-tag size="small" type="warning">1–6h {{ probeResult.free.h1_6 }}</el-tag>
+                                    <el-tag size="small" type="success" effect="plain">6h 以上 {{ probeResult.free.gt6h }}</el-tag>
+                                    <el-tag size="small" type="info">非免费 {{ probeResult.free.none }}</el-tag>
+                                </div>
+                            </div>
+                            <div class="probe-stat">
+                                <div class="probe-stat-k">按刷流设置会被拦</div>
+                                <div class="probe-stat-v">
+                                    <span v-if="!Object.keys(probeResult.reasons).length" class="probe-ok">全部通过</span>
+                                    <el-tag v-for="(n, k) in probeResult.reasons" :key="k" size="small" type="danger" effect="plain" style="margin:0 6px 4px 0;">{{ k }} × {{ n }}</el-tag>
+                                </div>
+                                <div class="probe-stat-note">
+                                    促销 {{ (probeResult.filter.promotions || []).join(' / ') || '未限制' }}
+                                    · 排除 H&amp;R {{ probeResult.filter.exclude_hr ? '是' : '否' }}
+                                    · 免费期需 ≥ {{ probeResult.filter.min_free_hours }} 小时
+                                </div>
+                            </div>
+                        </div>
+
+                        <div class="probe-hint">
+                            「刷流判定」只复算促销、H&amp;R、免费剩余时长三项，与正式抓种同一口径；体积、做种数、发布时间在挑种下载时生效，表里已列出，可自行核对。
+                            <template v-if="probeResult.mode === 'rss'">
+                                RSS 模式实际条数上限由 RSS 地址里的 <b>rows</b> 参数决定，想一次多看几条就把 rows 调大。
+                            </template>
+                        </div>
+
+                        <el-table
+                            :data="probeResult.items"
+                            size="small"
+                            border
+                            max-height="calc(100vh - 430px)"
+                            class="probe-table">
+                            <el-table-column type="index" width="46" label="#" />
+                            <el-table-column prop="name" label="种子名" min-width="300" show-overflow-tooltip />
+                            <el-table-column label="促销" width="92">
+                                <template #default="{ row }">
+                                    <el-tag size="small" :type="row.promotion === 'free' ? 'success' : row.promotion === 'free_2x' ? 'warning' : 'info'">
+                                        {{ row.promotion === 'free' ? '免费' : row.promotion === 'free_2x' ? '2X免费' : row.promotion === '2x' ? '2X上传' : row.promotion === 'half_down' ? '50%下载' : row.promotion === 'none' ? '无促销' : row.promotion }}
+                                    </el-tag>
+                                </template>
+                            </el-table-column>
+                            <el-table-column label="体积" width="104">
+                                <template #default="{ row }">{{ probeSizeText(row) }}</template>
+                            </el-table-column>
+                            <el-table-column label="做种 / 下载" width="110">
+                                <template #default="{ row }">
+                                    <span class="probe-seed">{{ row.seeders }}</span> / <span class="probe-leech">{{ row.leechers }}</span>
+                                </template>
+                            </el-table-column>
+                            <el-table-column prop="created" label="发布时间" width="140" />
+                            <el-table-column label="免费剩余" width="112">
+                                <template #default="{ row }">
+                                    <span :class="{ 'probe-expired': row.free_left_hours !== null && row.free_left_hours <= 0 }">
+                                        {{ probeLeftText(row.free_left_hours) }}
+                                    </span>
+                                </template>
+                            </el-table-column>
+                            <el-table-column label="H&amp;R" width="92">
+                                <template #default="{ row }">
+                                    <span v-if="row.hit_and_run">是{{ row.hr_hours ? ' · ' + row.hr_hours + 'h' : '' }}</span>
+                                    <span v-else>否</span>
+                                </template>
+                            </el-table-column>
+                            <el-table-column prop="score" label="评分" width="76" />
+                            <el-table-column label="刷流判定" width="118">
+                                <template #default="{ row }">
+                                    <el-tag v-if="row.allowed" size="small" type="success">可加种</el-tag>
+                                    <el-tag v-else size="small" type="danger" effect="plain">{{ row.reason }}</el-tag>
+                                </template>
+                            </el-table-column>
+                        </el-table>
+                    </template>
+                    <el-empty v-else-if="!probeBusy && !probeError" description="还没有结果，点「重新抓取」开始" />
+                </div>
+            </el-drawer>
         </div>
     `,
 });

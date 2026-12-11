@@ -17,8 +17,10 @@ import html
 import re
 import time
 from datetime import datetime, timedelta
+from email.utils import parsedate_to_datetime
 from typing import Any, Dict, Generator, List, Optional
-from urllib.parse import urlencode, urljoin
+from urllib.parse import parse_qsl, urlencode, urljoin, urlsplit, urlunsplit
+from xml.etree import ElementTree as ET
 
 from loguru import logger
 
@@ -89,6 +91,10 @@ HR_DAYS_RE = re.compile(r"([\d.]+)\s*(?:day|d|天)", re.I)
 # 详情页判定结果按 (站点, 种子 id) 缓存，避免每轮都去请求详情页
 _HR_DETAIL_CACHE: Dict[tuple, tuple] = {}
 HR_DETAIL_CACHE_TTL = 6 * 3600
+# RSS 模式：RSS 条目只带标题/链接，促销、免费截止、体积、做种数都要去详情页取。
+# 一轮抓种里同一条会被多次读到（RSS 固定只有几十条），缓存 10 分钟就够。
+_DETAIL_STATUS_CACHE: Dict[tuple, tuple] = {}
+DETAIL_STATUS_TTL = 600
 TAG_ANY_RE = re.compile(r"<[^>]+>")
 TITLE_ATTR_RE = re.compile(r"""title\s*=\s*["']([^"']+)["']""", re.I)
 DATETIME_RE = re.compile(r"(\d{4}-\d{2}-\d{2})\s*(\d{2}:\d{2}(?::\d{2})?)")
@@ -165,6 +171,29 @@ class NexusPhpSpider(BaseSiteSpider):
         if mode not in ("list", "detail"):
             mode = "detail" if "ptchdbits" in self.base_url.lower() else "list"
         self.hr_check_detail = mode == "detail"
+
+        # ---- RSS 源模式 ----
+        # 站点填了 rss_url 就把「种子列表」换成 RSS：RSS 只负责给 id/标题/download 链接，
+        # 促销、免费剩余、H&R、体积、做种数全部用 cookie 到详情页核对。
+        # rss_fetch=false 可以显式关掉（想留着 RSS 但仍然按列表页抓的站）。
+        self.rss_url = str(opts.get("rss_url") or "").strip()
+        self.rss_fetch = bool(self.rss_url) and self._truthy(opts.get("rss_fetch"), True)
+        self.rss_detail_check = self._truthy(opts.get("rss_detail_check"), True)
+        # rows：部分站（彩虹岛）用 rows=N 控制条数，填 0 表示不改用户写的地址
+        self.rss_rows = int(opts.get("rss_rows") or 0)
+        # 单轮最多产出多少条（0 表示不限）
+        self.rss_max = int(opts.get("rss_max") or 0)
+        # RSS 里带的直链（多数带 passkey），优先用它下载，避免再拼 download.php 被站点当 404
+        self._link_cache: Dict[str, str] = {}
+
+    @staticmethod
+    def _truthy(value, default: bool = True) -> bool:
+        """配置里的开关容错：true/1/yes 为真，false/0/no/off/否 为假。"""
+        if value is None:
+            return default
+        if isinstance(value, bool):
+            return value
+        return str(value).strip().lower() not in ("", "0", "false", "no", "off", "否")
 
     # ---------------- 地址拼装 ---------------------------
 
@@ -340,6 +369,9 @@ class NexusPhpSpider(BaseSiteSpider):
         return "none"
 
     def free_torrents(self) -> Generator[Torrent, Torrent, Torrent]:
+        if self.rss_fetch:
+            yield from self._rss_free_torrents()
+            return
         urls = self._browse_urls()
         rows_total = 0
         last_text = ""
@@ -377,6 +409,321 @@ class NexusPhpSpider(BaseSiteSpider):
                     yield torrent
         if rows_total == 0 and LOGIN_RE.search(last_text):
             raise Exception(f"[{self.site_name}] cookie 可能已失效（返回的是登录页），请重新复制 Cookie")
+
+    # ---------------- RSS 源模式 ---------------------------
+    #
+    # 站点在选项里填了 rss_url 时，列表来源就是 RSS：
+    #   RSS 负责「有哪些新种」——稳定、不被改版影响、不用翻列表页；
+    #   cookie 负责「这个种现在什么状态」——逐条读 details.php，拿促销、免费截止、
+    #   H&R、体积、做种数。两者分工，谁坏了都只影响一半。
+
+    RSS_ID_RE = re.compile(r"[?&](?:id|torrent_id|tid)=(\d+)", re.I)
+    # 详情页「基本信息」行：<b>大小：</b>57.37 GB —— 不扫简介里的 "Disc Size: ... bytes"
+    DETAIL_SIZE_RE = re.compile(
+        r"(?:文件大小|大小|Size)\s*[：:]\s*(?:</?b>\s*)*([\d.,]+)\s*(TiB|GiB|MiB|KiB|TB|GB|MB|KB)\b",
+        re.I,
+    )
+    # 做种/下载：彩虹岛写「93个做种者」，多数 NexusPHP 写「做种 93」或「Seeders: 93」
+    DETAIL_SEEDERS_RES = (
+        re.compile(r"(\d+)\s*个?\s*做种者"),
+        re.compile(r"(\d+)\s*个?\s*seeder", re.I),
+        re.compile(r"做种[^0-9]{0,30}?(\d+)"),
+        re.compile(r"Seeders?\s*[：:]?\s*(\d+)", re.I),
+    )
+    DETAIL_LEECHERS_RES = (
+        re.compile(r"(\d+)\s*个?\s*下载者"),
+        re.compile(r"(\d+)\s*个?\s*leecher", re.I),
+        re.compile(r"Leechers?\s*[：:]?\s*(\d+)", re.I),
+        re.compile(r"下载(?:者|人数)?[^0-9]{0,20}?(\d+)"),
+    )
+    # 详情页文本形式的 H&R：彩虹岛/部分站在 <font>H&R:</font></a>3day
+    DETAIL_HR_RE = re.compile(
+        r"H(?:&amp;|&)R\s*:?\s*(?:&nbsp;)*(?:</?\w+[^>]*>\s*)*([^<\s]{1,12})", re.I
+    )
+
+    def _rss_url_with_rows(self) -> str:
+        """按 rss_rows 改写 RSS 地址里的 rows 参数（0 表示原样使用）。"""
+        url = self.rss_url
+        if self.rss_rows <= 0:
+            return url
+        parts = urlsplit(url)
+        query = dict(parse_qsl(parts.query, keep_blank_values=True))
+        query["rows"] = str(self.rss_rows)
+        return urlunsplit((parts.scheme, parts.netloc, parts.path, urlencode(query), parts.fragment))
+
+    @staticmethod
+    def _rss_fields(item) -> Dict[str, str]:
+        """把 RSS 一个 <item> 摊平成 tag -> 文本；enclosure 单独存 url 与 length。"""
+        fields: Dict[str, str] = {}
+        for child in item:
+            tag = child.tag.split("}")[-1].lower()
+            if tag == "enclosure":
+                fields["enclosure"] = child.attrib.get("url", "") or ""
+                fields["enclosure_length"] = child.attrib.get("length", "") or ""
+                continue
+            if tag not in fields:
+                fields[tag] = (child.text or "").strip()
+        return fields
+
+    @classmethod
+    def _rss_id(cls, *candidates: str) -> Optional[int]:
+        for text in candidates:
+            if not text:
+                continue
+            m = cls.RSS_ID_RE.search(text)
+            if m:
+                return int(m.group(1))
+        return None
+
+    @staticmethod
+    def _rss_time(raw: str) -> Optional[datetime]:
+        if not raw:
+            return None
+        try:
+            return parsedate_to_datetime(raw).replace(tzinfo=None)
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            return datetime.strptime(raw[:19], "%Y-%m-%d %H:%M:%S")
+        except ValueError:
+            return None
+
+    def _rss_free_torrents(self) -> Generator[Torrent, Torrent, Torrent]:
+        url = self._rss_url_with_rows()
+        logger.info(f"[{self.site_name}] RSS 模式：拉取 {url}")
+        resp = self.fetch(url)
+        try:
+            root = ET.fromstring(resp.content or b"")
+        except ET.ParseError as e:
+            snippet = strip_tags(resp.text or "")[:120]
+            # 彩虹岛这类站对 RSS 做了刷新限流：60 秒内重复拉会直接回一段纯文本
+            if re.search(r"refresh|try\s*again|too\s+(?:many|frequent)|限流|稍后", snippet, re.I):
+                raise Exception(f"[{self.site_name}] RSS 被站点限流：{snippet}")
+            raise Exception(f"[{self.site_name}] RSS 解析失败：{e}；返回内容片段：{snippet}")
+        items = [node for node in root.iter() if node.tag.split("}")[-1].lower() == "item"]
+        logger.info(f"[{self.site_name}] RSS 共 {len(items)} 条")
+
+        emitted = 0
+        checked = 0
+        skipped_promo = 0
+        for item in items:
+            if self.rss_max and emitted >= self.rss_max:
+                break
+            fields = self._rss_fields(item)
+            title = strip_tags(fields.get("title", ""))
+            link = fields.get("link", "")
+            enclosure = fields.get("enclosure", "")
+            torrent_id = self._rss_id(enclosure, link, fields.get("guid", ""))
+            if torrent_id is None or not title:
+                continue
+            if enclosure:
+                self._link_cache[str(torrent_id)] = enclosure
+
+            created = self._rss_time(fields.get("pubdate", "") or fields.get("date", ""))
+            size = 0
+            try:
+                size = int(fields.get("enclosure_length") or 0)
+            except ValueError:
+                size = 0
+            promotion = self._promotion_of(title, title)
+            seeders = leechers = 0
+            free_end: Optional[datetime] = None
+            hit_and_run = False
+            hr_hours = 0.0
+
+            if self.rss_detail_check:
+                status = self._detail_status(torrent_id, title)
+                if status:
+                    checked += 1
+                    promotion = status.get("promotion") or promotion
+                    size = size or int(status.get("size") or 0)
+                    seeders = int(status.get("seeders") or 0)
+                    leechers = int(status.get("leechers") or 0)
+                    hit_and_run = bool(status.get("hit_and_run"))
+                    hr_hours = float(status.get("hr_hours") or 0)
+                    created = status.get("created") or created
+                    free_end = status.get("free_end")
+
+            if not self._promotion_allowed(promotion):
+                skipped_promo += 1
+                continue
+            if size <= 0:
+                logger.debug(f"[{self.site_name}] RSS 条目 {torrent_id} 拿不到体积，跳过：{title[:40]}")
+                continue
+
+            if promotion in ("free", "free_2x"):
+                if free_end is None:
+                    free_end = datetime.now() + timedelta(hours=self.default_free_hours)
+            else:
+                free_end = datetime.now() + timedelta(days=7)
+
+            logger.debug(
+                f"[{self.site_name}] RSS 命中 {torrent_id} 促销={promotion} "
+                f"做种={seeders} 体积={size / 1024 / 1024:.0f}MiB HR={'是' if hit_and_run else '否'} {title[:50]}"
+            )
+            yield Torrent(
+                id=torrent_id,
+                name=title,
+                size=size,
+                seeders=seeders,
+                leechers=leechers,
+                created_time=created or datetime.now(),
+                free_end_time=free_end,
+                site=self.site_name,
+                promotion=promotion,
+                hit_and_run=hit_and_run,
+                hr_hours=hr_hours,
+            )
+            emitted += 1
+
+        logger.info(
+            f"[{self.site_name}] RSS 模式完成：条目 {len(items)}，详情核对 {checked}，"
+            f"促销不符 {skipped_promo}，产出 {emitted}"
+        )
+
+    def _detail_status(self, torrent_id: int, title: str = "") -> Optional[Dict[str, Any]]:
+        """读一次详情页，把这条种子的当前状态整包解析出来（带 10 分钟缓存）。"""
+        key = (self.domain_key, int(torrent_id))
+        now = time.time()
+        cached = _DETAIL_STATUS_CACHE.get(key)
+        if cached and now - cached[1] < DETAIL_STATUS_TTL:
+            return cached[0]
+        try:
+            resp = self.fetch(self._detail_url(int(torrent_id)))
+            page = resp.text or ""
+        except Exception as e:  # noqa: BLE001
+            logger.warning(f"[{self.site_name}] 详情页 {torrent_id} 请求失败，本条按 RSS 元数据判断：{e}")
+            return None
+        if not page.strip():
+            logger.warning(f"[{self.site_name}] 详情页 {torrent_id} 返回空内容")
+            return None
+        status = self._parse_detail_page(page, int(torrent_id), title)
+        if len(_DETAIL_STATUS_CACHE) > 8000:
+            _DETAIL_STATUS_CACHE.clear()
+        _DETAIL_STATUS_CACHE[key] = (status, now)
+        return status
+
+    def _parse_detail_page(self, page: str, torrent_id: int, title: str = "") -> Dict[str, Any]:
+        """详情页 → 促销 / 体积 / 做种数 / 免费截止 / H&R / 发布时间。
+
+        只从 <h1>（本种标题）往后找，页头「欢迎回来 … H&R: 0」那一片是账号总数据，
+        不能拿来当成本种的 H&R，否则会把所有种子都判成 H&R。
+        """
+        h1 = page.find("<h1")
+        body = page[h1:] if h1 >= 0 else page
+        window = self._detail_window(page, torrent_id) or body[:4000]
+        plain = strip_tags(window)
+
+        promotion = "none"
+        for pattern, name in self.DETAIL_PROMO:
+            if pattern.search(window):
+                promotion = name
+                break
+        if promotion == "none":
+            promotion = self._promotion_of(window, plain)
+
+        created = self._detail_created(body)
+        free_end: Optional[datetime] = None
+        if promotion in ("free", "free_2x"):
+            free_end = self._parse_free_end(window, plain, created or datetime.now())
+
+        size = self._detail_size(body)
+        seeders, leechers = self._detail_peers(body)
+        hit_and_run, hr_hours = self._detail_hr(body)
+        name = self._detail_title(window) or title
+
+        logger.debug(
+            f"[{self.site_name}] 详情 {torrent_id}：促销={promotion} 体积={size} "
+            f"做种={seeders}/{leechers} HR={hit_and_run} 免费截止={free_end}"
+        )
+        return {
+            "promotion": promotion,
+            "size": size,
+            "seeders": seeders,
+            "leechers": leechers,
+            "free_end": free_end,
+            "created": created,
+            "hit_and_run": hit_and_run,
+            "hr_hours": hr_hours,
+            "name": name,
+        }
+
+    def _detail_size(self, body: str) -> int:
+        plain = html.unescape(strip_tags(body)).replace("\xa0", " ")
+        m = self.DETAIL_SIZE_RE.search(plain)
+        if not m:
+            return 0
+        try:
+            value = float(m.group(1).replace(",", ""))
+        except ValueError:
+            return 0
+        unit = m.group(2).upper()
+        if unit == "TB":
+            unit = "TIB"
+        elif unit == "GB":
+            unit = "GIB"
+        elif unit == "MB":
+            unit = "MIB"
+        elif unit == "KB":
+            unit = "KIB"
+        return int(value * SIZE_UNITS.get(unit, 1))
+
+    def _detail_peers(self, body: str) -> tuple:
+        plain = html.unescape(strip_tags(body)).replace("\xa0", " ")
+        seeders = leechers = 0
+        for pattern in self.DETAIL_SEEDERS_RES:
+            m = pattern.search(plain)
+            if m:
+                seeders = to_int(m.group(1), 0)
+                break
+        for pattern in self.DETAIL_LEECHERS_RES:
+            m = pattern.search(plain)
+            if m:
+                leechers = to_int(m.group(1), 0)
+                break
+        return seeders, leechers
+
+    def _detail_hr(self, body: str) -> tuple:
+        """本种 H&R：先看图标/class 标记，再看「H&R: 3day」这种文本。"""
+        for tag in TAG_ANY_RE.findall(body):
+            if HIT_AND_RUN_RE.search(tag):
+                m = self.DETAIL_HR_RE.search(tag) or self.DETAIL_HR_RE.search(body)
+                days = HR_DAYS_RE.search(m.group(1)) if m else None
+                return True, float(days.group(1)) * 24 if days else 0.0
+        m = self.DETAIL_HR_RE.search(body)
+        if m:
+            days = HR_DAYS_RE.search(m.group(1))
+            if days:
+                hours = float(days.group(1)) * 24
+                if hours > 0:
+                    return True, hours
+        return False, 0.0
+
+    def _detail_created(self, body: str) -> Optional[datetime]:
+        """详情页「发布于 <span title="2023-07-09 22:36:47">」→ 发布时间。"""
+        m = re.search(r"(?:发布|發佈|上传|上傳)[于於]?\s*(?:<[^>]+>\s*)*", body)
+        if not m:
+            return None
+        seg = body[m.end(): m.end() + 400]
+        stamp = TITLE_ATTR_RE.search(seg)
+        if stamp:
+            dt = self._abs_to_datetime(stamp.group(1))
+            if dt:
+                return dt
+        found = DATETIME_RE.search(seg)
+        if found:
+            return self._to_datetime(found.group(1), found.group(2))
+        return None
+
+    def _detail_title(self, window: str) -> str:
+        """详情页 h1 的种子名，去掉促销图标与「(限时 6天22时)」。"""
+        m = re.search(r"<h1[^>]*>(.*?)</h1>", window, re.S | re.I)
+        if not m:
+            return ""
+        seg = re.sub(r"<img\b[^>]*>", " ", m.group(1), flags=re.I)
+        text = html.unescape(strip_tags(seg)).replace("\xa0", " ")
+        text = re.sub(r"\(?\s*限时\s*[\d天日時时分秒\s]*\)?", " ", text)
+        return re.sub(r"\s+", " ", text).strip()
 
     # ---------------- 行解析 ---------------------------
 
@@ -794,6 +1141,10 @@ class NexusPhpSpider(BaseSiteSpider):
         return results[:limit]
 
     def parse_torrent_link(self, torrent_id: str) -> str:
+        # RSS 模式：条目里自带带 passkey 的直链，直接用它，别再拼 download.php 撞 404
+        cached = self._link_cache.get(str(torrent_id))
+        if cached:
+            return cached
         if self.download_url_template:
             return self.download_url_template.format(
                 base_url=self.base_url,
