@@ -97,7 +97,7 @@ def refresh_site_data():
     SiteDataService().refresh()
 
 
-# 只刷「正在执行的刷流站点」的账号数据：仪表盘那张卡每 10 分钟读一次，数据得跟上
+# 只刷「正在执行的刷流站点」的账号数据：仪表盘那张卡每 5 分钟读一次，数据得跟上
 @catch_error
 def refresh_brush_sites():
     _refresh_brush_sites()

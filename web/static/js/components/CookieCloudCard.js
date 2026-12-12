@@ -295,17 +295,9 @@ export default defineComponent({
                         <el-switch v-model="form.cookiecloud.auto_sync" />
                         <span class="field-help">开启后按间隔自动检查，命中条件才写回站点；关闭则只保留上面的手动同步</span>
                     </div>
-                    <div class="form-grid cc-grid cc-auto-grid">
-                        <el-form-item label="检查间隔（分钟）">
-                            <el-input-number
-                                v-model="form.cookiecloud.sync_interval"
-                                :min="5" :max="1440" :step="5" step-strictly
-                                :disabled="!form.cookiecloud.auto_sync"
-                                style="width:100%" />
-                            <div class="field-help">最短 5 分钟，最长 1440 分钟（1 天）</div>
-                        </el-form-item>
-                        <el-form-item label="自动触发条件（可多选）">
-                            <div class="promotion-row cc-trigger-row">
+                    <div class="cc-auto-body">
+                        <el-form-item label="自动触发条件（可多选）" class="cc-trigger-item">
+                            <div class="cc-trigger-row">
                                 <el-checkbox
                                     v-for="t in triggerOptions"
                                     :key="t.value"
@@ -317,13 +309,22 @@ export default defineComponent({
                             </div>
                             <div class="field-help">任一命中就同步；勾「到点就同步」后忽略其它条件</div>
                         </el-form-item>
+                        <div class="cc-second-row">
+                            <el-form-item label="检查间隔（分钟）" class="cc-interval-item">
+                                <el-input-number
+                                    v-model="form.cookiecloud.sync_interval"
+                                    :min="5" :max="1440" :step="5" step-strictly
+                                    :disabled="!form.cookiecloud.auto_sync" />
+                                <div class="field-help">最短 5 分钟，最长 1440 分钟（1 天）</div>
+                            </el-form-item>
+                            <div class="cc-save-slot">
+                                <el-button type="primary" :loading="saving" @click="saveCookieCloud">保存配置</el-button>
+                            </div>
+                        </div>
                     </div>
                     <div v-if="lastSyncText" class="field-help cc-last-sync">{{ lastSyncText }}</div>
                 </div>
-                <div class="form-stack">
-                    <div class="password-actions">
-                        <el-button type="primary" :loading="saving" @click="saveCookieCloud">保存配置</el-button>
-                    </div>
+                <div class="cc-preview-block">
                     <div v-if="ccPreview" class="cc-preview">
                         <div class="cc-preview-title">
                             <span>拉到 {{ ccPreview.total_domains }} 个域名、共 {{ ccPreview.total_cookies }} 个 cookie<template v-if="ccPreview.pt_domains">，其中 {{ ccPreview.pt_domains }} 个是 PT 站</template><template v-if="ccPreview.pt_names">（已加载 {{ ccPreview.pt_names }} 个站点的中文名）</template></span>

@@ -137,7 +137,7 @@ export default defineComponent({
             }
         }
 
-        // 正在执行的刷流站点（账号级数据，30 秒刷新）
+        // 正在执行的刷流站点（账号级数据，5 分钟刷新）
         const brushSites = ref([]);
         const brushSitesUpdated = ref('');
 
@@ -333,7 +333,7 @@ export default defineComponent({
             loadDeletions();
             statsTimer = setInterval(loadStats, 10000);
             reportTimer = setInterval(loadReport, 60000);
-            sitesTimer = setInterval(loadBrushSites, 600000); // 10 分钟
+            sitesTimer = setInterval(loadBrushSites, 300000); // 5 分钟
             delTimer = setInterval(loadDeletions, 60000); // 1 分钟
         });
 
@@ -433,7 +433,7 @@ export default defineComponent({
                     <div style="display:flex;justify-content:space-between;align-items:center;">
                         <span>正在执行的刷流站点</span>
                         <span style="color:#909399;font-size:12px;">
-                            每 10 分钟更新 ｜ 账号数据: {{ brushSitesUpdated || '-' }}
+                            每 5 分钟更新 ｜ 账号数据: {{ brushSitesUpdated || '-' }}
                         </span>
                     </div>
                 </template>
@@ -469,9 +469,16 @@ export default defineComponent({
                             <span class="today-up num">{{ todayText(row, 'today_up') }}</span>
                         </template>
                     </el-table-column>
-                    <el-table-column label="今日下载（计费）" width="126" align="right">
+                    <el-table-column width="140" align="right">
+                        <template #header>
+                            <el-tooltip content="站点账号页的下载量只累计计费流量，免费种子下多少都不计入；这里显示的就是站点今天新增的计费下载量。" placement="top">
+                                <span style="border-bottom:1px dashed #c0c4cc;cursor:help;">今日下载（计费）</span>
+                            </el-tooltip>
+                        </template>
                         <template #default="{ row }">
-                            <span class="today-dl num">{{ todayText(row, 'today_dl') }}</span>
+                            <el-tooltip :disabled="!(row.today_dl_free > 0)" :content="'本机记录的免费流量 ' + todayText(row, 'today_dl_free') + '（不计费，仅作参考）'" placement="top">
+                                <span class="today-dl num">{{ todayText(row, 'today_dl') }}</span>
+                            </el-tooltip>
                         </template>
                     </el-table-column>
                     <template #empty>
@@ -491,7 +498,7 @@ export default defineComponent({
                             <div class="brush-mobile-kv"><span>做种数</span><span>{{ row.ok ? row.seeding : '—' }}</span></div>
                             <div class="brush-mobile-kv"><span>做种量</span><span>{{ bytesOrDash(row, 'seeding_size') }}</span></div>
                             <div class="brush-mobile-kv"><span>今日上传</span><span>{{ todayText(row, 'today_up') }}</span></div>
-                            <div class="brush-mobile-kv"><span>今日下载</span><span>{{ todayText(row, 'today_dl') }}</span></div>
+                            <div class="brush-mobile-kv"><span>今日下载（计费）</span><span>{{ todayText(row, 'today_dl') }}</span></div>
                         </div>
                     </div>
                     <div v-if="!brushSites.length" style="color:#909399;font-size:12px;">

@@ -163,7 +163,7 @@ def get_stats():
 def get_brush_sites():
     """正在参与刷流的站点：账号级分享率/上传/下载/做种数/做种量 + 今日增量。
 
-    数据取 siteuserdata 快照（每小时内刷新一次那份），今日增量用「今天最早一条」当基线。
+    数据取 siteuserdata 快照（参与刷流的站点每 5 分钟刷新一次），今日增量用「今天最早一条」当基线。
     馒头这类接口不返回流量的站点会返回 ok=False，前端显示「未获取」。
     """
     try:
@@ -270,8 +270,10 @@ def get_brush_sites():
             if snap and base and base.id != snap.id and up and int(base.upload or 0):
                 today_up = max(0, up - int(base.upload or 0))
                 today_dl = max(0, dl - int(base.download or 0))
-            # 站点下载量是「毛量」，免费时段的流量也算了进去（家园实测如此）。
-            # 本地每分钟按促销状态分流，把免费那段减掉，剩下的才是真正计费的下载。
+            # 站点账号页的「下载量」本身只累计计费流量：免费种子下多少都不涨
+            # （实测 TTG 一天下了 353G 免费种，站点下载量一动不动；天空只有计费那部分才跳）。
+            # 所以这里的站点增量就是计费量，不能再减一遍本机记录的免费量，否则会把真实计费减成 0。
+            # 本机流水（TorrentDayDl）只作为参考展示：免费/计费分桶留个痕，方便核对。
             free_dl = 0
             try:
                 for rec in TorrentDayDl.select().where(
@@ -281,7 +283,7 @@ def get_brush_sites():
             except Exception:
                 free_dl = 0
             today_dl_site = today_dl
-            today_dl = max(0, today_dl - free_dl)
+            today_dl = today_dl_site
 
             qb_agg = qb_map.get(str(site.name), {})
             # 做种数/做种量一律按 qB 标签口径：标签里带这个站名的已完成种子才算

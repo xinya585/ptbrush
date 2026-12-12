@@ -275,11 +275,11 @@ def main():
     )
     
     # qB 站点标签补齐：老种子（早期加种没有标签）和手工加进分类的种子都要补，
-    # 仪表盘「做种数/做种量」按标签核对口径统计，缺标签就会漏算。
+    # 仪表盘「做种数/做种量」按标签核对口径统计，缺标签就会漏算。跟着 5 分钟数据刷新走。
     scheduler.add_job(
         tasks.sync_qb_site_tags,
         "interval",
-        minutes=10,
+        minutes=5,
         next_run_time=datetime.now() + timedelta(seconds=60),
         id="qb_site_tags",
         replace_existing=True
@@ -304,12 +304,12 @@ def main():
         replace_existing=True
     )
 
-    # 每 10 分钟只刷「正在执行的刷流站点」的账号数据：
-    # 仪表盘那张卡每 10 分钟读一次 siteuserdata，全量 14 站仍是 6 小时一次，这里只补参与站点。
+    # 每 5 分钟只刷「正在执行的刷流站点」的账号数据：
+    # 仪表盘那张卡每 5 分钟读一次 siteuserdata，全量站点仍是 6 小时一次，这里只补参与站点。
     scheduler.add_job(
         tasks.refresh_brush_sites,
         "interval",
-        minutes=10,
+        minutes=5,
         next_run_time=datetime.now() + timedelta(seconds=60),
         id="brush_site_refresh",
         replace_existing=True

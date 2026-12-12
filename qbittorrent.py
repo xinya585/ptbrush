@@ -193,8 +193,9 @@ class QBittorrent:
                     torrent_id = fallback.torrent_id
                     end_time = fallback.free_end_time or (datetime.now() + timedelta(days=365))
                     name = fallback.name
-                    if not fallback.hash:
-                        backfill.append((site, str(torrent_id), name, end_time, i.get('hash') or ''))
+                    # Torrent 只是候选池，本身不存 hash 字段；能走到这里说明 SeedMeta 里没有这条 hash 映射，
+                    # 直接补记一次即可，别去读候选池上不存在的属性（否则整轮任务抛异常、刷流停摆）。
+                    backfill.append((site, str(torrent_id), name, end_time, i.get('hash') or ''))
             up_total_size = i.get('uploaded') if i.get('uploaded') else 0
             upspeed = i.get('upspeed') if i.get('upspeed') else 0
             dl_total_size = i.get('downloaded') if i.get('downloaded') else 0
