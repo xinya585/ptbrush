@@ -28,6 +28,8 @@ class SpeedWithUnit(BaseModel):
 class BrushInput(BaseModel):
     min_disk_space: SizeWithUnit
     torrent_max_size: SizeWithUnit
+    # 站点体积配额（GiB，0=不限制）：单站合计占用超过该值就不再为该站加种
+    site_quota: float = Field(default=0, ge=0, le=1_000_000)
     max_downloading_torrents: int = Field(ge=1, le=100)
     # 低速种子不占下载位：低于该下载速度（MB/s）持续一个采样周期就不计入上限；0 关闭
     download_speed_min: float = Field(default=2.0, ge=0, le=1024)

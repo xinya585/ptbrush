@@ -106,6 +106,8 @@ def _serialize_brush(brush, sites=None) -> dict:
         "reannounce_minutes": int(getattr(brush, "reannounce_minutes", 0) or 0),
         "max_global_dl_speed": float(getattr(brush, "max_global_dl_speed", 0) or 0),
         "max_global_up_speed": float(getattr(brush, "max_global_up_speed", 0) or 0),
+        # 站点体积配额（GiB）：单站合计占用上限，0 = 不限制
+        "site_quota": float(getattr(brush, "site_quota", 0) or 0),
     }
 
 
@@ -214,6 +216,7 @@ def _payload_to_toml_dict(payload: ConfigPayload) -> dict:
     brush_dict = {
         "min_disk_space": to_unit_string(b.min_disk_space.value, b.min_disk_space.unit),
         "torrent_max_size": to_unit_string(b.torrent_max_size.value, b.torrent_max_size.unit),
+        "site_quota": float(getattr(b, "site_quota", 0) or 0),
         "max_downloading_torrents": b.max_downloading_torrents,
         "download_speed_min": float(getattr(b, "download_speed_min", 0) or 0),
         "slow_delete_minutes": int(getattr(b, "slow_delete_minutes", 0) or 0),

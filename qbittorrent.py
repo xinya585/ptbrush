@@ -353,21 +353,30 @@ class QBittorrent:
             self._ensure_tag(tag)
 
         target = (save_path or "").strip() or (self.default_save_path or "").strip()
-        if target:
-            res = self.qb.torrents_add(
-                torrent_files=torrent_content,
-                category=self.category,
-                save_path=target,
-                use_auto_torrent_management=False,
-                **extra,
+        try:
+            if target:
+                res = self.qb.torrents_add(
+                    torrent_files=torrent_content,
+                    category=self.category,
+                    save_path=target,
+                    use_auto_torrent_management=False,
+                    **extra,
+                )
+            else:
+                res = self.qb.torrents_add(
+                    torrent_files=torrent_content,
+                    category=self.category,
+                    use_auto_torrent_management=True,
+                    **extra,
+                )
+        except Exception as e:  # noqa: BLE001
+            # qB 对重复种子、内容哈希冲突、保存路径不可写等情况直接回 409/400：
+            # 这是「这一颗加不进去」，不是「整轮刷流失败」，绝不能往上抛把整轮打断。
+            logger.warning(
+                "qB 拒绝加种（可能是重复种子或保存路径异常）: %s -> %s"
+                % ((torrent_name or "")[:40], e)
             )
-        else:
-            res = self.qb.torrents_add(
-                torrent_files=torrent_content,
-                category=self.category,
-                use_auto_torrent_management=True,
-                **extra,
-            )
+            return False
         if limit_bytes:
             logger.info(
                 "加种时带上上传限速: %s -> %.1f MiB/s"

@@ -536,6 +536,11 @@ class BrushConfig(BaseModel):
     # 保留最小剩余磁盘空间，支持单位如 "1GiB"、"100MiB" 等，默认单位为B
     min_disk_space: Union[str, int] = 100 * 1024 * 1024 * 1024  # 100GiB
 
+    # 站点体积配额（GiB）：单个站点的种子在下载器里合计占用的体积上限，
+    # 超过后不再为该站点新增种子（已完成 + 下载中一起算，按 qB 的站点标签统计）。
+    # 0 表示不限制。保种场景用它把「永久保种」变成「有额度的保种」。
+    site_quota: float = Field(default=0, ge=0, le=1_000_000)
+
     # 位于下载状态的种子数上限，当qb中下载状态种子数大于此值时不会添加新的任务
     max_downloading_torrents: int = 5
 

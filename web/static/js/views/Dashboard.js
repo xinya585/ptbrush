@@ -278,6 +278,12 @@ export default defineComponent({
             if (r.min_free_hours !== undefined) {
                 put('免费门槛', r.min_free_hours + ' 小时');
             }
+            // 站点体积配额：配了就显示上限，被挡掉时补一句「挡掉几颗」
+            if (r.site_quota_gb) {
+                let quotaText = r.site_quota_gb + ' GiB';
+                if (r.quota_skipped) quotaText += '（挡掉 ' + r.quota_skipped + ' 个）';
+                put('站点配额', quotaText);
+            }
             // 1.3.6 每小时加种上限：被拦下时把「已用 / 上限」显示出来，方便判断是不是该调大
             if (r.hourly_limit) {
                 put('每小时加种', num(r.hourly_used) + ' / ' + r.hourly_limit);

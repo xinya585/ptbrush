@@ -10,6 +10,8 @@ function emptyForm() {
             // 表单初始值；真正生效的值以 /api/config 返回为准
             min_disk_space: { value: 100, unit: 'GiB' },
             torrent_max_size: { value: 0, unit: 'GiB' },
+            // 站点体积配额（GiB）：0 表示不限制
+            site_quota: 0,
             max_downloading_torrents: 5,
             download_speed_min: 2,
             slow_delete_minutes: 15,
@@ -101,6 +103,7 @@ function stripPayload(form) {
             // 大包瘦身已下线：固定发 0，后端把 0 当作「不瘦身」，
             // 留着这个键只是为了防止后端 Pydantic 默认值（10GiB）把瘦身重新打开
             torrent_max_size: { value: 0, unit: 'GiB' },
+            site_quota: Number(form.brush.site_quota) || 0,
             max_downloading_torrents: form.brush.max_downloading_torrents,
             download_speed_min: Number(form.brush.download_speed_min) || 0,
             slow_delete_minutes: Number(form.brush.slow_delete_minutes) || 0,
@@ -576,6 +579,15 @@ export default defineComponent({
                                 <SizeInput v-model="form.brush.min_disk_space" />
                                 <div class="field-help">
                                     指 qBittorrent 通过 Web API 返回的剩余空间，通常是 qBittorrent 下载目录所在磁盘或 Docker 挂载卷。剩余空间低于这个值就只停止新增，已存在的任务仍按清理条件处理。如果种子体积上限接近或大于这个值，建议把下限调到“最大种子体积 + 10%～20% 余量”，否则磁盘快满时仍可能挑进一个装不下的包。
+                                </div>
+                            </el-form-item>
+                            <el-form-item label="站点体积配额（GiB）">
+                                <el-input-number
+                                    v-model="form.brush.site_quota"
+                                    :min="0" :max="1000000" :step="100" :precision="0"
+                                    controls-position="right" style="width:100%;" />
+                                <div class="field-help">
+                                    单个站点在下载器里合计占用的体积上限（已完成 + 下载中一起算，按 qB 的站点标签统计）。加种前会算「该站已占用 + 这颗种子体积」，超过上限就跳过这一颗，报告里写「站点体积配额已满」。填 0 表示不限制。保种场景用它把「永久保种」变成「有额度的保种」：额度内不删，超了先从死种和没价值的老种开始腾。
                                 </div>
                             </el-form-item>
                             <el-form-item label="最大同时下载种子数">

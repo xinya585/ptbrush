@@ -1746,12 +1746,46 @@ class BrushService():
         # 本轮新加进去的 hash，按下载器分组；循环结束后统一排自动汇报
         new_by_qb: List[tuple] = []
 
+        # 站点体积配额：进循环前算一次各站占用，之后每加成功一颗就地累加，
+        # 保证同一轮里也不会「一口气超发」。配额 0 表示不限制，整段跳过。
+        quota = self._site_quota_bytes()
+        site_usage: Dict[str, int] = self._site_usage_bytes() if quota > 0 else {}
+        quota_blocked: List[dict] = []
+        if quota > 0:
+            logger.info(
+                "站点体积配额：{} GiB；当前占用 {}".format(
+                    round(quota / 1024 ** 3, 1),
+                    "、".join(f"{k} {v / 1024 ** 3:.2f}GiB" for k, v in site_usage.items()) or "无",
+                )
+            )
+
         for torrent in torrents:
             # 下载前再兜一道：配置可能刚刚被改过
             if torrent.hit_and_run and self._config.brush.exclude_hr:
                 logger.info(f"跳过 H&R 种子（按排除H&R设置）: {torrent.name} (站点:{torrent.site})")
                 self._set_brushed(torrent)
                 continue
+
+            # 站点体积配额：该站已有占用 + 这颗的体积 超过上限就跳过（体积未知的放行，
+            # 交给下游的磁盘下限兜底，避免因为 RSS 行缺体积把整个站点堵死）
+            if quota > 0:
+                cand_size = int(torrent.size or 0)
+                used = site_usage.get(str(torrent.site or ""), 0)
+                if cand_size > 0 and used + cand_size > quota:
+                    logger.info(
+                        "站点体积配额已满，跳过种子: {} (站点:{}，已占 {:.2f}GiB + 本种 {:.2f}GiB > 上限 {:.1f}GiB)".format(
+                            torrent.name, torrent.site,
+                            used / 1024 ** 3, cand_size / 1024 ** 3, quota / 1024 ** 3,
+                        )
+                    )
+                    # 不标记为「已处理」：配额是临时状态，腾出空间后这颗还能再被挑中
+                    quota_blocked.append({
+                        "name": torrent.name,
+                        "site": torrent.site,
+                        "size_gb": round(cand_size / 1024 ** 3, 2),
+                        "used_gb": round(used / 1024 ** 3, 2),
+                    })
+                    continue
 
             site_config = self._get_site_config(torrent.site)
             if not site_config:
@@ -1803,13 +1837,20 @@ class BrushService():
                 site_limit = 100.0 if raw_limit is None else float(raw_limit)
             except (TypeError, ValueError):
                 site_limit = 100.0
-            res = qb.download_torrent_url(
-                torrent_content,
-                torrent_rename,
-                save_path=site_save_path,
-                upload_limit=site_limit,
-                site_tag=str(torrent.site or ""),
-            )
+            try:
+                res = qb.download_torrent_url(
+                    torrent_content,
+                    torrent_rename,
+                    save_path=site_save_path,
+                    upload_limit=site_limit,
+                    site_tag=str(torrent.site or ""),
+                )
+            except Exception as e:  # noqa: BLE001
+                # 下载器抛异常只影响这一颗，不能让整轮刷流中断（qB 409 重复种子曾经直接打挂整轮）
+                logger.error(f"加种请求异常，跳过这一颗: {torrent.name} -> {e}")
+                self._record_failure(torrent.site, torrent.id, "下载器请求异常")
+                self._set_brushed(torrent)
+                continue
             if res:
                 logger.info(
                     f"成功添加种子到QB: {torrent.name} (大小:{torrent.size/1024/1024:.2f} MiB, "
@@ -1823,6 +1864,10 @@ class BrushService():
                     if bool(getattr(self._config.brush, "auto_reannounce", False)):
                         new_by_qb.append((qb, new_hash))
                 self.last_stats["added"] = int(self.last_stats.get("added") or 0) + 1
+                # 配额就地累加：同一轮里后续候选按「已经加进去的」重新算
+                if quota > 0:
+                    key = str(torrent.site or "")
+                    site_usage[key] = site_usage.get(key, 0) + int(torrent.size or 0)
                 self.last_stats.setdefault("added_items", []).append(
                     {
                         "name": torrent.name,
@@ -1835,6 +1880,11 @@ class BrushService():
                 self._record_failure(torrent.site, torrent.id, "下载器拒绝加种")
 
         # 新种自动汇报：同一批、同一个下载器的种子合成一次线程，别一颗一个线程
+        if quota_blocked:
+            self.last_stats["quota_blocked"] = quota_blocked
+            self.last_stats["quota_skipped"] = len(quota_blocked)
+            logger.info(f"本轮有 {len(quota_blocked)} 个候选因站点配额被跳过")
+
         if new_by_qb:
             try:
                 minutes = int(getattr(self._config.brush, "reannounce_minutes", 0) or 0)
@@ -2011,6 +2061,39 @@ class BrushService():
     def _site_ratio_block(self) -> tuple:
         """站点分享率闸已下线（界面不再提供该项），恒定放行；相关配置字段保留只为兼容旧 config.toml。"""
         return False, ""
+
+    def _site_usage_bytes(self) -> Dict[str, int]:
+        """按 qB 站点标签统计每个站点当前占用体积（已完成 + 下载中一起算）。
+
+        站点标签由 sync_site_tags 定时打在种子上，手工加的种子也会补；没有标签的种子
+        不计入——所以配额是「已知归属」的口径，宁可少算也不要错算到别的站点上。
+        """
+        usage: Dict[str, int] = {}
+        names = set(self._target_site_labels())
+        if not names:
+            return usage
+        for qb in self._qbs:
+            try:
+                infos = qb.qb.torrents_info(category=qb.category) or []
+            except Exception as e:  # noqa: BLE001
+                logger.warning(f"统计站点占用体积失败: {e}")
+                continue
+            for i in infos:
+                size = int(i.get("total_size") or i.get("size") or 0)
+                if size <= 0:
+                    continue
+                hit = {t.strip() for t in str(i.get("tags") or "").split(",") if t.strip()} & names
+                for tag in hit:
+                    usage[tag] = usage.get(tag, 0) + size
+        return usage
+
+    def _site_quota_bytes(self) -> int:
+        """站点体积配额（字节）；0 表示不限制。"""
+        try:
+            quota_gb = float(getattr(self._config.brush, "site_quota", 0) or 0)
+        except (TypeError, ValueError):
+            quota_gb = 0.0
+        return int(quota_gb * 1024 ** 3) if quota_gb > 0 else 0
 
     def _target_site_labels(self) -> List[str]:
         """把「参与刷流站点」的域名键翻译成中文站名，空选择表示全部站点参与。"""
@@ -2251,12 +2334,37 @@ class BrushService():
         # 真实成功数：加种失败（取链/内容/下载器拒收）的不能算进「成功添加」
         added = int(self.last_stats.get("added") or 0)
         logger.info(f"刷流任务完成，候选 {len(torrents)} 个，实际添加到下载器 {added} 个")
+
+        # 站点体积配额：这一轮有没有因为配额被挡掉，单独报出来，
+        # 免得界面上只看到「候选 N、添加 0」却不知道原因。
+        quota_gb = round(self._site_quota_bytes() / 1024 ** 3, 1)
+        quota_skipped = int(self.last_stats.get("quota_skipped") or 0)
+        quota_extra: Dict[str, object] = {}
+        if quota_gb > 0:
+            quota_extra["site_quota_gb"] = quota_gb
+        if added == 0 and quota_skipped > 0:
+            names = sorted({str(x.get("site") or "") for x in (self.last_stats.get("quota_blocked") or [])})
+            msg = "站点体积配额已满（{}），本轮没有加种".format(
+                "、".join(n for n in names if n) or "目标站点"
+            )
+            logger.info(msg)
+            self._write_report(
+                result="quota_full",
+                message=msg,
+                uncompleted=uncompleted_count,
+                limit=self._config.brush.max_downloading_torrents,
+                disk_free_gb=round(self.qb_free_space_size / 1024 ** 3, 1),
+                **quota_extra,
+                **self._judge_payload(),
+            )
+            return added
         self._write_report(
             result="completed",
             uncompleted=uncompleted_count,
             limit=self._config.brush.max_downloading_torrents,
             need_add=need_add_count,
             disk_free_gb=round(self.qb_free_space_size / 1024 ** 3, 1),
+            **quota_extra,
             **self._judge_payload(),
         )
         return added
