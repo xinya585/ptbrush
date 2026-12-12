@@ -595,6 +595,45 @@ def sites_probe():
     })
 
 
+@api_sites_bp.route("/api/sites/qb-sync", methods=["POST"])
+@login_required
+def sites_qb_sync():
+    """同步 qB 里手工加进来的种子。
+
+    软件只认「加种时记下的 infohash 映射」，手工拖进分类的种子没有这一行，
+    会被统计、删种、下载位判断全部跳过。这里导出每颗种子的 .torrent，
+    用 comment 里的详情页地址反推站点 + 种子 ID，再读详情页补齐促销、
+    免费截止、H&R，最后写进 hash 映射表。
+
+    body: {apply: true|false, limit: 1-200, hash: "指定单个 hash 调试"}
+    apply=false 只预演，不写库。
+    """
+    payload = request.get_json(silent=True) or {}
+    apply = bool(payload.get("apply", True))
+    only_hash = str(payload.get("hash") or "").strip()
+    try:
+        limit = int(payload.get("limit") or 200)
+    except (TypeError, ValueError):
+        limit = 200
+
+    from tasks.qb_sync import sync_unknown_torrents
+
+    try:
+        result = sync_unknown_torrents(apply=apply, limit=limit, only_hash=only_hash)
+    except Exception as e:  # noqa: BLE001
+        logger.exception("同步 qB 种子失败")
+        return _bad_request(f"同步失败：{e}", 500)
+
+    if result.get("error") and not result.get("items"):
+        return jsonify(result), 500
+    if result.get("ready"):
+        logger.info(
+            f"同步 qB 种子：新识别 {result.get('ready')} 颗"
+            f"（写入 {result.get('applied')} 颗，预演 {not apply}）"
+        )
+    return jsonify(result)
+
+
 def _raw_domain(item: dict) -> str:
     """从 toml 原始字典里取域名键（和 web.site_store._domain_of 同规则）。"""
     explicit = str(item.get("domain") or "")

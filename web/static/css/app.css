@@ -4353,3 +4353,76 @@ body {
     color: #6b7280;
     line-height: 1.65;
 }
+
+/* ---------------------------------------------------------------- 更新提示弹窗 */
+.app-version-btn {
+    border: 0;
+    background: transparent;
+    padding: 2px 6px;
+    border-radius: 6px;
+    cursor: pointer;
+    font: inherit;
+    font-size: 12px;
+    color: #9ca3af;
+    margin-left: 6px;
+}
+.app-version-btn:hover { color: #67c23a; background: rgba(103, 194, 58, 0.12); }
+
+.whatsnew-dialog { max-width: 92vw; }
+.whatsnew-dialog .el-dialog__header { padding: 18px 20px 12px; border-bottom: 1px solid #eef2f7; margin-right: 0; }
+.whatsnew-dialog .el-dialog__body { padding: 14px 20px 6px; }
+.whatsnew-dialog .el-dialog__footer { padding: 10px 20px 16px; }
+.whatsnew-head .whatsnew-title { font-size: 17px; font-weight: 600; color: #111827; }
+.whatsnew-head .whatsnew-sub { margin-top: 4px; font-size: 12px; color: #9ca3af; line-height: 1.5; }
+.whatsnew-lead {
+    margin: 0 0 12px;
+    padding: 10px 12px;
+    font-size: 13px;
+    line-height: 1.7;
+    color: #4b5563;
+    background: #f8fafc;
+    border-left: 3px solid #67c23a;
+    border-radius: 0 6px 6px 0;
+}
+.whatsnew-list { list-style: none; margin: 0; padding: 0; max-height: 52vh; overflow-y: auto; }
+.whatsnew-item { display: flex; gap: 8px; padding: 9px 0; border-bottom: 1px dashed #eef1f5; }
+.whatsnew-item:last-child { border-bottom: 0; }
+.whatsnew-tag {
+    flex: 0 0 auto;
+    height: 20px;
+    line-height: 20px;
+    padding: 0 7px;
+    border-radius: 4px;
+    font-size: 11px;
+    font-weight: 600;
+    background: #f1f5f9;
+    color: #64748b;
+}
+.whatsnew-item.kind-fix .whatsnew-tag { background: #fee2e2; color: #b91c1c; }
+.whatsnew-item.kind-new .whatsnew-tag { background: #dcfce7; color: #15803d; }
+.whatsnew-item.kind-opt .whatsnew-tag { background: #e0f2fe; color: #0369a1; }
+.whatsnew-item.kind-note .whatsnew-tag { background: #fef3c7; color: #b45309; }
+.whatsnew-text { font-size: 13px; line-height: 1.65; color: #374151; }
+.whatsnew-hot {
+    display: inline-block;
+    margin-left: 6px;
+    padding: 0 6px;
+    height: 18px;
+    line-height: 18px;
+    border-radius: 9px;
+    font-size: 11px;
+    color: #c2410c;
+    background: #ffedd5;
+}
+.whatsnew-foot {
+    margin: 12px 0 4px;
+    padding: 9px 11px;
+    font-size: 12px;
+    line-height: 1.7;
+    color: #6b7280;
+    background: #fff7ed;
+    border: 1px solid #fed7aa;
+    border-radius: 6px;
+}
+.whatsnew-footer { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+.whatsnew-actions { display: flex; align-items: center; gap: 8px; margin-left: auto; }

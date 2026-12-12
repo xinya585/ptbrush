@@ -38,6 +38,58 @@ export default defineComponent({
             }
         }
 
+        // 更新提示：打开软件弹一次「这一版改了什么」，
+        // 勾「不再显示」后按版本号记住（后端写 data/ui_state.json），升版本再弹。
+        const whatsNew = ref(null);
+        const whatsNewOpen = ref(false);
+        const whatsNewNever = ref(false);
+        const KIND_LABEL = { new: '新增', fix: '修复', opt: '优化', note: '提示' };
+
+        function whatsNewKind(kind) {
+            return KIND_LABEL[kind] || '更新';
+        }
+
+        async function loadWhatsNew() {
+            try {
+                const data = await api.get('/api/whatsnew');
+                whatsNew.value = data && data.items && data.items.length ? data : null;
+                if (data && data.show) {
+                    whatsNewNever.value = false;
+                    whatsNewOpen.value = true;
+                }
+            } catch (e) {
+                // ignore：拿不到就不弹，不打扰使用
+            }
+        }
+
+        function openWhatsNew() {
+            if (!whatsNew.value) {
+                ElMessage.info('这个版本没有单独写更新说明');
+                return;
+            }
+            whatsNewNever.value = false;
+            whatsNewOpen.value = true;
+        }
+
+        // 官网更新日志：在弹窗里留个入口，想看历史版本不用自己找站点。
+        const CHANGELOG_URL = 'https://zta.cc.cd/changelog';
+
+        function openChangelog() {
+            window.open(CHANGELOG_URL, '_blank', 'noopener');
+        }
+
+        async function onWhatsNewClosed() {
+            const never = whatsNewNever.value;
+            whatsNewNever.value = false;
+            if (!never) return;
+            try {
+                await api.post('/api/whatsnew/dismiss', { version: whatsNew.value && whatsNew.value.version });
+                ElMessage.success('已记下，之后打开软件不再弹这条更新');
+            } catch (e) {
+                ElMessage.error(e.message || '保存失败');
+            }
+        }
+
         // 内容区滚动条只占 .el-main 的宽度，header 没有，
         // 不补偿的话顶部会比页面内容右移半个滚动条宽度（约 7~8px）。
         const headerPadRight = ref(0);
@@ -69,6 +121,7 @@ export default defineComponent({
         onMounted(() => {
             loadAuthState();
             loadVersion();
+            loadWhatsNew();
             mq = window.matchMedia('(max-width: 820px)');
             applyViewport(mq);
             if (mq.addEventListener) mq.addEventListener('change', applyViewport);
@@ -90,7 +143,11 @@ export default defineComponent({
             if (mq && mq.removeEventListener) mq.removeEventListener('change', applyViewport);
         });
 
-        return { authState, logout, version, headerPadRight, isMobile, menuOpen };
+        return {
+            authState, logout, version, headerPadRight, isMobile, menuOpen,
+            whatsNew, whatsNewOpen, whatsNewNever, whatsNewKind,
+            openWhatsNew, openChangelog, onWhatsNewClosed,
+        };
     },
     template: `
         <el-container style="height:100vh;height:100dvh;">
@@ -98,7 +155,8 @@ export default defineComponent({
                 <div class="app-header-inner">
                 <div class="app-brand">
                     <img class="app-logo" src="/static/img/logo-ptbrush.png?v=1.0.0.20261115z2" alt="PTBrush" />
-                    <span class="app-version" v-if="version">v{{ version }}</span>
+                    <button v-if="version" class="app-version app-version-btn" type="button"
+                        title="查看这一版的更新内容" @click="openWhatsNew">v{{ version }}</button>
                 </div>
                 <el-menu
                     v-if="!isMobile"
@@ -174,6 +232,47 @@ export default defineComponent({
                     <el-menu-item index="/security">系统设置</el-menu-item>
                 </el-menu>
             </el-drawer>
+
+            <el-dialog
+                v-model="whatsNewOpen"
+                class="whatsnew-dialog"
+                width="620px"
+                top="8vh"
+                append-to-body
+                @closed="onWhatsNewClosed">
+                <template #header>
+                    <div class="whatsnew-head">
+                        <div class="whatsnew-title">这一版改了什么</div>
+                        <div class="whatsnew-sub" v-if="whatsNew">
+                            v{{ whatsNew.version }}
+                            <span v-if="whatsNew.date">· {{ whatsNew.date }}</span>
+                            <span v-if="whatsNew.title">· {{ whatsNew.title }}</span>
+                        </div>
+                    </div>
+                </template>
+                <div class="whatsnew-body" v-if="whatsNew">
+                    <p class="whatsnew-lead" v-if="whatsNew.lead">{{ whatsNew.lead }}</p>
+                    <ul class="whatsnew-list">
+                        <li v-for="(it, i) in whatsNew.items" :key="i" :class="['whatsnew-item', 'kind-' + it.kind]">
+                            <span class="whatsnew-tag">{{ whatsNewKind(it.kind) }}</span>
+                            <div class="whatsnew-text">
+                                {{ it.text }}
+                                <span v-if="it.hot" class="whatsnew-hot">热更</span>
+                            </div>
+                        </li>
+                    </ul>
+                    <p class="whatsnew-foot" v-if="whatsNew.foot">{{ whatsNew.foot }}</p>
+                </div>
+                <template #footer>
+                    <div class="whatsnew-footer">
+                        <el-checkbox v-model="whatsNewNever">不再显示更新提示</el-checkbox>
+                        <div class="whatsnew-actions">
+                            <el-button plain @click="openChangelog">更新日志</el-button>
+                            <el-button type="primary" @click="whatsNewOpen = false">我知道了</el-button>
+                        </div>
+                    </div>
+                </template>
+            </el-dialog>
         </el-container>
     `,
 });

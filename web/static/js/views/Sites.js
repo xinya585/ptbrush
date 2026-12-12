@@ -765,6 +765,89 @@ export default defineComponent({
             return (item && item.size_text) || humanBytes((item && item.size) || 0);
         }
 
+        // ---- 同步 qB 种子：把手工加进分类、软件不认识的种子补齐（站点 + 免费期 + H&R）----
+        const qbsOpen = ref(false);
+        const qbsBusy = ref(false);
+        const qbsResult = ref(null);
+        const qbsError = ref('');
+        const qbsApply = ref(true);
+
+        const QBS_STATUS_META = {
+            applied: { text: '已补齐', type: 'success' },
+            dry: { text: '可补齐（未写入）', type: 'warning' },
+            no_detail: { text: '站点无详情页', type: 'warning' },
+            no_tid: { text: '缺种子 ID', type: 'danger' },
+            unknown_site: { text: '站点未配置', type: 'danger' },
+            detail_failed: { text: '详情页失败', type: 'danger' },
+            error: { text: '失败', type: 'danger' },
+        };
+
+        function qbsMeta(status) {
+            return QBS_STATUS_META[status] || { text: status || '—', type: 'info' };
+        }
+
+        function qbsLeftText(hours) {
+            const v = Number(hours);
+            if (!Number.isFinite(v)) return '—';
+            if (v <= 0) return '已过期';
+            if (v < 1) return `${Math.round(v * 60)} 分钟`;
+            if (v < 48) return `${v.toFixed(1)} 小时`;
+            return `${(v / 24).toFixed(1)} 天`;
+        }
+
+        function qbsPromoText(row) {
+            const p = String((row && row.promotion) || '').toLowerCase();
+            if (!p || p === 'none') return row && row.status === 'applied' ? '非免费' : '—';
+            if (p === 'free') return '免费';
+            if (p === 'free_2x') return '免费 2X';
+            if (p === '2x') return '2X';
+            if (p === 'half_down') return '50% 下载';
+            return p;
+        }
+
+        function qbsHrText(row) {
+            if (!row || !row.hit_and_run) return '否';
+            const h = Number(row.hr_hours) || 0;
+            return h ? `是（${Math.round(h)} 小时）` : '是';
+        }
+
+        function qbsSizeText(row) {
+            return humanBytes(Number((row && row.size) || 0));
+        }
+
+        async function runQbSync() {
+            if (qbsBusy.value) return;
+            qbsBusy.value = true;
+            qbsError.value = '';
+            const started = Date.now();
+            try {
+                const res = await api.post('/api/sites/qb-sync', { apply: qbsApply.value, limit: 200 });
+                qbsResult.value = res;
+                if (!res.ok) qbsError.value = res.error || '同步失败';
+            } catch (e) {
+                qbsError.value = e.message || '请求失败';
+                qbsResult.value = null;
+            } finally {
+                const wait = 400 - (Date.now() - started);
+                if (wait > 0) await new Promise(r => setTimeout(r, wait));
+                qbsBusy.value = false;
+            }
+        }
+
+        function openQbSync() {
+            qbsOpen.value = true;
+            if (!qbsResult.value) runQbSync();
+        }
+
+        async function qbsToApply() {
+            qbsApply.value = true;
+            await runQbSync();
+            if (qbsResult.value && qbsResult.value.applied) {
+                ElMessage.success(`已补齐 ${qbsResult.value.applied} 颗种子`);
+                load();
+            }
+        }
+
         return {
             sites, siteTypes, isApiKeySite, typeLabel, loading, refreshing, refreshingKey, saving, testing,
             modal, draft, oldDomain, apiTab, limitPanel, pmIconFail,
@@ -780,6 +863,9 @@ export default defineComponent({
             noticeOpen, noticeAck, openNotice, ackNotice, limitText,
             probeOpen, probeBusy, probeSite, probeResult, probeError, probeLimit,
             openProbe, runProbe, probeLeftText, probeSizeText,
+            qbsOpen, qbsBusy, qbsResult, qbsError, qbsApply,
+            qbsMeta, qbsLeftText, qbsPromoText, qbsHrText, qbsSizeText,
+            openQbSync, runQbSync, qbsToApply,
 };
     },
     template: `
@@ -813,6 +899,10 @@ export default defineComponent({
                         <el-option value="upload" label="按上传量" />
                     </el-select>
                     <el-button :loading="refreshing" title="每整点自动刷新一次，也可手动点" @click="refreshAll">刷新数据</el-button>
+                    <el-button
+                        plain
+                        title="扫描 qB 分类里手工添加的种子：读 .torrent 的 comment 反推站点与种子 ID，再补免费截止、促销、H&R"
+                        @click="openQbSync">同步 qB 种子</el-button>
                     <el-button type="primary" @click="openNew">新增站点</el-button>
                     <el-button
                         plain
@@ -1261,6 +1351,108 @@ export default defineComponent({
                     <el-button type="primary" @click="ackNotice">我已知悉</el-button>
                 </template>
             </el-dialog>
+
+            <el-drawer v-model="qbsOpen" size="78%" :destroy-on-close="false" class="probe-drawer">
+                <template #header>
+                    <div class="probe-head">
+                        <div class="probe-title">同步 qB 种子</div>
+                        <div class="probe-sub" v-if="qbsResult">
+                            分类内 {{ qbsResult.total }} 颗 · 已认识 {{ qbsResult.recognized }} 颗
+                            · 本次识别 {{ qbsResult.ready }} 颗<template v-if="qbsResult.applied">（已写入 {{ qbsResult.applied }} 颗）</template>
+                            · 待处理 {{ qbsResult.blocked }} 颗
+                            · 耗时 {{ qbsResult.elapsed }}s
+                        </div>
+                    </div>
+                </template>
+
+                <div class="probe-body" v-loading="qbsBusy" element-loading-text="正在导出种子并核对详情页，颗数多会慢一些…">
+                    <el-alert v-if="qbsError" :title="qbsError" type="error" show-icon :closable="false" style="margin-bottom:12px;" />
+
+                    <div class="probe-toolbar">
+                        <el-button size="small" type="primary" :loading="qbsBusy" @click="runQbSync">重新扫描</el-button>
+                        <el-button
+                            size="small"
+                            type="success"
+                            plain
+                            :loading="qbsBusy"
+                            :disabled="!qbsResult || !qbsResult.ready"
+                            @click="qbsToApply">写入种子库</el-button>
+                        <span class="probe-tip">扫描只读；写入后这些种子才会被统计、占下载位、受限速与删种规则管理</span>
+                    </div>
+
+                    <div class="probe-hint">
+                        识别方式：读每颗种子 <b>.torrent</b> 里的 comment（PT 站通常写的就是详情页地址）→ 解析出站点与种子 ID → 读详情页补促销、免费截止、H&amp;R。
+                        comment 里没有链接时，用 tracker 域名匹配已配置站点，再按种子名到站内搜索；仍拿不到 ID 的会列在下面，需要站点配置或手动处理。
+                    </div>
+
+                    <template v-if="qbsResult">
+                        <div class="probe-stats">
+                            <div class="probe-stat">
+                                <div class="probe-stat-k">本次识别</div>
+                                <div class="probe-stat-v">
+                                    <el-tag size="small" type="success" effect="plain">可补齐 {{ qbsResult.ready }}</el-tag>
+                                    <el-tag size="small" type="success">已写入 {{ qbsResult.applied }}</el-tag>
+                                    <el-tag size="small" type="danger" effect="plain">待处理 {{ qbsResult.blocked }}</el-tag>
+                                    <el-tag size="small" type="info">失败 {{ qbsResult.failed }}</el-tag>
+                                </div>
+                            </div>
+                            <div class="probe-stat">
+                                <div class="probe-stat-k">下载位影响</div>
+                                <div class="probe-stat-v">
+                                    <span class="probe-stat-note" style="display:block;">
+                                        写入前：{{ qbsResult.recognized }} 颗受管 · 未识别 {{ qbsResult.unknown }} 颗不占下载位
+                                    </span>
+                                    <span class="probe-stat-note" style="display:block;">
+                                        写入后：未完成的种子会计入「下载位」上限，达到上限自动停止加种
+                                    </span>
+                                </div>
+                            </div>
+                        </div>
+
+                        <el-table
+                            :data="qbsResult.items"
+                            size="small"
+                            border
+                            max-height="calc(100vh - 420px)"
+                            class="probe-table">
+                            <el-table-column type="index" width="46" label="#" />
+                            <el-table-column prop="name" label="种子名" min-width="300" show-overflow-tooltip />
+                            <el-table-column prop="site" label="站点" width="110">
+                                <template #default="{ row }">{{ row.site || '—' }}</template>
+                            </el-table-column>
+                            <el-table-column prop="torrent_id" label="种子 ID" width="92">
+                                <template #default="{ row }">{{ row.torrent_id || '—' }}</template>
+                            </el-table-column>
+                            <el-table-column prop="source" label="识别来源" width="112">
+                                <template #default="{ row }">{{ row.source || '—' }}</template>
+                            </el-table-column>
+                            <el-table-column label="促销" width="96">
+                                <template #default="{ row }">{{ qbsPromoText(row) }}</template>
+                            </el-table-column>
+                            <el-table-column label="体积" width="100">
+                                <template #default="{ row }">{{ qbsSizeText(row) }}</template>
+                            </el-table-column>
+                            <el-table-column label="免费剩余" width="106">
+                                <template #default="{ row }">
+                                    <span :class="{ 'probe-expired': row.free_left_hours !== null && row.free_left_hours <= 0 }">
+                                        {{ qbsLeftText(row.free_left_hours) }}
+                                    </span>
+                                </template>
+                            </el-table-column>
+                            <el-table-column label="H&amp;R" width="104">
+                                <template #default="{ row }">{{ qbsHrText(row) }}</template>
+                            </el-table-column>
+                            <el-table-column label="状态" width="126">
+                                <template #default="{ row }">
+                                    <el-tag size="small" :type="qbsMeta(row.status).type">{{ qbsMeta(row.status).text }}</el-tag>
+                                </template>
+                            </el-table-column>
+                            <el-table-column prop="message" label="说明" min-width="180" show-overflow-tooltip />
+                        </el-table>
+                    </template>
+                    <el-empty v-else-if="!qbsBusy && !qbsError" description="还没有结果，点「重新扫描」开始" />
+                </div>
+            </el-drawer>
 
             <el-drawer v-model="probeOpen" size="82%" :destroy-on-close="false" class="probe-drawer">
                 <template #header>

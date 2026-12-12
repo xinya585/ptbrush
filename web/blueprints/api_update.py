@@ -18,6 +18,7 @@ from loguru import logger
 
 import update
 from config.config import PTBrushConfig
+from web import whatsnew
 from web.auth import login_required
 from web.config_io import atomic_write, read_raw
 
@@ -37,6 +38,29 @@ def _brief_error(e: Exception) -> str:
     msg = _URL_RE.sub("节点", msg)
     msg = _IP_RE.sub("", msg).strip(" :,'\"-")
     return msg[:40] or "不可用"
+
+
+@api_update_bp.route("/api/whatsnew", methods=["GET"])
+def whatsnew_state():
+    """更新提示：当前版本改了什么、要不要弹（用户点过「不再显示」就不弹）。"""
+    try:
+        return jsonify(whatsnew.state())
+    except Exception as e:  # noqa: BLE001
+        logger.warning(f"读取更新提示失败: {e}")
+        return jsonify({"show": False, "items": []})
+
+
+@api_update_bp.route("/api/whatsnew/dismiss", methods=["POST"])
+@login_required
+def whatsnew_dismiss():
+    """记住「这个版本不再显示」，升级到新版本会重新弹。"""
+    body = request.get_json(silent=True) or {}
+    version = str(body.get("version") or "").strip()
+    result = whatsnew.dismiss(version)
+    if not result.get("ok"):
+        return jsonify({"error": result.get("error") or "保存失败"}), 500
+    logger.info(f"更新提示已关闭（版本 {result.get('seen')}），下次打开不再弹")
+    return jsonify(result)
 
 
 @api_update_bp.route("/api/update/status", methods=["GET"])
