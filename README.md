@@ -55,7 +55,10 @@ sudo bash ptbrush/install.sh --asset ./ptbrush-linux-amd64.tar.gz
 ## 功能
 
 **站点管理**
-- 三种解析器：NexusPHP（填地址 + 浏览器 Cookie，覆盖绝大多数国内 PT 站）、M-Team（x-api-key 鉴权）、PeerGo（API Key + Cookie），另支持 RSS 源
+- 三种解析器：NexusPHP（填地址 + 浏览器 Cookie，覆盖绝大多数国内 PT 站）、M-Team（x-api-key 鉴权）、PeerGo（API Key + Cookie）
+- 站点可另填 RSS 地址：填了就用 RSS 取种（带 passkey 直链下种），Cookie 改为逐条打开 `details.php` 核对促销、H&R、免费截止、体积、做种数；列表页不稳或有反爬的站也能正常刷。不填 RSS 则仍走列表页
+- 每张站点卡片有「测种」按钮：按当前配置模拟抓取一次，逐条列出种子名、促销、体积、做种/下载、发布时间、免费剩余、H&R、评分和「按刷流设置能否加种」，只读不落库、不加种；RSS 被站点限流会明确提示，不会显示成「抓到 0 条」
+- 工具栏「同步 qB 种子」：扫描 qB 分类里手工加进来的种子，从 `.torrent` 的 comment / tracker 反推站点与种子 ID，再用站内搜索 + 体积校验兜底，补齐促销、免费截止、H&R 与体积后写进种子库。补齐之后这些种子才会计入下载位、参与删种和统计
 - 支持全局代理（HTTP / HTTPS / SOCKS5 / SOCKS5H）：系统设置里保存后立即生效，站点卡片上的「代理」开关单独控制该站是否走代理
 - 站点卡片展示上传量 / 下载量 / 分享率 / 做种数，可刷新、编辑、新增、删除；排序只保留「中文名称」和「上传量」
 - 批量清理：站点页工具栏有「删除无效站点」（只删最近一次刷新失败为异常的站，待抓取/已停用的保留）和「删除全部站点」（清空站点配置，连带相关的 API Key 与刷流引用），两个按钮都有确认框并列明要删的站
@@ -94,6 +97,7 @@ sudo bash ptbrush/install.sh --asset ./ptbrush-linux-amd64.tar.gz
 - CookieCloud 同步：把浏览器 Cookie 按域名写进站点（同一站点分散在多个 cookie 域时自动合并，不会只写一半），公共服务器默认 `https://cookie.scy.cc.cd`
 - 登录密码保护、日志页自动刷新（8 秒）、系统设置里可改密码
 - 备份与恢复：系统设置里「导出备份」把配置、库、账号数据、缓存打成一个 zip；换设备时在新机器「导入备份」，导入后点「重启生效」即恢复（导入前自动再备份一份，中途失败会回滚）
+- 更新说明弹窗：升级后第一次打开会弹「这一版改了什么」，按版本号各弹一次，可勾「不再显示更新提示」；弹窗里的「更新日志」按钮打开官网更新页，点顶部版本号也能随时调出来
 - 升级：Docker 版换镜像即可（`docker compose pull && docker compose up -d`，`data` 目录不动，设置里不显示升级入口）；Windows 便携版托盘右键「检查更新」自动下载替换；Linux 原生安装直接在「系统设置 → 程序升级」里检查更新并一键升级（也可 `sudo ptbrush` 选「升级」）
 
 ## Docker 快速开始
@@ -148,6 +152,8 @@ PTBrush 要直接访问 qBittorrent，宿主机上的 qB 填 `http://127.0.0.1:<
 - 站点连续失败会按「加种失败退避」跳过，避免撞 429；站点 429 时也会进入冷却。
 - 1.3.0 起多站点刷流可开启两个独立轮值开关：`抓种站点轮值` 让每个抓种周期只抓一个站、按顺序轮换；`下载位站点轮值` 让并发下载位按站点轮流分配。两者默认关闭，保持老配置行为。
 - 1.3.1 起每个站点可单独设「上传限速」（`upload_limit`，单位 MiB/s，默认 100，填 0 跟随下载器全局），加种时写入 qB 该种子的上传上限；超速上传、异常刷流才是封号主因，限速设低只影响分享率与 H&R 考核。
+- 1.3.3 起站点可只靠 RSS 抓种：填了 RSS 地址就按 RSS 取种、用 RSS 里的 passkey 直链下种，Cookie 只在「详情页核对」时用来逐条读 `details.php`，促销、H&R、免费截止不再从标题文字猜。
+- 1.3.5 起手工加的种子能补齐：同步任务按 comment / tracker 反推站点与种子 ID，站内搜索 + 体积校验兜底，识别不出来的会写明卡在哪一步，不会闷声跳过。
 
 ## 数据目录
 
@@ -159,6 +165,8 @@ data/
 ├── ptbrush.db         # SQLite：站点数据、种子状态、刷流失败记录、删种记录
 ├── ptbrush.log        # 运行日志（10MB 轮转，保留 10 天）
 ├── brush_report.json  # 每轮刷流的诊断快照
+├── ui_state.json      # 界面状态（已读过哪一版的更新说明）
+├── search.json        # 搜片站点开关与 TMDB 配置
 ├── backups/           # 导出的备份包、导入前自动备份
 └── predessert/        # 站点库（图标、适配映射、同步报告）
 ```
@@ -176,6 +184,9 @@ data/
 - `GET /api/brush/report` — 最近一轮刷流诊断
 - `GET /api/brush/deletions?limit=60` — 删种记录
 - `POST /api/brush/run` — 手动跑一轮刷流
+- `GET /api/whatsnew` — 本版更新说明（含是否已读）
+- `POST /api/whatsnew/dismiss` — 记下「不再显示更新提示」
+- `POST /api/sites/qb-sync` — 同步 qB 里手工加的种子（`apply=false` 只预览不写库）
 - `GET /api/backup/info` — 备份状态与已有备份包
 - `GET /api/backup/export` — 导出备份 zip
 - `POST /api/backup/import` — 导入备份（multipart 上传）
