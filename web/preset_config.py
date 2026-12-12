@@ -14,7 +14,8 @@ from web.runtime import reschedule_brush, reschedule_check
 
 _PROMO_LABELS = {item["value"]: item["label"] for item in PROMOTION_META}
 
-# (配置键, 界面名)；slow_up_delete 是把开关 + 阈值 + 分钟合成一项展示
+# (配置键, 界面名)；slow_up_delete / black_car / slow_car / speed_gate / auto_reannounce
+# 是把「开关 + 阈值 + 分钟」合成一项展示
 GROUPS: List[Tuple[str, str]] = [
     ("promotions", "促销范围"),
     ("exclude_hr", "排除 H&R"),
@@ -35,13 +36,34 @@ GROUPS: List[Tuple[str, str]] = [
     ("seed_ratio", "分享率"),
     ("brush_interval", "刷流间隔"),
     ("check_interval", "检查周期"),
+    # 1.3.6 新增的删种组合规则与抓种 / 加种闸门
+    ("black_car", "黑车（下载快不上传）"),
+    ("slow_car", "慢车（下载上传双低）"),
+    ("add_timeout_hours", "添加超时"),
+    ("ratio_mode", "分享率口径"),
+    ("fetch_max_sleep_minutes", "最长休眠"),
+    ("max_add_per_hour", "每小时加种上限"),
+    ("speed_gate", "下载器速度闸"),
+    ("reannounce", "新种自动汇报"),
 ]
+
+# 合并展示的分组：套餐里可能只写到其中几个键，缺的按 0 / 空处理。
+# 注意分组名不能和自己的成员键同名（reannounce 这组本身就叫 auto_reannounce 字段），
+# 否则 _normalize 会自己递归自己。
+MERGED_KEYS: Dict[str, Tuple[str, ...]] = {
+    "slow_up_delete": ("slow_up_delete_enabled", "slow_up_delete_minutes", "slow_up_delete_speed"),
+    "black_car": ("black_car_enabled", "black_car_dl_speed", "black_car_up_speed", "black_car_minutes"),
+    "slow_car": ("slow_car_enabled", "slow_car_dl_speed", "slow_car_up_speed", "slow_car_minutes"),
+    "speed_gate": ("max_global_dl_speed", "max_global_up_speed"),
+    "reannounce": ("auto_reannounce", "reannounce_minutes"),
+}
 
 _SIZE_KEYS = {"min_disk_space"}
 _NUMBER_KEYS = {
     "max_downloading_torrents", "min_free_hours", "slow_delete_minutes",
     "max_no_activate_time", "free_end_delete_minutes", "seed_time",
     "hr_seed_time", "seed_ratio", "brush_interval", "check_interval",
+    "add_timeout_hours", "fetch_max_sleep_minutes", "max_add_per_hour",
 }
 _SPEED_KEYS = {"download_speed_min", "slow_delete_speed", "slow_up_delete_speed"}
 _BOOL_KEYS = {"exclude_hr", "slow_up_delete_enabled"}
@@ -124,6 +146,14 @@ def _fmt_value(key: str, value: Any) -> str:
         return f"{_num(value)} 分钟"
     if key == "check_interval":
         return f"{_num(value)} 分钟"
+    if key == "add_timeout_hours":
+        return "关闭" if float(value or 0) <= 0 else f"{_num(value)} 小时"
+    if key == "ratio_mode":
+        return "上传 / 种子体积" if str(value or "") == "size" else "上传 / 下载"
+    if key == "fetch_max_sleep_minutes":
+        return "关闭" if int(value or 0) <= 0 else f"{_num(value)} 分钟"
+    if key == "max_add_per_hour":
+        return "关闭" if int(value or 0) <= 0 else f"{_num(value)} 个 / 小时"
     return str(value)
 
 
@@ -134,6 +164,56 @@ def _slow_up_summary(data: Dict[str, Any]) -> str:
     if not enabled or minutes <= 0 or speed <= 0:
         return "关闭"
     return f"开启（{_fmt_speed(speed)} / {minutes} 分钟）"
+
+
+def _black_car_summary(data: Dict[str, Any]) -> str:
+    enabled = bool(data.get("black_car_enabled"))
+    dl = float(data.get("black_car_dl_speed") or 0)
+    up = float(data.get("black_car_up_speed") or 0)
+    minutes = int(data.get("black_car_minutes") or 0)
+    if not enabled or minutes <= 0 or dl <= 0 or up <= 0:
+        return "关闭"
+    return f"开启（下载 ≥{_num(dl)} 且上传 <{_num(up)} MiB/s，{minutes} 分钟）"
+
+
+def _slow_car_summary(data: Dict[str, Any]) -> str:
+    enabled = bool(data.get("slow_car_enabled"))
+    dl = float(data.get("slow_car_dl_speed") or 0)
+    up = float(data.get("slow_car_up_speed") or 0)
+    minutes = int(data.get("slow_car_minutes") or 0)
+    if not enabled or minutes <= 0 or dl <= 0 or up <= 0:
+        return "关闭"
+    return f"开启（下载 <{_num(dl)} 且上传 <{_num(up)} MiB/s，{minutes} 分钟）"
+
+
+def _speed_gate_summary(data: Dict[str, Any]) -> str:
+    dl = float(data.get("max_global_dl_speed") or 0)
+    up = float(data.get("max_global_up_speed") or 0)
+    if dl <= 0 and up <= 0:
+        return "关闭"
+    parts = []
+    if dl > 0:
+        parts.append(f"下行 ≥{_num(dl)}")
+    if up > 0:
+        parts.append(f"上行 ≥{_num(up)}")
+    return "、".join(parts) + " MiB/s 不加种"
+
+
+def _auto_reannounce_summary(data: Dict[str, Any]) -> str:
+    enabled = bool(data.get("auto_reannounce"))
+    minutes = int(data.get("reannounce_minutes") or 0)
+    if not enabled or minutes <= 0:
+        return "关闭"
+    return f"开启（加种后 {minutes} 分钟）"
+
+
+_MERGED_SUMMARY = {
+    "slow_up_delete": _slow_up_summary,
+    "black_car": _black_car_summary,
+    "slow_car": _slow_car_summary,
+    "speed_gate": _speed_gate_summary,
+    "reannounce": _auto_reannounce_summary,
+}
 
 
 def _current_raw(config: PTBrushConfig) -> Dict[str, Any]:
@@ -160,6 +240,24 @@ def _current_raw(config: PTBrushConfig) -> Dict[str, Any]:
         "seed_ratio": float(b.seed_ratio or 0),
         "brush_interval": int(b.brush_interval or 0),
         "check_interval": int(b.check_interval or 0),
+        # 1.3.6 删种组合规则
+        "black_car_enabled": bool(b.black_car_enabled),
+        "black_car_dl_speed": float(b.black_car_dl_speed or 0),
+        "black_car_up_speed": float(b.black_car_up_speed or 0),
+        "black_car_minutes": int(b.black_car_minutes or 0),
+        "slow_car_enabled": bool(b.slow_car_enabled),
+        "slow_car_dl_speed": float(b.slow_car_dl_speed or 0),
+        "slow_car_up_speed": float(b.slow_car_up_speed or 0),
+        "slow_car_minutes": int(b.slow_car_minutes or 0),
+        "add_timeout_hours": float(b.add_timeout_hours or 0),
+        "ratio_mode": str(b.ratio_mode or "download"),
+        # 1.3.6 抓种 / 加种闸门
+        "fetch_max_sleep_minutes": int(b.fetch_max_sleep_minutes or 0),
+        "max_add_per_hour": int(b.max_add_per_hour or 0),
+        "max_global_dl_speed": float(b.max_global_dl_speed or 0),
+        "max_global_up_speed": float(b.max_global_up_speed or 0),
+        "auto_reannounce": bool(b.auto_reannounce),
+        "reannounce_minutes": int(b.reannounce_minutes or 0),
     }
 
 
@@ -169,12 +267,9 @@ def snapshot_current_brush() -> Dict[str, Any]:
 
 
 def _normalize(key: str, value: Any) -> Any:
-    if key == "slow_up_delete":
-        return (
-            bool(value.get("slow_up_delete_enabled")),
-            int(value.get("slow_up_delete_minutes") or 0),
-            float(value.get("slow_up_delete_speed") or 0),
-        )
+    if key in MERGED_KEYS:
+        data = value if isinstance(value, dict) else {}
+        return tuple(_normalize(sub, data.get(sub)) for sub in MERGED_KEYS[key])
     if key in _SIZE_KEYS:
         return _bytes(value)
     if key in _SPEED_KEYS:
@@ -189,8 +284,8 @@ def _normalize(key: str, value: Any) -> Any:
 
 
 def _group_pair(key: str, current: Dict[str, Any], target: Dict[str, Any]) -> Tuple[str, str]:
-    if key == "slow_up_delete":
-        return _slow_up_summary(current), _slow_up_summary(target)
+    if key in _MERGED_SUMMARY:
+        return _MERGED_SUMMARY[key](current), _MERGED_SUMMARY[key](target)
     return _fmt_value(key, current.get(key)), _fmt_value(key, target.get(key))
 
 
@@ -199,12 +294,21 @@ def preview_preset(pack: Dict[str, Any], config: PTBrushConfig) -> Dict[str, Any
     target = dict(pack.get("brush") or {})
     items = []
     for key, label in GROUPS:
-        old_text, new_text = _group_pair(key, current, target)
-        if key == "slow_up_delete":
-            changed = _normalize(key, current) != _normalize(key, target)
+        # 套餐里没写的键就是「不修改」：老版本存下来的自定义套餐只有 19 项，
+        # 不能因为缺新键就在预览里报成「开启 -> 关闭」，应用时其实不会动它。
+        if key in MERGED_KEYS:
+            members = tuple(m for m in MERGED_KEYS[key] if m in target)
+            if not members:
+                continue
+            changed = tuple(_normalize(m, current.get(m)) for m in members) != tuple(
+                _normalize(m, target.get(m)) for m in members
+            )
         else:
+            if key not in target:
+                continue
             changed = _normalize(key, current.get(key)) != _normalize(key, target.get(key))
         if changed:
+            old_text, new_text = _group_pair(key, current, target)
             items.append({"key": key, "label": label, "current": old_text, "target": new_text})
     return {
         "preset": {"id": pack["id"], "name": pack["name"]},

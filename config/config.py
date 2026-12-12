@@ -633,6 +633,47 @@ class BrushConfig(BaseModel):
     # 动态删种（保种体积）："100" 到 100GB 就删到 100GB；"50-100" 到 100GB 删到 50GB；留空关闭
     delete_size_range: str = ""
 
+    # ---- 删种闸门（1.3.6）----
+    # 保护标签/分类：逗号分隔，命中 qB 的标签或分类就不参与任何自动删种（等宽保种目录用）
+    keep_tags: str = ""
+    # 删种时间窗，格式同 work_time（"8-22" / "20-23,0-6"），留空=全天都可以删。
+    # 只限制「条件类」删种（做种时长/分享率/黑车/慢车/添加超时/低速），
+    # 免费到期、促销失效这类止损规则不受它约束，否则会白烧下载量。
+    delete_window: str = ""
+
+    # 黑车：下载速度高、上传却极低——占着下载位和带宽，几乎不产上传
+    black_car_enabled: bool = False
+    black_car_dl_speed: float = Field(default=5.0, ge=0, le=1024)   # 下载速度高于（MiB/s）
+    black_car_up_speed: float = Field(default=0.5, ge=0, le=1024)   # 上传速度低于（MiB/s）
+    black_car_minutes: int = Field(default=10, ge=0, le=1440)       # 两个条件同时持续多久
+
+    # 慢车：下载和上传都低——既下不完也传不出去，纯占位（比单看下载速度更准，抖动不会误删）
+    slow_car_enabled: bool = False
+    slow_car_dl_speed: float = Field(default=0.5, ge=0, le=1024)
+    slow_car_up_speed: float = Field(default=0.2, ge=0, le=1024)
+    slow_car_minutes: int = Field(default=5, ge=0, le=1440)
+
+    # 添加超时：加入下载器超过 N 小时仍未下完就删（不看状态，卡住的种也回收）；0 关闭
+    add_timeout_hours: float = Field(default=0, ge=0, le=720)
+
+    # 分享率口径：download = 上传/下载（默认）；size = 上传/种子体积（贴近站点保种考核）
+    ratio_mode: str = "download"
+
+    # ---- 抓种闸门（1.3.6）----
+    # 最长休眠：上次成功抓种已经超过 N 分钟，本轮抓到的种子全部丢弃，只更新时间戳。
+    # 防断网/站点挂了几小时后恢复，一次涌入几十个种子把下载位挤爆。0 关闭。
+    fetch_max_sleep_minutes: int = Field(default=0, ge=0, le=1440)
+    # 每小时最多往下载器加 N 个种（时间维度限速，站点风控视角比并发位更安全）；0 关闭
+    max_add_per_hour: int = Field(default=0, ge=0, le=1000)
+
+    # ---- 抢种闸门（1.3.6）----
+    # 新种加种后自动汇报：qB 里新种的 peer 名单是冷的，前几分钟每分钟 reannounce 一次能更快抢到下游
+    auto_reannounce: bool = True
+    reannounce_minutes: int = Field(default=5, ge=0, le=60)
+    # 下载器全局速度闸：当前下载/上传速度高于阈值就本轮不加种（0 关闭），盒子被限速时最有用
+    max_global_dl_speed: float = Field(default=0, ge=0, le=10240)
+    max_global_up_speed: float = Field(default=0, ge=0, le=10240)
+
     # 选种增强（留空不启用）
     include: str = ""   # 标题/描述必须匹配的正则
     exclude: str = ""   # 标题/描述命中就跳过
@@ -690,6 +731,20 @@ class BrushConfig(BaseModel):
         except (TypeError, ValueError):
             raise ValueError("brush_interval 必须是整数分钟数")
         return max(5, minutes)
+
+    @field_validator('delete_window')
+    def validate_delete_window(cls, v):
+        """删种时间窗和 work_time 同一套语法，写错直接报错，别静默当成全天。"""
+        try:
+            parse_time_ranges(v or "")
+            return v or ""
+        except ValueError as e:
+            raise ValueError(f"Invalid delete_window value: {e}")
+
+    @field_validator('ratio_mode')
+    def validate_ratio_mode(cls, v):
+        mode = str(v or "download").strip().lower()
+        return mode if mode in ("download", "size") else "download"
 
     @field_validator("size", "seeder", "pubtime", "delete_size_range")
     def validate_number_range(cls, v):

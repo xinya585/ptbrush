@@ -45,6 +45,8 @@ class QBitorrentTorrent(BaseModel):
     avg_upspeed: int = 0         # 累计平均上传速度 字节/秒
     total_size: int = 0          # 种子总大小（含未选中文件）
     state: str = ""              # qB 的原始状态，如 downloading / stalledDL / queuedDL
+    category: str = ""           # qB 分类名（保护名单判定用）
+    tags: str = ""               # qB 标签（逗号分隔，保护名单判定用）
 
 class QBittorrentStatus(BaseModel):
     dl_total_size: int
@@ -239,6 +241,8 @@ class QBittorrent:
                 avg_upspeed=avg_upspeed,
                 total_size=total_size,
                 state=state,
+                category=i.get('category') or '',
+                tags=i.get('tags') or '',
             ))
         if backfill:
             try:

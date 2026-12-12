@@ -19,8 +19,8 @@ PRESETS: List[Dict[str, Any]] = [
         "id": "brush-general",
         "name": "通用刷流",
         "badge": "",
-        "desc": "只刷免费种、10-100 GiB、排除 H&R；下不动 5 分钟就让位，免费结束前止损。",
-        "highlights": ["并发 5", "体积 10-100 GiB", "低速 1 MiB/s×5 分钟删", "免费剩 3 小时内不碰"],
+        "desc": "只刷免费种、10-100 GiB、排除 H&R；下不动 5 分钟就让位，免费结束前止损；黑车 10 分钟、每小时最多加 10 个。",
+        "highlights": ["并发 5", "体积 10-100 GiB", "黑车 5/0.5×10 分钟", "每小时最多 10 个"],
         "brush": {
             # 高频站点的刷新节奏是分钟级；这里受「抓种固定 10 分钟」限制，取配置下限 5 分钟补位更快
             "brush_interval": 5,
@@ -47,14 +47,35 @@ PRESETS: List[Dict[str, Any]] = [
             "seed_time": 12,
             "hr_seed_time": 72,
             "seed_ratio": 1.0,
+            # 黑车：下载够快、上传几乎不动，占满下行占着位子；十分钟不动手就删
+            "black_car_enabled": True,
+            "black_car_dl_speed": 5.0,
+            "black_car_up_speed": 0.5,
+            "black_car_minutes": 10,
+            # 慢车比单看下载速度稳：两侧都低才判，切 peer 抖一下不会误删
+            "slow_car_enabled": True,
+            "slow_car_dl_speed": 0.5,
+            "slow_car_up_speed": 0.2,
+            "slow_car_minutes": 10,
+            # 48 小时还没下完，多半是永远下不完的种，兜住它
+            "add_timeout_hours": 48,
+            "ratio_mode": "download",
+            # 断网/站点挂了几小时再恢复时，别让 RSS 里堆的新种一次涌进来
+            "fetch_max_sleep_minutes": 30,
+            "max_add_per_hour": 10,
+            # 家宽不设速度闸，需要时按自己线路的八成分填
+            "max_global_dl_speed": 0,
+            "max_global_up_speed": 0,
+            "auto_reannounce": True,
+            "reannounce_minutes": 5,
         },
     },
     {
         "id": "seed-first",
         "name": "保种优先",
         "badge": "",
-        "desc": "不追求激进删种，只把住「免费剩余必须够」：宁可少下，也不让种子下到一半免费结束。",
-        "highlights": ["并发 3", "体积 30-150 GiB", "做种 36 小时", "免费剩 6 小时内不碰"],
+        "desc": "不追求激进删种，只把住「免费剩余必须够」：宁可少下，也不让种子下到一半免费结束；慢车不动手，添加超时放宽到 72 小时。",
+        "highlights": ["并发 3", "体积 30-150 GiB", "做种 36 小时", "添加超时 72 小时"],
         "brush": {
             "brush_interval": 15,
             "check_interval": 10,
@@ -80,14 +101,34 @@ PRESETS: List[Dict[str, Any]] = [
             "seed_time": 36,
             "hr_seed_time": 72,
             "seed_ratio": 2.0,
+            # 保种优先也怕黑车：下行被占死、一个字节传不出去，宽容到 20 分钟再删
+            "black_car_enabled": True,
+            "black_car_dl_speed": 8.0,
+            "black_car_up_speed": 0.2,
+            "black_car_minutes": 20,
+            # 慢车容易误伤抢手种，保种优先这条默认关掉，只留黑车兜底（分钟数保持默认，避免误改）
+            "slow_car_enabled": False,
+            "slow_car_dl_speed": 0.5,
+            "slow_car_up_speed": 0.2,
+            "slow_car_minutes": 5,
+            # 保种号愿意多等，三天下不完才放弃
+            "add_timeout_hours": 72,
+            "ratio_mode": "download",
+            # 抓取本来就慢（15 分钟一轮），休眠阈值放到 1 小时
+            "fetch_max_sleep_minutes": 60,
+            "max_add_per_hour": 4,
+            "max_global_dl_speed": 0,
+            "max_global_up_speed": 0,
+            "auto_reannounce": True,
+            "reannounce_minutes": 5,
         },
     },
     {
         "id": "big-box",
         "name": "大硬盘盒子",
         "badge": "",
-        "desc": "按抢新种的思路收窄体积：30-150 GiB 的小中包周转快，大包受限于不能拆包，只会长期占位。",
-        "highlights": ["并发 10", "体积 30-150 GiB", "无上传 60 分钟腾位", "盒子低速上传：开"],
+        "desc": "按抢新种的思路收窄体积：30-150 GiB 的小中包周转快，大包受限于不能拆包，只会长期占位；黑车慢车都收紧到 5 分钟。",
+        "highlights": ["并发 10", "体积 30-150 GiB", "无上传 60 分钟腾位", "每小时最多 20 个"],
         "brush": {
             "brush_interval": 5,
             # 激进方案是秒级判定；这里取检查周期下限附近的 3 分钟
@@ -116,6 +157,26 @@ PRESETS: List[Dict[str, Any]] = [
             "seed_time": 6,
             "hr_seed_time": 72,
             "seed_ratio": 0.8,
+            # 盒子下行快，单种 8 MiB/s 以上、上传不到 0.5 就是白占带宽，5 分钟就腾位
+            "black_car_enabled": True,
+            "black_car_dl_speed": 8.0,
+            "black_car_up_speed": 0.5,
+            "black_car_minutes": 5,
+            # 十个并发里最慢的那几个，双低满 5 分钟直接换掉
+            "slow_car_enabled": True,
+            "slow_car_dl_speed": 0.8,
+            "slow_car_up_speed": 0.2,
+            "slow_car_minutes": 5,
+            # 盒子上一天下不完的包基本没价值，24 小时清掉
+            "add_timeout_hours": 24,
+            "ratio_mode": "download",
+            "fetch_max_sleep_minutes": 30,
+            # 盒子周转快，但一小时 20 个已经够站点风控喝一壶
+            "max_add_per_hour": 20,
+            "max_global_dl_speed": 0,
+            "max_global_up_speed": 0,
+            "auto_reannounce": True,
+            "reannounce_minutes": 5,
         },
     },
 ]
@@ -217,7 +278,7 @@ def _custom_card(slot: int, item: Optional[Dict[str, Any]]) -> Dict[str, Any]:
         "id": f"{CUSTOM_ID_PREFIX}{slot}",
         "name": f"自定义套餐 {slot}",
         "badge": "自定义",
-        "desc": "空位：把当前刷流配置的 19 项参数保存进来，之后可预览、导入或覆盖。",
+        "desc": "空位：把当前刷流配置的这份参数保存进来，之后可预览、导入或覆盖。",
         "highlights": [],
         "brush": {},
         "custom": True,
@@ -227,10 +288,28 @@ def _custom_card(slot: int, item: Optional[Dict[str, Any]]) -> Dict[str, Any]:
     }
 
 
+# 界面上合并成一项展示的多键分组（开关 + 阈值 + 分钟合成一行）
+_MERGED_KEYS: List[List[str]] = [
+    ["slow_up_delete_enabled", "slow_up_delete_minutes", "slow_up_delete_speed"],
+    ["black_car_enabled", "black_car_dl_speed", "black_car_up_speed", "black_car_minutes"],
+    ["slow_car_enabled", "slow_car_dl_speed", "slow_car_up_speed", "slow_car_minutes"],
+    ["max_global_dl_speed", "max_global_up_speed"],
+    ["auto_reannounce", "reannounce_minutes"],
+]
+
+
+def _count_params(brush: Dict[str, Any]) -> int:
+    """套餐界面上可调的项数：合并展示的分组只算 1 项。"""
+    keys = set(brush)
+    merged = [group for group in _MERGED_KEYS if keys.intersection(group)]
+    used = set().union(*merged) if merged else set()
+    plain = keys - used
+    return len(plain) + len(merged)
+
+
 def _public_item(pack: Dict[str, Any]) -> Dict[str, Any]:
     item = {k: v for k, v in pack.items() if k not in ("brush", "rules", "task")}
-    # 低速上传开关 / 阈值 / 分钟在界面上合并成 1 项，所以可调项比配置键少 2
-    item["params"] = max(0, len(pack.get("brush") or {}) - 2)
+    item["params"] = _count_params(pack.get("brush") or {})
     item.setdefault("custom", False)
     item.setdefault("empty", False)
     return item

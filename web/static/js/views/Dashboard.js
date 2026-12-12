@@ -242,6 +242,11 @@ export default defineComponent({
             } else if (result === 'site_ratio_blocked') {
                 tone = 'warn';
                 head = r.message || '站点分享率已达目标，暂停新增';
+            } else if (result === 'speed_gate' || result === 'hourly_cap') {
+                // 1.3.6 的两道闸：不是出错，是主动不加种，别让用户以为程序坏了
+                tone = 'warn';
+                head = r.message || (result === 'speed_gate' ? '下载器速度已达闸门' : '已达每小时加种上限');
+                tail = result === 'speed_gate' ? '速度降下来后自动恢复' : '下一个小时有额度后自动恢复';
             } else if (added > 0) {
                 head = '本轮新增 ' + added + ' 个种子';
             } else {
@@ -272,6 +277,10 @@ export default defineComponent({
             }
             if (r.min_free_hours !== undefined) {
                 put('免费门槛', r.min_free_hours + ' 小时');
+            }
+            // 1.3.6 每小时加种上限：被拦下时把「已用 / 上限」显示出来，方便判断是不是该调大
+            if (r.hourly_limit) {
+                put('每小时加种', num(r.hourly_used) + ' / ' + r.hourly_limit);
             }
 
             // 筛种原因：按类别合并后排序，带数量与占比
@@ -315,9 +324,11 @@ export default defineComponent({
             const fetchTotal = fetchInfo ? num(fetchInfo.total) : 0;
             // 轮值抓取：一轮只抓一个站，标出来免得以为别的站挂了
             const fetchRotated = !!(fetchInfo && fetchInfo.rotated);
+            // 1.3.6 最长休眠：整轮被丢弃时把原因带出来，否则「本轮 0 个」看着像抓种坏了
+            const fetchSkipped = fetchInfo && fetchInfo.skipped ? String(fetchInfo.skipped) : '';
 
             return { tone, head, tail, time: r.time, stats, reasons, reasonTotal, picks,
-                     fetchSites, fetchTime, fetchTotal, fetchRotated };
+                     fetchSites, fetchTime, fetchTotal, fetchRotated, fetchSkipped };
         });
 
         let statsTimer = null;
@@ -533,6 +544,9 @@ export default defineComponent({
                         <span v-if="reportView.fetchTime" class="brush-fetch-time">
                             {{ reportView.fetchTime }} 抓种 · 共 {{ reportView.fetchTotal }} 个
                         </span>
+                    </div>
+                    <div v-if="reportView.fetchSkipped" class="brush-report-line" style="color:#e6a23c;">
+                        {{ reportView.fetchSkipped }}
                     </div>
                     <div v-if="reportView.reasons.length" class="brush-reason">
                         <div class="brush-reason-head">

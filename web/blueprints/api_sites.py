@@ -44,6 +44,8 @@ api_sites_bp = Blueprint("api_sites", __name__)
 _EDITABLE_OPTIONS = (
     "rss_url", "rss_fetch", "rss_detail_check", "rss_rows",
     "user_agent", "timeout", "request_interval", "pages",
+    # 单站抓种周期（分钟）：0/空 = 每个抓种周期都抓；填了就以它为准
+    "fetch_interval",
 )
 
 
@@ -127,6 +129,8 @@ def _site_payload(site, snapshot=None, statistic=None) -> dict:
         "rss_fetch": _truthy(options.get("rss_fetch"), True),
         "rss_detail_check": _truthy(options.get("rss_detail_check"), True),
         "rss_rows": int(options.get("rss_rows") or 0),
+        # 单站抓种周期（分钟）：0 表示跟随全局抓种节奏
+        "fetch_interval": int(options.get("fetch_interval") or 0),
         "limit_seconds": int(getattr(site, "limit_seconds", 0) or 0),
         "limit_interval": int(getattr(site, "limit_interval", 0) or 0),
         "limit_count": int(getattr(site, "limit_count", 0) or 0),

@@ -53,6 +53,25 @@ function emptyForm() {
             fail_backoff_minutes: 1440,
             qb_category: 'ptbrush',
             check_interval: 5,
+            // ---- 删种/抓种/抢种闸门（1.3.6）----
+            keep_tags: '',
+            delete_window: '',
+            black_car_enabled: false,
+            black_car_dl_speed: 5,
+            black_car_up_speed: 0.5,
+            black_car_minutes: 10,
+            slow_car_enabled: false,
+            slow_car_dl_speed: 0.5,
+            slow_car_up_speed: 0.2,
+            slow_car_minutes: 5,
+            add_timeout_hours: 0,
+            ratio_mode: 'download',
+            fetch_max_sleep_minutes: 0,
+            max_add_per_hour: 0,
+            auto_reannounce: true,
+            reannounce_minutes: 5,
+            max_global_dl_speed: 0,
+            max_global_up_speed: 0,
         },
         sites: [],
     };
@@ -122,6 +141,25 @@ function stripPayload(form) {
             fail_backoff_minutes: Number(form.brush.fail_backoff_minutes) || 0,
             qb_category: (form.brush.qb_category || '').trim() || 'ptbrush',
             check_interval: Number(form.brush.check_interval) || 5,
+            // ---- 删种/抓种/抢种闸门（1.3.6）----
+            keep_tags: (form.brush.keep_tags || '').trim(),
+            delete_window: (form.brush.delete_window || '').trim(),
+            black_car_enabled: !!form.brush.black_car_enabled,
+            black_car_dl_speed: Number(form.brush.black_car_dl_speed) || 0,
+            black_car_up_speed: Number(form.brush.black_car_up_speed) || 0,
+            black_car_minutes: Number(form.brush.black_car_minutes) || 0,
+            slow_car_enabled: !!form.brush.slow_car_enabled,
+            slow_car_dl_speed: Number(form.brush.slow_car_dl_speed) || 0,
+            slow_car_up_speed: Number(form.brush.slow_car_up_speed) || 0,
+            slow_car_minutes: Number(form.brush.slow_car_minutes) || 0,
+            add_timeout_hours: Number(form.brush.add_timeout_hours) || 0,
+            ratio_mode: form.brush.ratio_mode === 'size' ? 'size' : 'download',
+            fetch_max_sleep_minutes: Number(form.brush.fetch_max_sleep_minutes) || 0,
+            max_add_per_hour: Number(form.brush.max_add_per_hour) || 0,
+            auto_reannounce: !!form.brush.auto_reannounce,
+            reannounce_minutes: Number(form.brush.reannounce_minutes) || 0,
+            max_global_dl_speed: Number(form.brush.max_global_dl_speed) || 0,
+            max_global_up_speed: Number(form.brush.max_global_up_speed) || 0,
         },
         sites: form.sites.map(s => ({
             name: s.name,
@@ -305,6 +343,10 @@ export default defineComponent({
             form.brush.seed_ratio = 0;
             form.brush.slow_up_delete_enabled = false;
             form.brush.slow_up_delete_minutes = 0;
+            // 黑车/慢车/添加超时一起关掉，别留半开的规则
+            form.brush.black_car_enabled = false;
+            form.brush.slow_car_enabled = false;
+            form.brush.add_timeout_hours = 0;
         }
 
         // 默认值：本软件只做一件事——在免费期里尽快下完、尽量多上传，
@@ -423,6 +465,24 @@ export default defineComponent({
                                 </div>
                                 <div class="field-help">
                                     同时开启 2 个以上站点时，每轮挑种按站点轮流取，避免某个高分站把并发位占满；多出来的位子每轮换站先拿。关闭则仍按全局评分竞争。修改后点右上角「保存」生效。
+                                </div>
+                            </el-form-item>
+                            <el-form-item label="最长休眠（分钟）">
+                                <el-input-number
+                                    v-model="form.brush.fetch_max_sleep_minutes"
+                                    :min="0" :max="1440" :step="5"
+                                    controls-position="right" style="width:100%;" />
+                                <div class="field-help">
+                                    上次成功抓种距今超过这么多分钟，本轮抓到的种子<b>全部丢弃</b>，只更新时间戳。防断网或站点挂了几小时再恢复时，RSS 里堆着这段时间的全部新种、一次涌入把下载位挤爆。建议填抓种间隔的 3-5 倍（间隔 10 分钟就填 30-50）。填 0 关闭。
+                                </div>
+                            </el-form-item>
+                            <el-form-item label="每小时最多加种（个）">
+                                <el-input-number
+                                    v-model="form.brush.max_add_per_hour"
+                                    :min="0" :max="1000" :step="5"
+                                    controls-position="right" style="width:100%;" />
+                                <div class="field-help">
+                                    最近一小时加进下载器的种子到量就停手，到下一轮有额度再继续。并发位管的是「同时下几个」，管不了「一小时往里塞了多少」，站点风控看的正是后者。填 0 关闭。
                                 </div>
                             </el-form-item>
                         </div>
@@ -658,6 +718,94 @@ export default defineComponent({
                                     没下完的种子，在免费期结束前这么多分钟就删掉：免费一过流量开始计入下载量，半截文件继续挂着只会白烧分享率。没写免费截止时间的不动；H&amp;R 种子不参与（照旧留着下完做种）。
                                 </div>
                             </el-form-item>
+                            <el-form-item label="保护标签 / 分类（不删）">
+                                <el-input v-model="form.brush.keep_tags" placeholder="例如 keep,KEEP2,保种" />
+                                <div class="field-help">
+                                    qB 里带这些<b>标签</b>或属于这些<b>分类</b>的种子，不参与任何自动删种：做种时长、分享率、黑车慢车、低速、添加超时、无上传、免费到期、促销失效全部跳过。保种目录、手工留档的种子填这里。逗号分隔，大小写不敏感。
+                                </div>
+                            </el-form-item>
+                            <el-form-item label="删种时间窗">
+                                <el-input v-model="form.brush.delete_window" placeholder="留空=全天；例如 8-22" />
+                                <div class="field-help">
+                                    只在窗内执行条件类删种（做种时长、分享率、黑车慢车、低速、添加超时、无上传）。格式同工作时间：<code>8-22</code> 或 <code>20-23,0-6</code>。免费到期、促销失效两条止损规则<b>不受</b>它约束，否则会白烧下载量。
+                                </div>
+                            </el-form-item>
+                            <el-form-item label="黑车：下载快但不上传">
+                                <div class="number-action-row row-wrap" style="margin-bottom:8px;">
+                                    <el-switch v-model="form.brush.black_car_enabled" active-text="启用" inactive-text="关闭" />
+                                </div>
+                                <div class="number-action-row row-wrap">
+                                    <span class="row-unit">下载 ≥</span>
+                                    <el-input-number
+                                        v-model="form.brush.black_car_dl_speed"
+                                        :min="0" :max="1024" :step="0.5" :precision="1"
+                                        :disabled="!form.brush.black_car_enabled"
+                                        controls-position="right" style="width:96px;min-width:96px;" />
+                                    <span class="row-unit">MiB/s 且上传 &lt;</span>
+                                    <el-input-number
+                                        v-model="form.brush.black_car_up_speed"
+                                        :min="0" :max="1024" :step="0.1" :precision="1"
+                                        :disabled="!form.brush.black_car_enabled"
+                                        controls-position="right" style="width:96px;min-width:96px;" />
+                                    <span class="row-unit">MiB/s，持续</span>
+                                    <el-input-number
+                                        v-model="form.brush.black_car_minutes"
+                                        :min="0" :max="1440" :step="5"
+                                        :disabled="!form.brush.black_car_enabled"
+                                        controls-position="right" style="width:86px;min-width:86px;" />
+                                    <span class="row-unit">分钟</span>
+                                </div>
+                                <div class="field-help">
+                                    专门治「下得飞快、一点也传不出去」的种：下行被它占满、下载位被它占着，上传却接近 0，是刷流里最亏的形态。两个条件必须<b>同时连续满足</b>这么多分钟才删，速度抖动不会误删。只判未下完的种子；H&amp;R 和保护名单跳过。
+                                </div>
+                            </el-form-item>
+                            <el-form-item label="慢车：下载和上传双低">
+                                <div class="number-action-row row-wrap" style="margin-bottom:8px;">
+                                    <el-switch v-model="form.brush.slow_car_enabled" active-text="启用" inactive-text="关闭" />
+                                </div>
+                                <div class="number-action-row row-wrap">
+                                    <span class="row-unit">下载 &lt;</span>
+                                    <el-input-number
+                                        v-model="form.brush.slow_car_dl_speed"
+                                        :min="0" :max="1024" :step="0.1" :precision="1"
+                                        :disabled="!form.brush.slow_car_enabled"
+                                        controls-position="right" style="width:96px;min-width:96px;" />
+                                    <span class="row-unit">MiB/s 且上传 &lt;</span>
+                                    <el-input-number
+                                        v-model="form.brush.slow_car_up_speed"
+                                        :min="0" :max="1024" :step="0.05" :precision="2"
+                                        :disabled="!form.brush.slow_car_enabled"
+                                        controls-position="right" style="width:96px;min-width:96px;" />
+                                    <span class="row-unit">MiB/s，持续</span>
+                                    <el-input-number
+                                        v-model="form.brush.slow_car_minutes"
+                                        :min="0" :max="1440" :step="5"
+                                        :disabled="!form.brush.slow_car_enabled"
+                                        controls-position="right" style="width:86px;min-width:86px;" />
+                                    <span class="row-unit">分钟</span>
+                                </div>
+                                <div class="field-help">
+                                    比单看下载速度更准：既下不快也传不出去，纯占位。要求两侧<b>同时</b>低于阈值并连续持续，避免抢手种在切换 peer 的瞬间被误删。它和「低速下载持续就删」不冲突：那条只看下载、且是单条件；这条要两个条件一起成立。
+                                </div>
+                            </el-form-item>
+                            <el-form-item label="添加超时（小时）">
+                                <el-input-number
+                                    v-model="form.brush.add_timeout_hours"
+                                    :min="0" :max="720" :step="1" :precision="1"
+                                    controls-position="right" style="width:100%;" />
+                                <div class="field-help">
+                                    加入下载器超过这么多小时还没下完，就删掉——不看当前状态和速度。用来兜住「速度不为 0 但永远下不完」「反复重连 tracker」的种。填 0 关闭，建议 24-48。
+                                </div>
+                            </el-form-item>
+                            <el-form-item label="分享率口径">
+                                <el-select v-model="form.brush.ratio_mode" style="width:100%;">
+                                    <el-option value="download" label="上传 / 下载（qB 默认）" />
+                                    <el-option value="size" label="上传 / 种子体积（贴近站点保种考核）" />
+                                </el-select>
+                                <div class="field-help">
+                                    决定上面「分享率达到就删」怎么算。选「上传/下载」就是 qB 面板上的比值；选「上传/种子体积」对保种考核类站点更贴近它们的口径（大种难得涨、小种容易涨），换口径后同一个阈值松紧会变，先按默认用。
+                                </div>
+                            </el-form-item>
                             <div class="field-help form-full">
                                 以上条件按顺序检查，命中任意一条即删除；H&amp;R 种子只走它自己的两条。全部填 0 等于关闭条件删种，只保留本卡的「低速上传持续就删」「无上传超时」「低速下载持续就删」「免费结束前删种」几条老逻辑。
                                 <br />
@@ -694,6 +842,39 @@ export default defineComponent({
                                 <el-input v-model="form.brush.qb_category" placeholder="ptbrush" />
                                 <div class="field-help">
                                     本工具加入的种子统一打这个分类，删种、统计、同时下载数都只认这个分类。改名前请确认下载器里没有同名分类，改完后老分类的种子不归本工具管。
+                                </div>
+                            </el-form-item>
+                            <el-form-item label="下载器速度闸（MiB/s）">
+                                <div class="number-action-row row-wrap">
+                                    <span class="row-unit">下行 ≥</span>
+                                    <el-input-number
+                                        v-model="form.brush.max_global_dl_speed"
+                                        :min="0" :max="10240" :step="10"
+                                        controls-position="right" style="width:96px;min-width:96px;" />
+                                    <span class="row-unit">上行 ≥</span>
+                                    <el-input-number
+                                        v-model="form.brush.max_global_up_speed"
+                                        :min="0" :max="10240" :step="10"
+                                        controls-position="right" style="width:96px;min-width:96px;" />
+                                    <span class="row-unit">就不加种</span>
+                                </div>
+                                <div class="field-help">
+                                    看的是 qB <b>整体</b>当前速度，不是单种速度。线已经跑满时再塞新种，只会把带宽摊薄到老种上，两边都进不了做种。盒子被限速、家宽跑满上行时最有价值。填 0 关闭（默认）；一般只填上行，按线路的八成分算。
+                                </div>
+                            </el-form-item>
+                            <el-form-item label="新种自动汇报">
+                                <div class="number-action-row row-wrap">
+                                    <el-switch v-model="form.brush.auto_reannounce" active-text="启用" inactive-text="关闭" />
+                                    <span class="row-unit">持续</span>
+                                    <el-input-number
+                                        v-model="form.brush.reannounce_minutes"
+                                        :min="0" :max="60" :step="1"
+                                        :disabled="!form.brush.auto_reannounce"
+                                        controls-position="right" style="width:86px;min-width:86px;" />
+                                    <span class="row-unit">分钟，每分钟一次</span>
+                                </div>
+                                <div class="field-help">
+                                    新加进 qB 的种子，tracker 返回的 peer 名单是冷的；前几分钟每分钟汇报一次能更快拿到刚发布那批下游。只对<b>本工具这一轮新加</b>的种子生效，不影响老种。持续 0 分钟等于不汇报。
                                 </div>
                             </el-form-item>
                         </div>

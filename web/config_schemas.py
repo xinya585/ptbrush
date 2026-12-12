@@ -77,6 +77,34 @@ class BrushInput(BaseModel):
     qb_category: str = "ptbrush"
     check_interval: int = Field(default=5, ge=1, le=1440)
 
+    # ---- 删种/抓种/抢种闸门（1.3.6，全部带默认值，老前端不下发也能用）----
+    # 保护名单：标签或分类名，逗号分隔，命中就不参与任何自动删种
+    keep_tags: str = ""
+    # 删种时间窗（"8-22" / "20-23,0-6"），留空=全天
+    delete_window: str = ""
+    # 黑车：下载高 + 上传极低
+    black_car_enabled: bool = False
+    black_car_dl_speed: float = Field(default=5.0, ge=0, le=1024)
+    black_car_up_speed: float = Field(default=0.5, ge=0, le=1024)
+    black_car_minutes: int = Field(default=10, ge=0, le=1440)
+    # 慢车：下载低 + 上传低
+    slow_car_enabled: bool = False
+    slow_car_dl_speed: float = Field(default=0.5, ge=0, le=1024)
+    slow_car_up_speed: float = Field(default=0.2, ge=0, le=1024)
+    slow_car_minutes: int = Field(default=5, ge=0, le=1440)
+    # 添加超时：加入后 N 小时仍未下完就删
+    add_timeout_hours: float = Field(default=0, ge=0, le=720)
+    # 分享率口径：download / size
+    ratio_mode: Literal["download", "size"] = "download"
+    # 抓种闸门
+    fetch_max_sleep_minutes: int = Field(default=0, ge=0, le=1440)
+    max_add_per_hour: int = Field(default=0, ge=0, le=1000)
+    # 抢种闸门
+    auto_reannounce: bool = True
+    reannounce_minutes: int = Field(default=5, ge=0, le=60)
+    max_global_dl_speed: float = Field(default=0, ge=0, le=10240)
+    max_global_up_speed: float = Field(default=0, ge=0, le=10240)
+
     @field_validator("size", "seeder", "pubtime", "delete_size_range")
     @classmethod
     def _validate_number_range(cls, v: str) -> str:
@@ -102,6 +130,14 @@ class BrushInput(BaseModel):
     @field_validator("work_time")
     @classmethod
     def _validate_work_time(cls, v: str) -> str:
+        if v:
+            parse_time_ranges(v)
+        return v
+
+    @field_validator("delete_window")
+    @classmethod
+    def _validate_delete_window(cls, v: str) -> str:
+        """删种时间窗和 work_time 同一套语法，写错当场报错。"""
         if v:
             parse_time_ranges(v)
         return v

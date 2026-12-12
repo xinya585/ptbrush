@@ -68,6 +68,8 @@ function emptySite() {
         rss_fetch: true,
         rss_detail_check: true,
         rss_rows: 0,
+        // 单站抓种周期（分钟）：0 = 跟随全局（每轮都抓）
+        fetch_interval: 0,
         limit_seconds: 0,
         limit_interval: 0,
         limit_count: 0,
@@ -482,6 +484,8 @@ export default defineComponent({
                     rss_fetch: rssUrl ? !!d.rss_fetch : false,
                     rss_detail_check: !!d.rss_detail_check,
                     rss_rows: Number(d.rss_rows) || 0,
+                    // 单站抓种周期：0 = 每个抓种周期都抓
+                    fetch_interval: Number(d.fetch_interval) || 0,
                     user_agent: d.user_agent || '',
                     timeout: Number(d.timeout) || 0,
                 },
@@ -716,6 +720,7 @@ export default defineComponent({
                     rss_fetch: rssUrl ? !!site.rss_fetch : false,
                     rss_detail_check: !!site.rss_detail_check,
                     rss_rows: Number(site.rss_rows) || 0,
+                    fetch_interval: Number(site.fetch_interval) || 0,
                     user_agent: (site && site.user_agent) || '',
                     timeout: Number(site && site.timeout) || 0,
                 },
@@ -1156,6 +1161,11 @@ export default defineComponent({
                         </div>
 
                         <div class="st-grid">
+                            <div class="st-field">
+                                <div class="st-label">抓种周期（分钟）</div>
+                                <el-input-number v-model="draft.fetch_interval" :min="0" :max="1440" :step="10" controls-position="right" style="width:100%;" />
+                                <div class="st-help">0 表示每个抓种周期都抓；填了就按这个间隔抓本站（对抓取敏感的站填 30、60）。</div>
+                            </div>
                             <div class="st-field">
                                 <div class="st-label">超时（秒）</div>
                                 <el-input-number v-model="draft.timeout" :min="0" :max="300" controls-position="right" style="width:100%;" />
