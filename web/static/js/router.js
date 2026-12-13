@@ -4,6 +4,7 @@ import Sites from './views/Sites.js';
 import Downloader from './views/Downloader.js';
 import Config from './views/Config.js';
 import QuickStart from './views/QuickStart.js';
+import Share from './views/Share.js';
 import Search from './views/Search.js';
 import Logs from './views/Logs.js';
 import Security from './views/Security.js';
@@ -18,6 +19,8 @@ export const router = createRouter({
         { path: '/downloader', component: Downloader, meta: { title: '下载器配置' } },
         { path: '/brush', component: Config, meta: { title: '刷流配置' } },
         { path: '/start', component: QuickStart, meta: { title: '快速开始' } },
+        { path: '/share', component: Share, meta: { title: '参数广场' } },
+        { path: '/share/site/:domain', component: Share, meta: { title: '参数广场' } },
         { path: '/search', component: Search, meta: { title: '搜片' } },
         { path: '/logs', component: Logs, meta: { title: '日志' } },
         { path: '/security', component: Security, meta: { title: '系统设置' } },

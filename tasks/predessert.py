@@ -135,6 +135,82 @@ def _diff_summary(paths, limit: int = 6) -> list:
     return sections[:limit]
 
 
+_LIB_CACHE = {"key": None, "map": {}, "groups": []}
+
+
+def _lib_stamp():
+    try:
+        return (REPO_DIR / "site_config" / "sites").stat().st_mtime_ns
+    except OSError:
+        return 0
+
+
+def _load_library():
+    """扫一遍站点库：返回 (groups, alias_map)。
+
+    groups 按「一个站」聚合，备用域名收进 aliases，避免同名站点在列表里出现好几次；
+    alias_map 是「任意域名 → 该站主域名」，取图标、统计分享数时都用它归一。
+    """
+    key = _lib_stamp()
+    if key and _LIB_CACHE["key"] == key and _LIB_CACHE["groups"]:
+        return _LIB_CACHE["groups"], _LIB_CACHE["map"]
+    groups = []
+    alias_map = {}
+    sites_dir = REPO_DIR / "site_config" / "sites"
+    for fn in sorted(sites_dir.glob("*.json")):
+        try:
+            cfg = json.loads(fn.read_text(encoding="utf-8"))
+        except Exception:
+            continue
+        sid = str(cfg.get("id") or fn.stem)
+        name = str(cfg.get("name") or sid)
+        hosts = []
+        for key_name in ("domain", "additional_domain"):
+            raw = cfg.get(key_name)
+            for item in raw if isinstance(raw, list) else [raw]:
+                host = _norm_domain(item)
+                if host and host not in hosts:
+                    hosts.append(host)
+        if not hosts:
+            continue
+        groups.append({"sid": sid, "name": name, "domain": hosts[0], "aliases": hosts[1:]})
+        for host in hosts:
+            alias_map.setdefault(host, hosts[0])
+    _LIB_CACHE["key"] = key
+    _LIB_CACHE["groups"] = groups
+    _LIB_CACHE["map"] = alias_map
+    return groups, alias_map
+
+
+def library_groups() -> list:
+    """站点库里的站（按站聚合，含备用域名）。"""
+    return _load_library()[0]
+
+
+def library_map() -> dict:
+    """域名 → 该站在库里的主域名（含备用域名，用于图标与计数归一）。"""
+    return _load_library()[1]
+
+
+def library_icon(domain: str):
+    """从站点库文件里取图标：返回 (bytes, mime) 或 None。"""
+    alias_map, groups = _load_library()[1], _load_library()[0]
+    host = alias_map.get(str(domain or "").lower())
+    if not host:
+        return None
+    entry = next((g for g in groups if g["domain"] == host), None)
+    if not entry:
+        return None
+    png = REPO_DIR / "site_favicon" / f"{entry['sid']}.png"
+    try:
+        content = png.read_bytes()
+    except OSError:
+        return None
+    if not content or len(content) > MAX_ICON_BYTES:
+        return None
+    return content, "image/png"
+
+
 def _used_sites() -> dict:
     """我们配置里在用的站点：domain → SiteModel。"""
     cfg = PTBrushConfig()

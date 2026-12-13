@@ -4426,3 +4426,163 @@ body {
 }
 .whatsnew-footer { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
 .whatsnew-actions { display: flex; align-items: center; gap: 8px; margin-left: auto; }
+
+/* ===== 参数广场（1.4.0）===== */
+.sh-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.sh-notice {
+    margin: 0 0 14px;
+    padding: 10px 12px;
+    font-size: 12.5px;
+    line-height: 1.75;
+    color: #475569;
+    background: #f8fafc;
+    border: 1px solid #e2e8f0;
+    border-left: 3px solid #2563eb;
+    border-radius: 6px;
+}
+.sh-notice code {
+    padding: 1px 5px;
+    font-size: 12px;
+    background: #eef2f7;
+    border-radius: 4px;
+}
+.sh-toolbar { display: flex; align-items: center; gap: 12px; margin-bottom: 14px; flex-wrap: wrap; }
+.sh-count { font-size: 12px; color: #94a3b8; }
+.sh-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 14px; }
+.sh-card {
+    padding: 14px 16px;
+    background: #fff;
+    border: 1px solid #e5e7eb;
+    border-radius: 10px;
+    cursor: pointer;
+    transition: border-color .15s, box-shadow .15s, transform .15s;
+}
+.sh-card:hover { border-color: #93c5fd; box-shadow: 0 6px 18px rgba(37, 99, 235, .08); transform: translateY(-1px); }
+.sh-card-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; }
+.sh-card-title { font-size: 15px; font-weight: 600; color: #111827; word-break: break-word; }
+.sh-badge {
+    flex: none;
+    padding: 1px 8px;
+    font-size: 11px;
+    color: #1d4ed8;
+    background: #eff6ff;
+    border-radius: 10px;
+}
+.sh-card-note { margin-top: 6px; font-size: 12.5px; color: #475569; line-height: 1.6; word-break: break-word; }
+.sh-muted { color: #94a3b8; }
+.sh-card-meta {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    flex-wrap: wrap;
+    margin-top: 10px;
+    font-size: 12px;
+    color: #94a3b8;
+}
+.sh-ip { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; color: #64748b; }
+.sh-card-acts { margin-top: 12px; display: flex; justify-content: flex-end; }
+.sh-empty {
+    padding: 40px 16px;
+    text-align: center;
+    font-size: 13px;
+    color: #94a3b8;
+    background: #f8fafc;
+    border: 1px dashed #e2e8f0;
+    border-radius: 10px;
+}
+.sh-detail-meta { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; font-size: 12px; color: #94a3b8; }
+.sh-chips { display: flex; flex-wrap: wrap; gap: 6px; margin: 10px 0 4px; }
+.sh-chip {
+    padding: 2px 8px;
+    font-size: 11.5px;
+    color: #334155;
+    background: #f1f5f9;
+    border-radius: 10px;
+}
+.sh-preview { margin-top: 12px; border-top: 1px solid #eef2f7; padding-top: 12px; }
+.sh-preview-head { font-size: 12.5px; color: #475569; margin-bottom: 8px; }
+.sh-preview-empty { font-size: 12.5px; color: #15803d; background: #f0fdf4; padding: 10px 12px; border-radius: 6px; }
+.sh-preview-list { max-height: 300px; overflow: auto; border: 1px solid #eef2f7; border-radius: 8px; }
+.sh-preview-row {
+    display: grid;
+    grid-template-columns: minmax(96px, 1.1fr) minmax(70px, 1fr) 18px minmax(70px, 1fr);
+    gap: 8px;
+    padding: 8px 10px;
+    font-size: 12.5px;
+    border-bottom: 1px solid #f4f6fa;
+}
+.sh-preview-row:last-child { border-bottom: none; }
+.sh-preview-name { color: #334155; }
+.sh-preview-old { color: #94a3b8; text-align: right; }
+.sh-preview-arrow { color: #cbd5e1; text-align: center; }
+.sh-preview-new { color: #1d4ed8; font-weight: 600; }
+.sh-detail-foot { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+.sh-slot { display: flex; align-items: center; gap: 8px; font-size: 12.5px; color: #64748b; }
+.sh-hint { margin-left: 10px; font-size: 12px; color: #94a3b8; }
+.sh-hint-block { margin-top: 4px; padding: 8px 10px; background: #f8fafc; border-radius: 6px; line-height: 1.7; }
+.sh-mine-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 10px 2px;
+    border-bottom: 1px solid #f1f5f9;
+}
+.sh-mine-row:last-child { border-bottom: none; }
+.sh-mine-main { display: flex; align-items: baseline; gap: 10px; font-size: 13px; }
+.sh-mine-side { display: flex; align-items: center; gap: 10px; font-size: 12px; }
+
+/* 第一页：按站点分区的站点卡片 */
+.sh-site-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 10px; }
+.sh-site-card {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    padding: 10px 12px;
+    background: #fff;
+    border: 1px solid #e5e7eb;
+    border-radius: 10px;
+    cursor: pointer;
+    transition: border-color .15s, box-shadow .15s, transform .15s;
+}
+.sh-site-card:hover { border-color: #93c5fd; box-shadow: 0 6px 16px rgba(37, 99, 235, .08); transform: translateY(-1px); }
+.sh-site-logo {
+    flex: none;
+    width: 36px;
+    height: 36px;
+    object-fit: contain;
+    border-radius: 8px;
+    background: #f8fafc;
+    border: 1px solid #eef2f7;
+}
+.sh-site-logo-text {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 15px;
+    font-weight: 600;
+    color: #1d4ed8;
+    background: #eff6ff;
+    border-color: #dbeafe;
+}
+.sh-site-main { min-width: 0; flex: 1; }
+.sh-site-name { font-size: 14px; font-weight: 600; color: #111827; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sh-site-sub { margin-top: 2px; font-size: 11.5px; color: #94a3b8; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sh-site-tag {
+    margin-left: 6px;
+    padding: 0 5px;
+    font-size: 10.5px;
+    color: #15803d;
+    background: #f0fdf4;
+    border-radius: 6px;
+}
+.sh-site-count { flex: none; font-size: 12px; color: #1d4ed8; }
+.sh-site-count.is-zero { color: #cbd5e1; }
+.sh-site-general { border-color: #dbeafe; background: linear-gradient(180deg, #fbfdff, #fff); }
+.sh-chip-mini { font-size: 11px; padding: 1px 7px; }
+
+@media (max-width: 640px) {
+    .sh-grid { grid-template-columns: 1fr; }
+    .sh-site-grid { grid-template-columns: 1fr; }
+    .sh-detail-foot { flex-direction: column; align-items: stretch; }
+}

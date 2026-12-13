@@ -172,6 +172,7 @@ export default defineComponent({
                     <el-menu-item index="/downloader">下载器配置</el-menu-item>
                     <el-menu-item index="/brush">刷流配置</el-menu-item>
                     <el-menu-item index="/start">快速开始</el-menu-item>
+                    <el-menu-item index="/share">参数广场</el-menu-item>
                     <el-menu-item index="/search">搜片</el-menu-item>
                     <el-menu-item index="/logs">日志</el-menu-item>
                     <el-menu-item index="/security">系统设置</el-menu-item>
@@ -227,6 +228,7 @@ export default defineComponent({
                     <el-menu-item index="/downloader">下载器配置</el-menu-item>
                     <el-menu-item index="/brush">刷流配置</el-menu-item>
                     <el-menu-item index="/start">快速开始</el-menu-item>
+                    <el-menu-item index="/share">参数广场</el-menu-item>
                     <el-menu-item index="/search">搜片</el-menu-item>
                     <el-menu-item index="/logs">日志</el-menu-item>
                     <el-menu-item index="/security">系统设置</el-menu-item>

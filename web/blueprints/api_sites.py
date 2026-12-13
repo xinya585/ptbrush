@@ -247,11 +247,28 @@ def sites_icon():
     domain = (request.args.get("domain") or "").strip()
     record = site_store_db.icon_record(domain)
     if not record:
-        return Response(status=404)
+        # 站点库里收录、但本机还没配置的站点：直接从站点库文件取图标
+        try:
+            from tasks.predessert import library_icon
+
+            hit = library_icon(domain)
+        except Exception:
+            hit = None
+        if not hit:
+            # 站点库也缺图的站：短缓存一下，别每次打开广场都重复打 404
+            miss = Response(status=404)
+            miss.headers["Cache-Control"] = "public, max-age=600"
+            return miss
+        content, mime = hit
+        resp = Response(content, mimetype=mime)
+        resp.headers["Cache-Control"] = "public, max-age=21600"
+        return resp
     try:
         content = base64.b64decode(record["base64"])
     except Exception:
-        return Response(status=404)
+        bad = Response(status=404)
+        bad.headers["Cache-Control"] = "public, max-age=600"
+        return bad
     resp = Response(content, mimetype=record.get("mime") or "image/x-icon")
     # 带版本号后不需要长缓存：1 小时够用，站点换图标时 URL 也会变
     resp.headers["Cache-Control"] = "public, max-age=3600"

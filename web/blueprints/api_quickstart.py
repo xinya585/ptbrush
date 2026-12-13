@@ -39,7 +39,17 @@ api_quickstart_bp = Blueprint("api_quickstart", __name__)
 def api_presets():
     cfg = PTBrushConfig()
     site_count = len(cfg.sites or [])
-    return jsonify({"presets": preset_list(), "sites": site_count})
+    preset_id = matching_preset_id(cfg)
+    preset = get_preset(preset_id) if preset_id else None
+    return jsonify({
+        "presets": preset_list(),
+        "sites": site_count,
+        "current": {
+            "preset_id": preset_id or "",
+            "preset_name": preset["name"] if preset else "",
+            "matched": bool(preset_id),
+        },
+    })
 
 
 @api_quickstart_bp.route("/api/presets/<preset_id>/preview", methods=["POST"])

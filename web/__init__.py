@@ -58,6 +58,7 @@ def create_app():
     from web.blueprints.api_stats import api_stats_bp
     from web.blueprints.api_update import api_update_bp
     from web.blueprints.api_quickstart import api_quickstart_bp
+    from web.blueprints.api_share import api_share_bp
 
     app.register_blueprint(api_auth_bp)
     app.register_blueprint(api_stats_bp)
@@ -70,6 +71,7 @@ def create_app():
     app.register_blueprint(api_update_bp)
     app.register_blueprint(api_backup_bp)
     app.register_blueprint(api_quickstart_bp)
+    app.register_blueprint(api_share_bp)
 
     @app.route("/api/version")
     def api_version():
