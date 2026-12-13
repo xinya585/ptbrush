@@ -40,14 +40,8 @@ from web.presets import (
 
 api_share_bp = Blueprint("api_share", __name__)
 
-# 共享池地址：自建节点优先，Cloudflare Worker 留作备用；环境变量可整体覆盖
-_DEFAULT_APIS = [
-    "https://share.8023.cc.cd",
-    "https://ptbrush-share.scyink.workers.dev",
-]
-SHARE_APIS = [u.rstrip("/") for u in ((os.environ.get("PTBRUSH_SHARE_API") or "").split(",") if os.environ.get("PTBRUSH_SHARE_API") else _DEFAULT_APIS)]
-SHARE_APIS = [u for u in SHARE_APIS if u]
-SHARE_API = SHARE_APIS[0]
+# 共享池地址：默认走公开的 Worker，自建时用环境变量指到自己的部署
+SHARE_API = (os.environ.get("PTBRUSH_SHARE_API") or "https://ptbrush-share.scyink.workers.dev").rstrip("/")
 TIMEOUT = 12
 MINE_LIMIT = 30
 
@@ -179,10 +173,9 @@ def _call(
     params: Optional[dict] = None,
     timeout: Optional[int] = None,
 ) -> dict:
-    """按顺序试每个节点：连不上或拿不到 JSON 就换下一个，节点自己报的错直接返回。"""
+    url = SHARE_API + path
     last_exc: Optional[Exception] = None
-    for base in SHARE_APIS:
-        url = base + path
+    for attempt in range(2):  # workers.dev 偶发握手抖动，重试一次再报错
         try:
             resp = requests.request(
                 method,
@@ -193,21 +186,23 @@ def _call(
                 timeout=timeout or TIMEOUT,
                 proxies=_proxies(),
             )
+            break
         except requests.RequestException as exc:
             last_exc = exc
-            continue
-        try:
-            data = resp.json()
-        except ValueError:
-            last_exc = RuntimeError("返回了非 JSON 内容（HTTP %s）" % resp.status_code)
-            continue
-        if not resp.ok or not data.get("ok"):
-            raise RuntimeError(data.get("error") or ("参数广场返回 HTTP %s" % resp.status_code))
-        return data
-    raise RuntimeError(
-        "连不上参数广场（%s）：%s，请检查网络或系统设置里的代理后重试"
-        % (" / ".join(SHARE_APIS), getattr(last_exc, "__class__", type(last_exc)).__name__ if last_exc else "未知错误")
-    )
+            if attempt == 0:
+                continue
+    else:
+        raise RuntimeError(
+            "连不上参数广场（%s）：%s，请检查网络或系统设置里的代理后重试"
+            % (SHARE_API, getattr(last_exc, "__class__", type(last_exc)).__name__)
+        )
+    try:
+        data = resp.json()
+    except ValueError:
+        raise RuntimeError("参数广场返回了非 JSON 内容（HTTP %s）" % resp.status_code)
+    if not resp.ok or not data.get("ok"):
+        raise RuntimeError(data.get("error") or ("参数广场返回 HTTP %s" % resp.status_code))
+    return data
 
 
 def _proxies() -> Optional[dict]:

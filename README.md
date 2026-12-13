@@ -103,7 +103,7 @@ sudo bash ptbrush/install.sh --asset ./ptbrush-linux-amd64.tar.gz
 - 分享时「分享哪套」读你自己的套餐命名：当前配置标出匹配到哪一套，自定义位显示你起的名字，空位置灰；名称按「站点 · 套餐」自动填好
 - 只上传刷流参数（38 项白名单），站点、Cookie、API Key、下载器地址、保存目录、qB 分类名都会被剔除；提交时逐项校验范围和区间顺序
 - 发布成功的机器记下删除令牌，「我的分享」可随时撤回；同一 IP 每天最多 3 条
-- 公网接口默认 `https://share.8023.cc.cd`（自建 API + SQLite，备用 `https://ptbrush-share.scyink.workers.dev`），可用环境变量 `PTBRUSH_SHARE_API` 指定，多个地址用逗号分隔；连不上只影响这一页，刷流照常
+- 公网接口默认 `https://ptbrush-share.scyink.workers.dev`（Cloudflare Worker + D1），可用环境变量 `PTBRUSH_SHARE_API` 指向自建实例；连不上只影响这一页，刷流照常
 
 **搜片**
 - TMDB 搜影视 → 一次用多个 PT 站搜资源，海报墙按相关度排序，点海报直接看简介、评分、演职员
