@@ -24,6 +24,31 @@ from version import get_version
 # hot:  只在本机热更、还没打进正式安装包，界面上标一个「热更」小标签
 CHANGELOG: List[Dict[str, Any]] = [
     {
+        "version": "1.4.1",
+        "date": "2026-12-14",
+        "title": "参数广场换了新家：自建接口，不再依赖 Cloudflare",
+        "lead": "1.4.0 的参数广场挂在 Cloudflare Worker 上，今天那边的 Worker 被整账号挂起（返回 error 1027），列表和发布全部报「返回了非 JSON 内容（HTTP 429）」。这一版把广场接口搬到自己的服务器上（轻量 API + SQLite），域名换成 share.8023.cc.cd，原来的 2 条分享已经原样迁过去，套用、发布、撤回的功能没有变化。",
+        "items": [
+            {
+                "kind": "fix",
+                "text": "参数广场接口迁到自建节点 https://share.8023.cc.cd（Python + SQLite，接口路径与字段和原来完全一致），不再受 Cloudflare Worker 状态影响；国内直连也不再需要代理。",
+            },
+            {
+                "kind": "opt",
+                "text": "接口地址支持多节点顺序回退：默认先连自建节点，连不上或拿不到 JSON 再试 Cloudflare 备用地址；环境变量 PTBRUSH_SHARE_API 仍可覆盖，多个地址用逗号分隔。",
+            },
+            {
+                "kind": "fix",
+                "text": "官网下载链接换到 https://dl.8023.cc.cd（Cloudflare 上 /dl/ 走 Worker，同样被挂起），Windows / Linux 安装包与 latest.json 的地址一起更新。",
+            },
+            {
+                "kind": "note",
+                "text": "升级方式不变：Docker 拉 latest 重建容器，data 目录原样保留；Windows 与 Linux 覆盖升级。已经发过的分享不需要重新发。",
+            },
+        ],
+        "foot": "这次只动公网接口与下载地址，刷流、删种、配额、套餐这些本地逻辑一行没改。要是某台机器连不上 share.8023.cc.cd，把 PTBRUSH_SHARE_API 指到自己的部署即可。",
+    },
+    {
         "version": "1.4.0",
         "date": "2026-12-13",
         "title": "参数广场：调好的刷流参数，能分享了",
