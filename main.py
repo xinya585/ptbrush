@@ -329,6 +329,26 @@ def main():
     )
     logger.info("站点配置库（pre-dessert-sites）计划更新: 每周一 04:10")
 
+    # 站点库从没同步过的机器（新装 / 换了 data 目录），启动 1 分钟后先自动跑一次：
+    # 不然要干等到周一 04:10 才有站点图标和适配快照，广场里的站点列表也是空的。
+    # 跑完会写 last_update.json，之后这个一次性任务不再加，只剩每周一次的 cron。
+    try:
+        from tasks import predessert as _predessert
+
+        _first_sync = not _predessert.read_report() or not _predessert.REPO_DIR.exists()
+    except Exception as e:  # noqa: BLE001
+        _first_sync = False
+        logger.warning(f"检查站点库是否需要首次同步失败: {e}")
+    if _first_sync:
+        scheduler.add_job(
+            tasks.predessert_update_startup,
+            "date",
+            run_date=datetime.now() + timedelta(seconds=60),
+            id="predessert_first_sync",
+            replace_existing=True
+        )
+        logger.info("站点库尚未同步过，启动 1 分钟后自动同步一次")
+
     logger.info(f"开始运行，稍后你可以在日志文件中查看日志，观察运行情况...")
     logger.info(f"Web界面访问地址: {host}")
     scheduler.start()

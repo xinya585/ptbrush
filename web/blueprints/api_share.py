@@ -41,7 +41,7 @@ from web.presets import (
 api_share_bp = Blueprint("api_share", __name__)
 
 # 共享池地址：默认走公开的 Worker，自建时用环境变量指到自己的部署
-SHARE_API = (os.environ.get("PTBRUSH_SHARE_API") or "https://share.zta.cc.cd").rstrip("/")
+SHARE_API = (os.environ.get("PTBRUSH_SHARE_API") or "https://share.133132131.xyz").rstrip("/")
 TIMEOUT = 12
 MINE_LIMIT = 30
 

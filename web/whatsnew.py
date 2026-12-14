@@ -24,6 +24,27 @@ from version import get_version
 # hot:  只在本机热更、还没打进正式安装包，界面上标一个「热更」小标签
 CHANGELOG: List[Dict[str, Any]] = [
     {
+        "version": "1.4.2",
+        "date": "2026-12-14",
+        "title": "广场入口换成 133132131.xyz，站点库首次启动自动同步",
+        "lead": "1.4.1 把广场入口换成了 share.zta.cc.cd，但这个域名挂在 cc.cd 下，不少地区仍然打不开，广场照旧报连接失败。这一版把默认入口挪到同一套 Worker 的另一个域名 share.133132131.xyz（照样在 Cloudflare 上，同一份 D1 数据）。另外，新装的机器第一次启动时会自动同步一次站点库，不用等到周一凌晨才有站点图标和适配信息。",
+        "items": [
+            {
+                "kind": "fix",
+                "text": "广场默认接口从 share.zta.cc.cd 改为 share.133132131.xyz，还是同一个 Cloudflare Worker、同一份分享数据，之前分享出去的参数都在。",
+            },
+            {
+                "kind": "new",
+                "text": "站点库（pre-dessert-sites）第一次启动时自动更新一次：新装或换了数据目录的机器，启动约 1 分钟后就会同步图标与适配快照，之后恢复成每周一 04:10。",
+            },
+            {
+                "kind": "note",
+                "text": "旧地址 share.zta.cc.cd 与 api.zta.cc.cd 仍然可用；想指到自己的接口，照旧用环境变量 PTBRUSH_SHARE_API，优先级最高。",
+            },
+        ],
+        "foot": "升级方式不变：Docker 拉 latest 重建容器，data 目录原样保留；Windows 与 Linux 覆盖升级，data 一起带走。广场打不开时先看提示里的地址能不能直接访问 https://share.133132131.xyz/api/share/sites。",
+    },
+    {
         "version": "1.4.1",
         "date": "2026-12-14",
         "title": "参数广场换了入口：不再依赖 workers.dev",

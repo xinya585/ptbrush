@@ -135,6 +135,14 @@ def predessert_update():
     update_library(reason="计划任务")
 
 
+# 站点库首次启动同步：只在新机器第一次启动时排一次，报告里能看出是开机触发的
+@catch_error
+def predessert_update_startup():
+    from tasks.predessert import update_library
+
+    update_library(reason="首次启动")
+
+
 # CookieCloud 自动同步：周期内检查一次，按勾选的触发条件决定要不要把 cookie 写回站点
 @catch_error
 def cookiecloud_auto_sync():
