@@ -24,6 +24,27 @@ from version import get_version
 # hot:  只在本机热更、还没打进正式安装包，界面上标一个「热更」小标签
 CHANGELOG: List[Dict[str, Any]] = [
     {
+        "version": "1.4.1",
+        "date": "2026-12-14",
+        "title": "参数广场换了入口：不再依赖 workers.dev",
+        "lead": "1.4.0 的广场默认走 Cloudflare 的 workers.dev 域名，这个域名在国内大量网络里被解析污染，表现是打开广场就报「连不上参数广场（ConnectionError）」，站点卡片后面全是「暂无」。这一版把默认入口换成自己的域名，解析和证书都由 Cloudflare 正常下发，跟刷流本体的网络环境无关。功能、数据、页面都没变。",
+        "items": [
+            {
+                "kind": "fix",
+                "text": "广场默认接口从 ptbrush-share.scyink.workers.dev 改为 share.zta.cc.cd，仍然指向同一个 Cloudflare Worker 与同一份 D1 数据，分享记录不会丢。装好即用，不用再手动配环境变量。",
+            },
+            {
+                "kind": "note",
+                "text": "仍支持用环境变量 PTBRUSH_SHARE_API 指到自建接口，优先级高于默认值；容器部署沿用原来的写法即可。",
+            },
+            {
+                "kind": "note",
+                "text": "广场连不上时，提示里会带上当前使用的接口地址（例如 https://share.zta.cc.cd），先确认这个地址能不能打开，再判断是不是本地网络的问题。",
+            },
+        ],
+        "foot": "升级方式不变：Docker 拉 latest 重建容器，data 目录原样保留；Windows 与 Linux 覆盖升级，data 一起带走。升级后打开广场如果仍显示暂无数据，先点「刷新」；确认网络能打开 https://share.zta.cc.cd 即可。",
+    },
+    {
         "version": "1.4.0",
         "date": "2026-12-13",
         "title": "参数广场：调好的刷流参数，能分享了",
