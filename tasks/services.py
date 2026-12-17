@@ -14,7 +14,7 @@ import threading
 import time
 import re
 from pathlib import Path
-from typing import Dict, List, Optional, Set
+from typing import Any, Dict, List, Optional, Set
 
 from paths import data_dir
 
@@ -53,6 +53,11 @@ _DELETED_RECENT: Dict[str, float] = {}
 # 放模块级：BrushService / PtTorrentService 每轮都会重新 new，挂在实例上会每轮归零。
 _ROTATION_CURSOR: Dict[str, int] = {"fetch": 0, "download": 0}
 
+# 刷流互斥锁：手动点「立即刷流」和 5 分钟的定时任务可能同时进来，
+# 两轮会各自读同一份候选池、把同一颗种子往下载器里加两遍。
+# 拿不到锁就跳过这一轮，不排队——下一轮本来就是 5 分钟后。
+_BRUSH_LOCK = threading.Lock()
+
 
 def _rotation_start(kind: str, count: int) -> int:
     """取本轮轮值的起始下标，并把游标推进到下一轮。"""
@@ -61,6 +66,7 @@ def _rotation_start(kind: str, count: int) -> int:
     start = int(_ROTATION_CURSOR.get(kind, 0)) % count
     _ROTATION_CURSOR[kind] = (start + 1) % count
     return start
+
 
 from loguru import logger
 from config.config import (
@@ -98,6 +104,89 @@ from db import (
 from qbittorrent import QBittorrent
 from infohash import infohash_v1
 from ptsite import TorrentFetch
+
+
+def _opt_truthy(value, default: bool = True) -> bool:
+    """站点 options 里的开关容错：true/1/yes 为真，false/0/no/off/否 为假。"""
+    if value is None:
+        return default
+    if isinstance(value, bool):
+        return value
+    return str(value).strip().lower() not in ("", "0", "false", "no", "off", "否")
+
+
+def _site_uses_rss(site: Any) -> bool:
+    """站点是不是「RSS 取种」模式：填了 rss_url 且没关 rss_fetch。
+
+    这类站点的种子来源只有 RSS，cookie 只负责逐条读详情页，
+    刷流选种也必须只在这批 RSS 条目里挑，不能捞历史候选。
+    """
+    opts = getattr(site, "options", None) or {}
+    if not str(opts.get("rss_url") or "").strip():
+        return False
+    return _opt_truthy(opts.get("rss_fetch"), True)
+
+
+def _rss_round_file() -> Path:
+    return data_dir() / "rss_round.json"
+
+
+def _load_rss_round() -> Dict[str, Any]:
+    """读 RSS 轮次记录：{站点名: {"time": ..., "ids": [...]}}。"""
+    try:
+        raw = json.loads(_rss_round_file().read_text(encoding="utf-8"))
+        return raw if isinstance(raw, dict) else {}
+    except Exception:
+        return {}
+
+
+def _rss_allowed_map(config) -> Dict[str, Set[str]]:
+    """{站点名/域名: 最近一轮 RSS 的种子 id}，只含「填了 RSS 且已有轮次记录」的站点。
+
+    用 SQL 过滤而不是先查 200 条再筛：RSS 站点每轮只有 20 条左右，
+    旧种分数往往更高，先 limit 会把新种挤在池子外面，过滤完反而一条都不剩。
+    """
+    rounds = _load_rss_round()
+    allowed: Dict[str, Set[str]] = {}
+    if not rounds:
+        return allowed
+    for site in getattr(config, "sites", None) or []:
+        if not _site_uses_rss(site):
+            continue
+        rec = rounds.get(str(site.name))
+        if not isinstance(rec, dict):
+            continue
+        ids = {str(x) for x in (rec.get("ids") or []) if str(x).strip()}
+        if not ids:
+            continue
+        allowed[str(site.name)] = ids
+        domain = str(getattr(site, "domain", "") or "").strip()
+        if domain:
+            allowed[domain] = ids
+    return allowed
+
+
+def _rss_ids_for(config, site_name: str) -> Optional[Set[str]]:
+    """该站点本轮允许选的 RSS 种子 id；None 表示不是 RSS 站点（或还没抓过，不过滤）。"""
+    return _rss_allowed_map(config).get(str(site_name))
+
+
+def _site_pool_cond(config, site_name: str):
+    """单站候选条件：RSS 站点锁在最近一轮 RSS 条目里，其它站按原样。"""
+    cond = TorrentDB.site == site_name
+    ids = _rss_ids_for(config, site_name)
+    if ids is None:
+        return cond
+    return cond & (TorrentDB.torrent_id.in_(sorted(ids)))
+
+
+def _sites_pool_cond(config, names: List[str]):
+    """多站候选条件：逐站拼 OR，各自套自己的 RSS 限制。"""
+    cond = None
+    for name in names:
+        piece = _site_pool_cond(config, name)
+        cond = piece if cond is None else (cond | piece)
+    return cond
 
 
 def filter_candidates(candidates, promotions, exclude_hr=True, min_free_hours=3, now=None):
@@ -269,6 +358,7 @@ class PtTorrentService():
             logger.info(f'开始处理站点:{site.name}, 正在初始化抓取器...')
             torrent_fetcher = None
             site_count = 0
+            site_ids: List[str] = []
             ok = True
             error = ""
             try:
@@ -285,6 +375,7 @@ class PtTorrentService():
                         f"做种数: {torrent.seeders}, 下载数: {torrent.leechers}, 评分: {torrent.score}"
                     )
                     self._insert_or_update_torrent(torrent)
+                    site_ids.append(str(torrent.id))
                     site_count += 1
                     count += 1
                 logger.info(f"站点{site.name}处理完成，已抓取{site_count}个种子")
@@ -300,6 +391,10 @@ class PtTorrentService():
             site_rows.append({"name": site.name, "count": site_count, "ok": ok, "error": error})
             if ok:
                 ok_sites.append(site.name)
+            # 填了 RSS 的站点：记下本轮 RSS 条目，刷流选种只从这批里挑（cookie 只负责读详情）。
+            # 限流/抓失败时不动旧记录，沿用上一轮 RSS 条目，避免一限流就整站断种。
+            if ok and site_count > 0 and _site_uses_rss(site):
+                self._write_rss_round(site, site_ids)
         logger.info(f"抓取PT站点种子完成，本轮共抓取到{count}个种子")
         # 记下各站本次抓取时间（单站周期要用），并更新「上次成功抓种」时间（休眠闸门要用）。
         # 只有真的抓成功才更新 last_success：一直失败说明站点或网络有问题，不能算「醒着」。
@@ -332,6 +427,33 @@ class PtTorrentService():
             path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
         except Exception as e:
             logger.warning(f"写抓种轮次记录失败（不影响抓种）: {e}")
+
+    # ---- RSS 轮次记录：RSS 站点的种子来源只有 RSS ----
+    #
+    # 填了 RSS 的站点，列表页不再是来源，cookie 只负责逐条读详情页（促销/H&R/体积/做种）。
+    # 所以选种也必须锁在「最近一轮 RSS 条目」里，否则会从候选库里翻出几周前的旧种，
+    # 那些种子在站上早已没人做种、促销也过期了。
+
+    def _write_rss_round(self, site: Any, ids: List[str]) -> None:
+        """记下某站最近一轮 RSS 的种子 id（按站点名存，同一站多份解析器也只有一份）。"""
+        path = _rss_round_file()
+        data: Dict[str, object] = {}
+        try:
+            if path.exists():
+                raw = json.loads(path.read_text(encoding="utf-8"))
+                if isinstance(raw, dict):
+                    data = raw
+        except Exception:
+            data = {}
+        data[str(site.name)] = {
+            "time": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+            "ids": [str(i) for i in ids if str(i).strip()],
+        }
+        try:
+            path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+            logger.info(f"RSS 轮次已记录：{site.name} 本轮 {len(ids)} 条，选种只在这批里挑")
+        except Exception as e:  # noqa: BLE001
+            logger.warning(f"写 RSS 轮次记录失败（不影响刷流）: {e}")
 
     def _insert_or_update_torrent(self, torrent: Torrent):
         updated_time = datetime.now()
@@ -1555,7 +1677,7 @@ class BrushService():
             for name in names:
                 rows = list(
                     TorrentDB.select()
-                    .where((TorrentDB.brushed == False) & (TorrentDB.site == name))  # noqa: E712
+                    .where((TorrentDB.brushed == False) & _site_pool_cond(self._config, name))  # noqa: E712
                     .order_by(TorrentDB.score.desc())
                     .limit(per_site_pool)
                 )
@@ -1564,14 +1686,17 @@ class BrushService():
         else:
             candidates = list(
                 TorrentDB.select()
-                .where(
-                    (TorrentDB.brushed == False)  # noqa: E712
-                    & (TorrentDB.site.in_(names))
-                )
+                .where((TorrentDB.brushed == False) & _sites_pool_cond(self._config, names))  # noqa: E712
                 .order_by(TorrentDB.score.desc())
                 .limit(pool_size)
             )
         if not candidates:
+            rss_names = [n for n in names if _rss_ids_for(self._config, n) is not None]
+            if rss_names:
+                logger.info(
+                    "本轮没有可挑的候选：RSS 站点（" + "、".join(rss_names)
+                    + "）的候选只取最近一轮 RSS 条目，本轮 RSS 为空或条目都不符合选种条件"
+                )
             return []
 
         # 每个站点各自的策略
@@ -1591,6 +1716,10 @@ class BrushService():
         reasons: Dict[str, int] = {}
         # qB 里还没下完的同名种子（按站点归类），用于跨站同名保护
         unfinished = self._unfinished_titles_by_site()
+        # 下载盘余量：全局闸只管「余量低于多少就不再新增」，管不了「这一颗本身就装不下」。
+        # 906 GiB 的包配上 849 GiB 余量，加进去必然把盘塞满、一堆种子变红，
+        # 所以单颗体积超过当前余量的直接不选（体积放行不了就等腾出空间再说）。
+        free_bytes = int(self.qb_free_space_size or 0)
 
         def _accept(row) -> tuple:
             """按站点策略检查一个候选，返回 (是否合格, 不合格原因)。"""
@@ -1605,6 +1734,13 @@ class BrushService():
             ok, why = self._pass_extra_filters(row)
             if not ok:
                 return False, why
+            # 单颗体积不能超过下载盘当前余量
+            need = int(getattr(row, "size", 0) or 0)
+            if free_bytes > 0 and need > free_bytes:
+                logger.debug(
+                    f"装不下: {row.name[:40]} 体积 {need / 1024 ** 3:.1f} GiB > 剩余 {free_bytes / 1024 ** 3:.1f} GiB"
+                )
+                return False, "超出剩余空间"
             # 跨站同名未完成保护：别的站点正在下这个片子，先别重复下
             site_of_title = unfinished.get(str(row.name))
             if site_of_title and row.site not in site_of_title:
@@ -2003,7 +2139,7 @@ class BrushService():
         """
         选种增强条件：
         - include/exclude：对标题做正则匹配
-        - size：单值是下限，区间要求落在区间内（单位 GiB）
+        - size：单值是上限（填 100 表示只下 100 GiB 以内），区间要求落在区间内（单位 GiB）
         - seeder：单值是上限，区间要求落在区间内
         - pubtime：单值是上限（只看最近多少分钟），区间要求落在区间内
 
@@ -2028,8 +2164,8 @@ class BrushService():
             gb = float(getattr(row, "size", 0) or 0) / 1024 ** 3
             parts = [float(x) for x in str(cfg.size).split("-")]
             if len(parts) == 1:
-                if gb < parts[0]:
-                    logger.debug(f"体积不符: {gb:.1f} GiB 低于下限 {parts[0]:g} GiB")
+                if gb > parts[0]:
+                    logger.debug(f"体积不符: {gb:.1f} GiB 超过上限 {parts[0]:g} GiB")
                     return False, "体积超限"
             elif not (parts[0] <= gb <= parts[1]):
                 logger.debug(f"体积不符: {gb:.1f} GiB 不在 {cfg.size} GiB 区间内")
@@ -2231,7 +2367,21 @@ class BrushService():
         except Exception as e:  # noqa: BLE001
             logger.warning(f"启动自动汇报线程失败（不影响加种）: {e}")
 
-    def brush(self)->int:
+    def brush(self) -> int:
+        """刷流入口（带互斥锁）：手动触发与定时任务撞车时，后到的这一轮直接跳过。
+
+        不加锁时两轮会各自读同一份候选池、把同一颗种子往下载器里加两次，
+        下载器那边虽然会按 hash 去重，但日志、加种计数、站点请求量都会被重复记账。
+        """
+        if not _BRUSH_LOCK.acquire(blocking=False):
+            logger.info("上一轮刷流还在进行中（手动触发或定时任务），本次跳过，避免重复加种")
+            return 0
+        try:
+            return self._brush_once()
+        finally:
+            _BRUSH_LOCK.release()
+
+    def _brush_once(self) -> int:
         """
         刷流入口,返回添加种子的个数
         """

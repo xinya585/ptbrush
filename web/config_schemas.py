@@ -66,10 +66,6 @@ class BrushInput(BaseModel):
     seed_time: float = Field(default=12, ge=0)
     hr_seed_time: float = Field(default=72, ge=0)
     seed_ratio: float = Field(default=1.0, ge=0)
-    seed_size: float = Field(default=0, ge=0)
-    download_time: float = Field(default=0, ge=0)
-    seed_avgspeed: float = Field(default=0, ge=0)
-    delete_size_range: str = ""
     include: str = ""
     exclude: str = ""
     size: str = "1-100"
@@ -107,7 +103,7 @@ class BrushInput(BaseModel):
     max_global_dl_speed: float = Field(default=0, ge=0, le=10240)
     max_global_up_speed: float = Field(default=0, ge=0, le=10240)
 
-    @field_validator("size", "seeder", "pubtime", "delete_size_range")
+    @field_validator("size", "seeder", "pubtime")
     @classmethod
     def _validate_number_range(cls, v: str) -> str:
         import re

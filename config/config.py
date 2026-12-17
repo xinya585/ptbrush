@@ -631,12 +631,10 @@ class BrushConfig(BaseModel):
     seed_time: float = Field(default=12, ge=0)      # 做种时长达到 N 小时就删
     hr_seed_time: float = Field(default=72, ge=0)   # H&R 种子做种达到 N 小时才删
     seed_ratio: float = Field(default=1.0, ge=0)     # 分享率达到 N 就删（仅对已完成种子）；实测做种 12h 只到 0.1~0.4，3.0 永不触发
-    seed_size: float = Field(default=0, ge=0)       # 累计上传达到 N GB 就删
-    download_time: float = Field(default=0, ge=0)   # 未完成种子下载耗时超过 N 小时就删
-    seed_avgspeed: float = Field(default=0, ge=0)   # 平均上传低于 N KB/s 就删（做种满 30 分钟才判）
 
-    # 动态删种（保种体积）："100" 到 100GB 就删到 100GB；"50-100" 到 100GB 删到 50GB；留空关闭
-    delete_size_range: str = ""
+    # 已移除的四个「哑参数」：seed_size（累计上传 N GB 删）、download_time（下载耗时超 N 小时删）、
+    # seed_avgspeed（平均上传低于 N 删）、delete_size_range（动态保种体积）。它们只存在于配置与接口里，
+    # 删种侧从来没有实现，填了也不会生效，1.4.3 起直接去掉；旧 config.toml 里的这几个键由 extra="ignore" 忽略。
 
     # ---- 删种闸门（1.3.6）----
     # 保护标签/分类：逗号分隔，命中 qB 的标签或分类就不参与任何自动删种（等宽保种目录用）
@@ -682,7 +680,7 @@ class BrushConfig(BaseModel):
     # 选种增强（留空不启用）
     include: str = ""   # 标题/描述必须匹配的正则
     exclude: str = ""   # 标题/描述命中就跳过
-    size: str = "1-100"  # 体积范围（GiB）："10" 表示不小于 10 GiB，"10-80" 表示这个区间
+    size: str = "1-100"  # 体积范围（GiB）："100" 表示不超过 100 GiB，"10-80" 表示这个区间
     seeder: str = "20"   # 做种人数范围："30" 表示不超过 30，"10-50" 表示这个区间
     pubtime: str = "60"  # 发布时间范围（分钟）："60" 表示 60 分钟内，"10-120" 表示这个区间
 
@@ -751,7 +749,7 @@ class BrushConfig(BaseModel):
         mode = str(v or "download").strip().lower()
         return mode if mode in ("download", "size") else "download"
 
-    @field_validator("size", "seeder", "pubtime", "delete_size_range")
+    @field_validator("size", "seeder", "pubtime")
     def validate_number_range(cls, v):
         """单值或区间必须形如 10 或 10-80，空值表示不启用。"""
         if v is None:
@@ -761,15 +759,6 @@ class BrushConfig(BaseModel):
             return ""
         if not re.fullmatch(r"\d+(?:\.\d+)?(?:-\d+(?:\.\d+)?)?", v):
             raise ValueError("请输入数字或数字范围，例如 10 或 10-80")
-        return v
-
-    @field_validator("delete_size_range")
-    def validate_delete_range_order(cls, v):
-        """动态删种区间必须下限小于上限，否则删到下限后就该停了却没停。"""
-        if v and "-" in v:
-            low, high = [float(x) for x in v.split("-")]
-            if low >= high:
-                raise ValueError("动态删种区间下限必须小于上限，例如 50-100")
         return v
 
     @field_validator("include", "exclude")
@@ -887,7 +876,9 @@ class PTBrushConfig(BaseSettings):
     # 下载器页的自定义 tracker 映射规则（TOML 段 [tracker_map]）
     tracker_map: Optional[TrackerMapConfig] = TrackerMapConfig()
 
-    model_config = SettingsConfigDict(toml_file=str(CONFIG_FILE_PATH))
+    # extra="ignore"：旧 config.toml / 旧备份里已经被删掉的历史键（如 seed_size、delete_size_range）
+    # 不报错、直接忽略，保证升级时老配置能直接加载。
+    model_config = SettingsConfigDict(toml_file=str(CONFIG_FILE_PATH), extra="ignore")
 
     @classmethod
     def settings_customise_sources(

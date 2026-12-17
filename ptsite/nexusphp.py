@@ -496,9 +496,12 @@ class NexusPhpSpider(BaseSiteSpider):
             root = ET.fromstring(resp.content or b"")
         except ET.ParseError as e:
             snippet = strip_tags(resp.text or "")[:120]
-            # 彩虹岛这类站对 RSS 做了刷新限流：60 秒内重复拉会直接回一段纯文本
+            # 彩虹岛这类站对 RSS 做了刷新限流：60 秒内重复拉会直接回一段纯文本。
+            # 限流是站点的正常保护，不是故障：本轮直接跳过（保留上一轮 RSS 条目继续参与选种），
+            # 不要把整站标成「抓取失败」，否则日志和仪表盘会被刷成红色。
             if re.search(r"refresh|try\s*again|too\s+(?:many|frequent)|限流|稍后", snippet, re.I):
-                raise Exception(f"[{self.site_name}] RSS 被站点限流：{snippet}")
+                logger.warning(f"[{self.site_name}] RSS 被站点限流，本轮跳过：{snippet}")
+                return
             raise Exception(f"[{self.site_name}] RSS 解析失败：{e}；返回内容片段：{snippet}")
         items = [node for node in root.iter() if node.tag.split("}")[-1].lower() == "item"]
         logger.info(f"[{self.site_name}] RSS 共 {len(items)} 条")

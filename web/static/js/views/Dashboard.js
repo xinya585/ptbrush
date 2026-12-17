@@ -273,7 +273,10 @@ export default defineComponent({
                 put('盘剩余', r.disk_free_gb + ' GiB');
             }
             if (r.size_range) {
-                put('体积区间', r.size_range + ' GiB');
+                // 单值是上限，区间是两端都卡：直接标出来，避免把「100」读成下限
+                const raw = String(r.size_range).trim();
+                const text = raw.includes('-') ? raw + ' GiB' : '≤' + raw + ' GiB';
+                put('体积门槛', text);
             }
             if (r.min_free_hours !== undefined) {
                 put('免费门槛', r.min_free_hours + ' 小时');

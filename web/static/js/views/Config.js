@@ -43,10 +43,6 @@ function emptyForm() {
             seed_time: 12,
             hr_seed_time: 72,
             seed_ratio: 1,
-            seed_size: 0,
-            download_time: 0,
-            seed_avgspeed: 0,
-            delete_size_range: '',
             include: '',
             exclude: '',
             size: '1-100',
@@ -132,10 +128,6 @@ function stripPayload(form) {
             seed_time: Number(form.brush.seed_time) || 0,
             hr_seed_time: Number(form.brush.hr_seed_time) || 0,
             seed_ratio: Number(form.brush.seed_ratio) || 0,
-            seed_size: Number(form.brush.seed_size) || 0,
-            download_time: Number(form.brush.download_time) || 0,
-            seed_avgspeed: Number(form.brush.seed_avgspeed) || 0,
-            delete_size_range: (form.brush.delete_size_range || '').trim(),
             include: (form.brush.include || '').trim(),
             exclude: (form.brush.exclude || '').trim(),
             size: (form.brush.size || '').trim(),
@@ -541,9 +533,9 @@ export default defineComponent({
                                 </div>
                             </el-form-item>
                             <el-form-item label="种子体积范围（GiB）">
-                                <el-input v-model="form.brush.size" clearable placeholder="例如 10 或 10-80" />
+                                <el-input v-model="form.brush.size" clearable placeholder="例如 100 或 10-80" />
                                 <div class="field-help">
-                                    单值表示下限：填 <code>10</code> 表示只下 10 GiB 以上的。区间表示两端都卡：<code>10-80</code> 表示只下 10 GiB 到 80 GiB 之间。留空不限制。这是选种门槛：整包体积不在区间内的种子不会被加入。太小的包没上传可抢，太大的包会长时间占着并发位。
+                                    <strong style="color:#f56c6c;font-weight:700;">单值表示上限：填 <code>100</code> 表示只下 100 GiB 以内的，再大的包不会被加入。</strong>区间表示两端都卡：<code>10-80</code> 表示只下 10 GiB 到 80 GiB 之间。留空不限制。这是选种门槛：整包体积不在范围内就不会被加入。太大的包会长时间占着并发位、还会把盘塞满。
                                 </div>
                             </el-form-item>
                             <el-form-item label="做种人数范围">
@@ -680,7 +672,7 @@ export default defineComponent({
                                     </div>
                                 </div>
                             </el-form-item>
-                            <el-form-item label="低速上传持续（分钟）就删（盒子专用）">
+                            <el-form-item label="低速上传持续（分钟）就删">
                                 <div style="display:flex;align-items:center;gap:10px;width:100%;margin-bottom:8px;">
                                     <el-switch
                                         v-model="form.brush.slow_up_delete_enabled"
@@ -705,7 +697,7 @@ export default defineComponent({
                                     <span class="row-unit">分钟</span>
                                 </div>
                                 <div class="field-help">
-                                    只管上传，且<b>只监测已经下载完成的种子</b>：下载中的种上传速度低是正常的（数据还没凑齐），拿它当下的速度判会误删抢手种；已下完的种挂着却只跑 0.0x MiB/s，才说明真没人要。上传速度低于这个值并持续这么多分钟，就删掉腾出保种位和带宽。盒子（seedbox）位子有限，一个种挂着只跑 0.0x MiB/s，留着纯占坑，不如换新热门种。计时从掉速那一刻算，中途上传回升就清零；下载侧的死种另有「低速下载持续就删」管，两条互不影响。H&amp;R 种子跳过，不会被这条提前删掉。<b>左侧是这条逻辑的总开关</b>：关着的时候完全不判，两个数字只是记住的草稿（灰掉不可改）；打开后还要求阈值和分钟都大于 0 才真删，双保险。实际判定精度取决于检查周期，分钟数建议填检查周期的整数倍。
+                                    只管上传，且<strong style="color:#f56c6c;font-weight:700;">只监测已经下载完成的种子</strong>：下载中的种上传速度低是正常的（数据还没凑齐），拿它当下的速度判会误删抢手种；已下完的种挂着却只跑 0.0x MiB/s，才说明真没人要。上传速度低于这个值并持续这么多分钟，就删掉腾出保种位和带宽。盒子（seedbox）位子有限，一个种挂着只跑 0.0x MiB/s，留着纯占坑，不如换新热门种。计时从掉速那一刻算，中途上传回升就清零；下载侧的死种另有「低速下载持续就删」管，两条互不影响。H&amp;R 种子跳过，不会被这条提前删掉。<strong style="color:#f56c6c;font-weight:700;">左侧是这条逻辑的总开关</strong>：关着的时候完全不判，两个数字只是记住的草稿（灰掉不可改）；打开后还要求阈值和分钟都大于 0 才真删，双保险。实际判定精度取决于检查周期，分钟数建议填检查周期的整数倍。
                                 </div>
                             </el-form-item>
                             <el-form-item label="无上传超时（分钟）">

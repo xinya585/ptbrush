@@ -1135,9 +1135,18 @@ export default defineComponent({
                             <div class="st-field span2">
                                 <div class="st-label">RSS 地址</div>
                                 <el-input v-model="draft.rss_url" placeholder="https://pt.example.com/torrentrss.php?rows=50&amp;passkey=..." />
-                                <div class="st-help">
-                                    填了就走 RSS 抓种：RSS 只负责「有哪些新种」，促销、免费剩余、H&amp;R、做种数、体积由 Cookie 逐条打开详情页核对。
-                                    留空则按站点列表页抓取。条数默认按地址里的 rows=，也可以在下面单独指定。
+                                <div v-if="(draft.rss_url || '').trim()" class="rss-run-note">
+                                    <div class="rss-run-note-title">填了 RSS 之后的运行方式</div>
+                                    <ol>
+                                        <li><b>抓种只认这一条 RSS</b>：每个抓种周期拉一次这个地址，只拿「有哪些新种」，条数按地址里的 rows=，也可以在下面单独覆盖。</li>
+                                        <li><b>Cookie 只负责核对详情</b>：逐条打开 details.php 确认促销、免费剩余、H&amp;R、做种数、体积，不再去列表页翻。</li>
+                                        <li><b>刷流选种只在这批里挑</b>：直接从本轮 RSS 条目中筛，不会再回候选库捞历史旧种，老种子留着做种不会重复下载。</li>
+                                        <li><b>本轮为空就空着</b>：RSS 没新种或撞上站点的限流，这一轮不选种，等下个周期，绝不啃旧种子凑数。</li>
+                                    </ol>
+                                    <div class="rss-run-note-foot">留空则退回站点列表页抓取；填了但不想用，把下面的「用 RSS 抓种」关掉即可，RSS 地址会留在配置里。</div>
+                                </div>
+                                <div v-else class="st-help">
+                                    留空则按站点列表页抓取全部新种。填上 RSS 后，抓种、核对、选种会整体切到 RSS 流程，保存后这里会展开具体说明。
                                 </div>
                             </div>
                         </div>
