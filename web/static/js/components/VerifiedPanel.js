@@ -131,49 +131,6 @@ export default defineComponent({
                     </div>
                 </div>
             </el-card>
-
-            <el-card shadow="hover">
-                <template #header>
-                    <strong>反馈与联系</strong>
-                </template>
-                <div style="line-height:1.95;color:#4b5563;">
-                    <p style="margin:0 0 8px;color:#1f2937;font-weight:600;">站点适配 / 抓取对不上</p>
-                    <p style="margin:0 0 10px;">
-                        一个人手上的站有限，做不到每个站都天生匹配。如果你的站没出现在上表，
-                        或者跑起来发现某一站「该抓的没抓到、不该抓的抓进来了」，请到 GitHub 仓库的
-                        <a href="https://github.com/xinya585/ptbrush/issues" target="_blank" rel="noopener">Issues</a>
-                        里提交，附上站点地址、现象和复现步骤，方便按真实页面核对。
-                    </p>
-                    <p style="margin:0 0 10px;">
-                        涉及登录态的测试账号或完整 Cookie 不要直接贴在公开 Issue 里；需要时在 Issue 里先说明情况。
-                    </p>
-
-                    <el-divider style="margin:22px 0 16px;" />
-
-                    <p style="margin:0 0 8px;color:#1f2937;font-weight:600;">项目地址</p>
-                    <p style="margin:0 0 10px;">
-                        官网、Docker 镜像、源码仓库和 CookieCloud 都在下面，安装包下载与版本更新日志以官网为准。
-                    </p>
-                    <div class="verified-contact">
-                        <div class="verified-contact-item">
-                            <span class="verified-contact-label">官网</span>
-                            <a href="https://zta.cc.cd/" target="_blank" rel="noopener">https://zta.cc.cd/</a>
-                        </div>
-                        <div class="verified-contact-item">
-                            <span class="verified-contact-label">Docker</span>
-                            <a href="https://hub.docker.com/r/xinya585/ptbrush" target="_blank" rel="noopener">hub.docker.com/r/xinya585/ptbrush</a>
-                        </div>
-                        <div class="verified-contact-item">
-                            <span class="verified-contact-label">GitHub</span>
-                            <a href="https://github.com/xinya585/ptbrush" target="_blank" rel="noopener">github.com/xinya585/ptbrush</a>
-                        </div>
-                        <div class="verified-contact-item">
-                            <span class="verified-contact-label">CookieCloud</span>
-                            <a href="https://cookie.scy.cc.cd/" target="_blank" rel="noopener">https://cookie.scy.cc.cd/</a>
-                        </div>
-                    </div>
-                </div>
-            </el-card>
         </div>
     `,
 });

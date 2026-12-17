@@ -31,7 +31,7 @@ export default defineComponent({
 
         // 底部公告：作者手上的站点有限，做不到站站完美，遇到问题引导到电报反馈。
         // 一句话放不下就横向慢速滚动（悬停暂停，方便读完再点图标），放得下就静止显示。
-        const NOTICE_TEXT = '作者手上的 PT 账号有限，无法保证每个站点都完美匹配。发现问题请点右侧电报图标反馈；若能提供站点测试账号，修复会更快。群策群力，软件才会更好用。';
+        const NOTICE_TEXT = '作者手上的 PT 账号有限，无法保证每个站点都完美匹配。发现问题请点右侧电报反馈，能提供测试账号会更快。群策群力，软件才更好用。';
         const noticeText = ref(NOTICE_TEXT);
         const noticeScroll = ref(false);
         const noticeBox = ref(null);
@@ -41,11 +41,11 @@ export default defineComponent({
             if (!el || !el.querySelector) return;
             const text = el.querySelector('.app-footer-notice-text');
             if (!text) return;
-            // 每份文案自带右侧留白（滚动时两份拼接用），判断是否放得下要把它减掉
-            const gapPx = parseFloat(window.getComputedStyle(text).paddingRight) || 0;
+            // 静止态也要完整可读：只要一行放不下就滚，宁可慢滚也不截断半句话
+            const style = window.getComputedStyle(text);
+            const gapPx = parseFloat(style.paddingRight) || 0;
             const textWidth = text.scrollWidth - gapPx;
-            // +2 的余量：亚像素宽度差会让最后一两个字被裁掉，宁可直接开滚
-            noticeScroll.value = textWidth > el.clientWidth + 2;
+            noticeScroll.value = textWidth > el.clientWidth - 2;
         }
 
         async function loadVersion() {
@@ -251,6 +251,16 @@ export default defineComponent({
                         <a class="app-footer-icon is-docker" href="https://hub.docker.com/r/xinya585/ptbrush" target="_blank" rel="noopener" aria-label="Docker Hub 镜像" title="Docker Hub 镜像">
                             <svg viewBox="0 0 24 24" aria-hidden="true">
                                 <path fill="currentColor" d="M13.98 11.08h2.12a.19.19 0 0 0 .19-.19V9.01a.19.19 0 0 0-.19-.19h-2.12a.19.19 0 0 0-.18.19v1.88c0 .1.08.19.18.19m-2.95-5.43h2.12a.19.19 0 0 0 .18-.19V3.57a.19.19 0 0 0-.18-.18h-2.12a.19.19 0 0 0-.19.18v1.89c0 .1.09.19.19.19m0 2.72h2.12a.19.19 0 0 0 .18-.19V6.29a.19.19 0 0 0-.18-.18h-2.12a.19.19 0 0 0-.19.18v1.89c0 .1.09.18.19.18m-2.93 0h2.12a.19.19 0 0 0 .18-.19V6.29a.19.19 0 0 0-.18-.18H8.1a.19.19 0 0 0-.18.18v1.89c0 .1.08.18.18.18m-2.97 0h2.12a.19.19 0 0 0 .19-.19V6.29a.19.19 0 0 0-.19-.18H5.14a.19.19 0 0 0-.19.18v1.89c0 .1.09.18.19.18m5.9 2.72h2.12a.19.19 0 0 0 .18-.19V9.01a.19.19 0 0 0-.18-.19h-2.12a.19.19 0 0 0-.19.19v1.88c0 .1.09.19.19.19m-2.93 0h2.12a.19.19 0 0 0 .18-.19V9.01a.19.19 0 0 0-.18-.19H8.1a.19.19 0 0 0-.18.19v1.88c0 .1.08.19.18.19m-2.97 0h2.12a.19.19 0 0 0 .19-.19V9.01a.19.19 0 0 0-.19-.19H5.14a.19.19 0 0 0-.19.19v1.88c0 .1.09.19.19.19m-2.92 0h2.12a.19.19 0 0 0 .18-.19V9.01a.19.19 0 0 0-.18-.19H2.22a.19.19 0 0 0-.19.19v1.88c0 .1.09.19.19.19M23.76 9.89c-.06-.05-.67-.51-1.95-.51-.34 0-.68.03-1.01.09-.25-1.7-1.65-2.53-1.72-2.57l-.34-.2-.23.33c-.28.44-.49.92-.61 1.43-.23.97-.09 1.88.4 2.66-.59.33-1.55.41-1.74.42H.75a.75.75 0 0 0-.75.75 11.4 11.4 0 0 0 .69 4.06c.55 1.43 1.36 2.48 2.41 3.12 1.18.73 3.1 1.14 5.28 1.14.98 0 1.96-.09 2.93-.27a11.6 11.6 0 0 0 3.73-1.59 10.2 10.2 0 0 0 2.99-3.47c.56-1.15.89-2.4.99-3.67h.09c1 .02 1.63-.4 1.97-.74.23-.22.4-.48.52-.77l.07-.22-.07-.15Z"/>
+                            </svg>
+                        </a>
+                        <a class="app-footer-icon is-cookie" href="https://cookie.scy.cc.cd/" target="_blank" rel="noopener" aria-label="CookieCloud" title="CookieCloud">
+                            <svg viewBox="0 0 24 24" aria-hidden="true">
+                                <circle cx="12" cy="12" r="8.6" fill="none" stroke="currentColor" stroke-width="1.9"/>
+                                <circle cx="9.1" cy="9.3" r="1.25" fill="currentColor"/>
+                                <circle cx="14.6" cy="8.6" r="1" fill="currentColor"/>
+                                <circle cx="8.6" cy="14.8" r="0.95" fill="currentColor"/>
+                                <circle cx="13.4" cy="13.3" r="1.4" fill="currentColor"/>
+                                <circle cx="16.6" cy="15.4" r="0.85" fill="currentColor"/>
                             </svg>
                         </a>
                         <a class="app-footer-link" href="https://t.me/+sfl6a3I76h45ZWQ1" target="_blank" rel="noopener" aria-label="Telegram 反馈群" title="Telegram 反馈群">
