@@ -97,6 +97,44 @@ export default defineComponent({
             return rows;
         });
 
+        // 已上传 / 已下载相对种子体积的百分比：超 100% 就照实写，说明这单已经赚出本了
+        function pctOfSize(row, field) {
+            const size = Number(row.size || 0);
+            const v = Number(row[field] || 0);
+            if (!size || !v) return '';
+            const pct = (v / size) * 100;
+            return (pct >= 100 ? Math.round(pct) : pct.toFixed(pct < 10 ? 1 : 0)) + '%';
+        }
+
+        // 已下载相对体积：下到九成多就是完整了（协议开销会略微超过 100%），别再写成 102% 让人误会
+        function dlNote(row) {
+            const pct = pctOfSize(row, 'dl_total');
+            if (!pct) return '';
+            const size = Number(row.size || 0);
+            const p = (Number(row.dl_total || 0) / size) * 100;
+            if (p >= 97 && p <= 106) return '已下完整';
+            return '占体积 ' + pct;
+        }
+
+        // 分享率：刷流看的是这单有没有回本，已下载为 0 时没法算，给「—」
+        function shareText(row) {
+            const up = Number(row.up_total || 0);
+            const dl = Number(row.dl_total || 0);
+            if (!dl) return up > 0 ? '∞' : '—';
+            return (up / dl).toFixed(2);
+        }
+
+        // 低于 1 还没回本（红），1~1.5 刚够（黄），1.5 以上（绿）
+        function shareTone(row) {
+            const up = Number(row.up_total || 0);
+            const dl = Number(row.dl_total || 0);
+            if (!dl) return up > 0 ? 'is-good' : 'is-idle';
+            const r = up / dl;
+            if (r >= 1.5) return 'is-good';
+            if (r >= 1) return 'is-mid';
+            return 'is-low';
+        }
+
         // 空转种：免费期快结束却零上传，手动清理（先预览再确认）
         const idleLoading = ref(false);
 
@@ -379,6 +417,10 @@ export default defineComponent({
             formatGiB,
             truncate,
             sortedTorrents,
+            shareText,
+            shareTone,
+            pctOfSize,
+            dlNote,
             freeLeftOf,
             freeEndShort,
             cleanIdle,
@@ -652,7 +694,7 @@ export default defineComponent({
                     </div>
                 </template>
                 <el-table :data="sortedTorrents" stripe size="small">
-                    <el-table-column label="名称" min-width="300">
+                    <el-table-column label="名称" min-width="272">
                         <template #default="{ row }">
                             <el-tooltip :content="row.name" placement="top" :show-after="200">
                                 <div class="torrent-name">{{ row.name }}</div>
@@ -660,17 +702,29 @@ export default defineComponent({
                         </template>
                     </el-table-column>
                     <el-table-column prop="site" label="站点" width="88" />
-                    <el-table-column label="上传速度" width="96" align="right">
-                        <template #default="{ row }">{{ formatSpeed(row.upspeed) }} MiB/s</template>
+                    <el-table-column label="体积" width="100" align="right">
+                        <template #default="{ row }">{{ formatBytes(row.size) || '—' }}</template>
                     </el-table-column>
-                    <el-table-column label="下载速度" width="96" align="right">
-                        <template #default="{ row }">{{ formatSpeed(row.dlspeed) }} MiB/s</template>
+                    <el-table-column label="已上传" width="106" align="right">
+                        <template #default="{ row }">
+                            <div>{{ formatBytes(row.up_total) }}</div>
+                            <div v-if="pctOfSize(row, 'up_total')" class="bytes-pct">
+                                占体积 {{ pctOfSize(row, 'up_total') }}
+                            </div>
+                        </template>
                     </el-table-column>
-                    <el-table-column label="已上传" width="92" align="right">
-                        <template #default="{ row }">{{ formatBytes(row.up_total) }}</template>
+                    <el-table-column label="已下载" width="106" align="right">
+                        <template #default="{ row }">
+                            <div>{{ formatBytes(row.dl_total) }}</div>
+                            <div v-if="pctOfSize(row, 'dl_total')" class="bytes-pct">
+                                {{ dlNote(row) }}
+                            </div>
+                        </template>
                     </el-table-column>
-                    <el-table-column label="已下载" width="92" align="right">
-                        <template #default="{ row }">{{ formatBytes(row.dl_total) }}</template>
+                    <el-table-column label="分享率" width="88" align="right">
+                        <template #default="{ row }">
+                            <span :class="['share-ratio', shareTone(row)]">{{ shareText(row) }}</span>
+                        </template>
                     </el-table-column>
                     <el-table-column label="剩余免费" width="98" align="center">
                         <template #default="{ row }">
@@ -680,7 +734,7 @@ export default defineComponent({
                     <el-table-column label="免费截止" width="140" align="center">
                         <template #default="{ row }">{{ freeEndShort(row.free_end_time) }}</template>
                     </el-table-column>
-                    <el-table-column prop="score" label="分数" width="66" align="right" />
+                    <el-table-column prop="score" label="分数" width="78" align="right" />
                     <template #empty>
                         <span style="color:#909399;">暂无刷流种子</span>
                     </template>

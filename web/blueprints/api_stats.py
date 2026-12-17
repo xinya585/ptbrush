@@ -85,6 +85,7 @@ def get_stats():
                         {
                             "name": re.sub(r"__meta\..*$", "", t.name or ""),
                             "site": t.site,
+                            "size": int(getattr(t, "size", 0) or getattr(t, "total_size", 0) or 0),
                             "upspeed": int(t.upspeed or 0),
                             "dlspeed": int(t.dlspeed or 0),
                             "up_total": int(t.up_total_size or 0),
@@ -128,6 +129,7 @@ def get_stats():
                     {
                         "name": torrent_model.name,
                         "site": torrent_model.site,
+                        "size": int(torrent_model.size or 0),
                         "upspeed": bt.upspeed if bt else 0,
                         "dlspeed": bt.dlspeed if bt else 0,
                         "up_total": bt.up_total_size if bt else 0,

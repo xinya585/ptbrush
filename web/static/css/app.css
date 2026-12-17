@@ -2354,6 +2354,34 @@ body {
     color: #a8abb2;
 }
 
+/* 已上传 / 已下载下面的「占体积 X%」 */
+.bytes-pct {
+    font-size: 11.5px;
+    line-height: 15px;
+    color: #a8abb2;
+    font-variant-numeric: tabular-nums;
+}
+
+/* 分享率：<1 没回本、1~1.5 刚够、≥1.5 稳 */
+.share-ratio {
+    font-size: 13px;
+    font-variant-numeric: tabular-nums;
+    color: #303133;
+}
+.share-ratio.is-good {
+    color: #67c23a;
+    font-weight: 600;
+}
+.share-ratio.is-mid {
+    color: #e6a23c;
+}
+.share-ratio.is-low {
+    color: #f56c6c;
+}
+.share-ratio.is-idle {
+    color: #a8abb2;
+}
+
 /* 仪表盘种子名：最多两行，超出的省略，鼠标悬停看全文 */
 .torrent-name {
     display: -webkit-box;
