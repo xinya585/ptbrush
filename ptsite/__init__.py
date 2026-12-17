@@ -34,6 +34,9 @@ TYPE_ALIASES = {
     "peer-go": "peergo",
     "peer_go": "peergo",
     "pg": "peergo",
+    "gazelle": "gazelle",
+    "dic": "gazelle",
+    "dicmusic": "gazelle",
 }
 
 # 给 Web 界面用的类型元数据
@@ -69,6 +72,16 @@ SITE_TYPE_META = [
         "default_name": "新站点",
         "default_headers": [],
     },
+    {
+        "value": "gazelle",
+        "label": "Gazelle",
+        "description": "音乐站（如 DIC Music）：填站点地址 + 浏览器 Cookie，免费种全靠列表页 tl_free 标记",
+        "needs_cookie": True,
+        "needs_base_url": True,
+        "needs_rss_url": False,
+        "default_name": "新站点",
+        "default_headers": [],
+    },
 ]
 
 
@@ -85,6 +98,7 @@ class TorrentFetch:
     # 放在类体里 import：此时 ptsite.base 已加载完，不会循环导入
     from ptsite.mteam import MTeamSpider
     from ptsite.nexusphp import NexusPhpSpider
+    from ptsite.gazelle import GazelleSpider
     from ptsite.peergo import PeerGoSpider
     from ptsite.rss import RssSpider
 
@@ -96,6 +110,7 @@ class TorrentFetch:
         "nexusphp": NexusPhpSpider,
         "rss": RssSpider,
         "peergo": PeerGoSpider,
+        "gazelle": GazelleSpider,
     }
 
     def __init__(
@@ -211,6 +226,9 @@ class TorrentFetch:
         if str(options.get("api_key") or "").strip():
             return "mteam"
         if base_url:
+            # DIC Music 这类 Gazelle 音乐站不是 NexusPHP 版式，自动推断会抓空
+            if "dicmusic." in base_url.lower():
+                return "gazelle"
             return "nexusphp"
         if options.get("rss_url") or options.get("rss_urls"):
             return "rss"

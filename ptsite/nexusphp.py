@@ -76,7 +76,10 @@ PROMO_PATTERNS = [
         re.compile(
             r"freeleech|pro_free"
             r"|class\s*=\s*[\"'][^\"']*free[^\"']*[\"']"
-            r"|alt\s*=\s*[\"'][^\"']*free[^\"']*[\"']",
+            r"|alt\s*=\s*[\"'][^\"']*free[^\"']*[\"']"
+            # 图标文件名也算：TTG 详情的免费标记是 <img src="/pic/ico_free.gif">，
+            # 没有 class/alt 可认，只在图片路径里写着 free。
+            r"|src\s*=\s*[\"'][^\"']*(?:free|freeleech)[^\"']*[\"']",
             re.I,
         ),
         "free",
@@ -104,7 +107,7 @@ DATETIME_RE = re.compile(r"(\d{4}-\d{2}-\d{2})\s*(\d{2}:\d{2}(?::\d{2})?)")
 # 免费截止被系统性高估一天，免费到期后种子还在跑，站点就把流量记成下载量。
 # 注意：不要用裸 left 做锚点，种子名里 "The Leftovers" 这种词会被误当成剩余时间。
 REMAIN_RE = re.compile(
-    r"(?:优惠剩余时间|剩余时间|剩餘時間|剩余|剩餘|time\s*left)\s*[:：]?\s*"
+    r"(?:优惠剩余时间|剩余时间|剩餘時間|离过期时间还有|離過期時間還有|过期时间还有|限时|限時|剩余|剩餘|time\s*left)\s*[:：]?\s*"
     r"([0-9０-９a-zA-Z天日時时分秒小時\s]+)",
     re.I,
 )
@@ -120,8 +123,39 @@ FREE_END_ABS_RE = re.compile(
 )
 # 绝对时间的可信窗口：只认「未来且不超过 40 天」的时间戳，避免把发种时间、做种记录算进来
 FREE_END_MAX_DAYS = 40
+# 彩虹岛/CHDBits 的 h1 写法：(限时<span title="2026-12-18 01:27:28">10时6分</span>)
+# 这一格才是免费截止。页面里同时还有一条与「发布时间」同值的时间戳（比截止时间早整整一轮，
+# 常见是早 12 小时），如果把它也拿去 min()，免费截止会被算到过去，种子全部误判「免费时间不足」。
+REMAIN_LIMIT_ABS_RE = re.compile(
+    r"(?:限时|限時)[^\n]{0,80}?title\s*=\s*[\"']"
+    r"([0-9]{4}-[0-9]{1,2}-[0-9]{1,2}\s+[0-9]{1,2}:[0-9]{2}(?::[0-9]{2})?)[\"']",
+    re.I,
+)
+# 一个绝对时间戳要能当免费截止，它旁边必须真的写着促销：
+# 观众站的窗口里只有「由 匿名 发布于 1天前」这一个戳，没有促销格，
+# 旧逻辑把发布时间当截止，整站免费种都被算成「早已过期」。
+PROMO_CONTEXT_RE = re.compile(
+    r"限时|限時|剩余时间|剩餘時間|免费|免費|pro_free|pro_2x|pro_2up|twoupfree|promotion-tag|优惠",
+    re.I,
+)
 
 _FULLWIDTH_DIGITS = str.maketrans("０１２３４５６７８９", "0123456789")
+
+# 详情页正文的「本种子…免费」声明（TTG：「本种子限时不计流量（Freeleech）下载！…到期时间为…」）。
+# 主语是「本种子」，推荐区/评论区的促销图标不会这样写，可以越出 3200 字符窗口直接用全文判定。
+SELF_FREE_RE = re.compile(
+    r"本[种子種]\s*(?:限时|限時|免费|免費)?[^。！!<]{0,40}?"
+    r"(?:freeleech|不计流量|不計流量|免费下载|免費下載|免流量)",
+    re.I,
+)
+
+# 页面直接写死「到期时间为 2026-12-18 05:10」的站（TTG 的免费提示就是这种写法）。
+# 这种是站点自己算好的绝对时间，比「还剩 10 小时」可靠，也不依赖 title 属性。
+FREE_END_EXPLICIT_RE = re.compile(
+    r"(?:到期时间|到期時間|过期时间|過期時間|结束时间|結束時間|expires?(?:\s*at)?|end\s*time)"
+    r"\s*[:：为是]?\s*([0-9]{4}-[0-9]{1,2}-[0-9]{1,2}\s+[0-9]{1,2}:[0-9]{2}(?::[0-9]{2})?)",
+    re.I,
+)
 
 LOGIN_RE = re.compile(r"(takelogin\.php|login\.php\?returnto|你还没有登录|请先登录|please login)", re.I)
 
@@ -147,6 +181,8 @@ def split_tr_chunks(text: str) -> List[str]:
 
 class NexusPhpSpider(BaseSiteSpider):
     TYPE = "nexusphp"
+    # RSS 默认一次拉多少条：太小会漏掉免费种（新种把窗口挤满），太大则详情页请求变多、易被限流
+    DEFAULT_RSS_ROWS = 50
 
     def __init__(self, cookie: str = "", headers=None, site_name: str = "", options: Optional[Dict[str, Any]] = None):
         super().__init__(cookie, headers, site_name, options)
@@ -179,8 +215,13 @@ class NexusPhpSpider(BaseSiteSpider):
         self.rss_url = str(opts.get("rss_url") or "").strip()
         self.rss_fetch = bool(self.rss_url) and self._truthy(opts.get("rss_fetch"), True)
         self.rss_detail_check = self._truthy(opts.get("rss_detail_check"), True)
-        # rows：部分站（彩虹岛）用 rows=N 控制条数，填 0 表示不改用户写的地址
+        # rows：RSS 一次给多少条，决定「抓种窗口」有多大。
+        # 站点默认只给 10 条，新种几分钟就把免费种挤出窗口，抓种会整段漏掉
+        # （彩虹岛、高清杜比实测：rows=10 只抓到 6 条免费种，调到 50 条同一个站抓到 33 条）。
+        # 所以 0/不填一律按 50 处理，不再有「按地址原样」这个容易踩坑的分支。
         self.rss_rows = int(opts.get("rss_rows") or 0)
+        if self.rss_rows <= 0:
+            self.rss_rows = self.DEFAULT_RSS_ROWS
         # 单轮最多产出多少条（0 表示不限）
         self.rss_max = int(opts.get("rss_max") or 0)
         # RSS 里带的直链（多数带 passkey），优先用它下载，避免再拼 download.php 被站点当 404
@@ -213,7 +254,12 @@ class NexusPhpSpider(BaseSiteSpider):
         conf = self.options.get("promotion_params")
         if conf:
             return [dict(p) for p in conf]
-        return [{"spstate": n} for n in (1, 2, 3, 4)]
+        nums = [1, 2, 3, 4]
+        # 5/6 在部分站是更弱的促销：朋友站实测 spstate=6 整页 50% 下载、5 是半价精选，
+        # 1~4 里完全没有半价种。只勾免费类促销时没必要多抓这两页，勾了半价才加上。
+        if any(p in self.promotions for p in ("half_down", "2x")):
+            nums += [5, 6]
+        return [{"spstate": n} for n in nums]
 
     def _browse_urls(self) -> List[str]:
         browse_params = self.options.get("browse_params")
@@ -338,7 +384,11 @@ class NexusPhpSpider(BaseSiteSpider):
 
     @classmethod
     def _detail_window(cls, html: str, torrent_id) -> str:
-        """截取详情页里属于「本种子」的标题窗口，避免把别的种子/别的版本的促销图标算进来。"""
+        """截取详情页里属于「本种子」的标题窗口，避免把别的种子/别的版本的促销图标算进来。
+
+        注意不要改成「以 <h1 为锚点」：大页面的关联推荐区里还挂着别的免费种，
+        全文找 pro_free 会把它们算到本种头上，只有下载链接这一段的图标才属于本种。
+        """
         anchors = list(cls.DETAIL_ANCHORS) + [
             f"download.php?id={torrent_id}",
             f"details.php?id={torrent_id}",
@@ -419,8 +469,12 @@ class NexusPhpSpider(BaseSiteSpider):
 
     RSS_ID_RE = re.compile(r"[?&](?:id|torrent_id|tid)=(\d+)", re.I)
     # 详情页「基本信息」行：<b>大小：</b>57.37 GB —— 不扫简介里的 "Disc Size: ... bytes"
+    # TTG 写「尺寸」，且标签和值分在两个单元格里（尺寸</td><td>23.22 GB (24,935,589,932 字节)），
+    # strip_tags 之后是「尺寸23.22 GB」，中间没有冒号，所以冒号要可选、并允许跨单元格。
     DETAIL_SIZE_RE = re.compile(
-        r"(?:文件大小|大小|Size)\s*[：:]\s*(?:</?b>\s*)*([\d.,]+)\s*(TiB|GiB|MiB|KiB|TB|GB|MB|KB)\b",
+        r"(?:文件大小|文件尺寸|大小|尺寸|體積|体积|Size)\s*[：:]?\s*"
+        r"(?:</?b>\s*)*(?:</t[dh]>\s*<t[dh][^>]*>\s*)?"
+        r"([\d.,]+)\s*(TiB|GiB|MiB|KiB|TB|GB|MB|KB)\b",
         re.I,
     )
     # 做种/下载：彩虹岛写「93个做种者」，多数 NexusPHP 写「做种 93」或「Seeders: 93」
@@ -442,7 +496,11 @@ class NexusPhpSpider(BaseSiteSpider):
     )
 
     def _rss_url_with_rows(self) -> str:
-        """按 rss_rows 改写 RSS 地址里的 rows 参数（0 表示原样使用）。"""
+        """按 rss_rows 改写 RSS 地址里的 rows 参数。
+
+        rss_rows 恒为正值（0/不填在初始化时已经落到 DEFAULT_RSS_ROWS），
+        这里不再有「原样请求」的分支，避免用户地址里写死 rows=10 又把窗口卡小。
+        """
         url = self.rss_url
         if self.rss_rows <= 0:
             return url
@@ -509,6 +567,7 @@ class NexusPhpSpider(BaseSiteSpider):
         emitted = 0
         checked = 0
         skipped_promo = 0
+        detail_failed = 0
         for item in items:
             if self.rss_max and emitted >= self.rss_max:
                 break
@@ -546,6 +605,8 @@ class NexusPhpSpider(BaseSiteSpider):
                     hr_hours = float(status.get("hr_hours") or 0)
                     created = status.get("created") or created
                     free_end = status.get("free_end")
+                else:
+                    detail_failed += 1
 
             if not self._promotion_allowed(promotion):
                 skipped_promo += 1
@@ -582,6 +643,7 @@ class NexusPhpSpider(BaseSiteSpider):
         logger.info(
             f"[{self.site_name}] RSS 模式完成：条目 {len(items)}，详情核对 {checked}，"
             f"促销不符 {skipped_promo}，产出 {emitted}"
+            + (f"，详情页没取到 {detail_failed}" if detail_failed else "")
         )
 
     def _detail_status(self, torrent_id: int, title: str = "") -> Optional[Dict[str, Any]]:
@@ -614,6 +676,15 @@ class NexusPhpSpider(BaseSiteSpider):
         """
         h1 = page.find("<h1")
         body = page[h1:] if h1 >= 0 else page
+        # 高清杜比这类站开启 2FA 后，未完成验证的 Cookie 会被重定向到 take2fa.php，
+        # 详情页只剩壳子（没有促销/下载/做种），抓种会静默 0 产出。这里明确报出来。
+        if "take2fa.php" in page and len(page) < 30000:
+            if not getattr(self, "_twofa_warned", False):
+                self._twofa_warned = True
+                logger.warning(
+                    f"[{self.site_name}] 详情页被二次验证(2FA)拦截：请先在站点完成 2FA，"
+                    f"再重新复制 Cookie 填入，否则本站抓不到任何免费种"
+                )
         window = self._detail_window(page, torrent_id) or body[:4000]
         plain = strip_tags(window)
 
@@ -625,10 +696,30 @@ class NexusPhpSpider(BaseSiteSpider):
         if promotion == "none":
             promotion = self._promotion_of(window, plain)
 
+        # 窗口里没促销、但详情页正文写着「本种子限时不计流量（Freeleech）下载！」（TTG 就是这样，
+        # 这段提示离 download.php 锚点很远，3200 字符窗口够不着）。这句话主语是「本种子」，
+        # 推荐区/评论区的图标不会有这种写法，所以可以安全地越过窗口用全文判定。
+        plain_all = strip_tags(body)
+        m_self = SELF_FREE_RE.search(plain_all)
+        self_free_plain = (
+            plain_all[max(0, m_self.start() - 20): m_self.end() + 240] if m_self else ""
+        )
+        if promotion == "none" and self_free_plain:
+            promotion = "free"
+
         created = self._detail_created(body)
         free_end: Optional[datetime] = None
         if promotion in ("free", "free_2x"):
-            free_end = self._parse_free_end(window, plain, created or datetime.now())
+            now_ref = datetime.now()
+            free_end = self._parse_free_end(window, plain, created or now_ref)
+            # 窗口靠图标认出了 free（TTG 的 /pic/ico_free.gif），但截止时间写在正文那句
+            # 「离过期时间还有10 小时，到期时间为…」里，窗口够不着 → 会落到 default_free_hours
+            # 兜底，把 10 小时免费当成默认值。落到兜底时改用正文那一段重算。
+            guess = now_ref + timedelta(hours=self.default_free_hours)
+            if self_free_plain and abs((free_end - guess).total_seconds()) < 180:
+                alt = self._parse_free_end(self_free_plain, self_free_plain, created or now_ref)
+                if abs((alt - guess).total_seconds()) >= 180:
+                    free_end = alt
 
         size = self._detail_size(body)
         seeders, leechers = self._detail_peers(body)
@@ -842,6 +933,10 @@ class NexusPhpSpider(BaseSiteSpider):
         for token in self.free_texts:
             if token and token.lower() in lowered:
                 return "free"
+        # 英文/图像站的免费写法：TTG 详情页是「本种子限时不计流量（Freeleech）下载！」，
+        # 既没有中文「免费」，也没有 pro_free 之类的 class，只能认这些词。
+        if re.search(r"freeleech|free\s*leech|free\s*download|not\s*counted|不计流量|不計流量|免流量", plain, re.I):
+            return "free"
         if "半价" in plain or "50%" in plain:
             return "half_down"
         return "none"
@@ -993,6 +1088,12 @@ class NexusPhpSpider(BaseSiteSpider):
         candidates: List[datetime] = []
 
         normalized = html.unescape(plain or "").translate(_FULLWIDTH_DIGITS).replace("\xa0", " ")
+        # 页面直接写死的「到期时间为 YYYY-MM-DD HH:MM」最准（TTG 用这种写法）
+        explicit = FREE_END_EXPLICIT_RE.search(normalized)
+        if explicit:
+            explicit_dt = self._abs_to_datetime(explicit.group(1))
+            if explicit_dt and now - timedelta(days=7) <= explicit_dt <= now + timedelta(days=FREE_END_MAX_DAYS):
+                candidates.append(explicit_dt)
         m = REMAIN_RE.search(normalized)
         if m:
             chunk = m.group(1)
@@ -1008,17 +1109,42 @@ class NexusPhpSpider(BaseSiteSpider):
         raw = html.unescape(row or "").translate(_FULLWIDTH_DIGITS).replace("\xa0", " ")
         anchor = REMAIN_RE.search(raw)
         latest = now + timedelta(days=FREE_END_MAX_DAYS)
+        # 「限时」这一格就是权威值：拿到了就只信它，绝不回退去全页挑时间戳。
+        # 过期了也照实返回过去的时间，交给选种策略按「免费时间不足」拦掉——
+        # 回退反而会把发布时间当截止时间，把还免费的种子误杀。
+        limit_stamp = REMAIN_LIMIT_ABS_RE.search(raw)
+        if limit_stamp:
+            limit_dt = self._abs_to_datetime(limit_stamp.group(1))
+            if limit_dt:
+                return limit_dt
         texts = [raw[max(0, anchor.start() - 300): anchor.end() + 300]] if anchor else []
         texts.append(raw)
         for text in texts:
             stamps = []
-            for value in FREE_END_ABS_RE.findall(text):
+            expired: List[datetime] = []
+            for m_abs in FREE_END_ABS_RE.finditer(text):
+                value = m_abs.group(1)
+                # 时间戳旁边必须有促销字样才算数，否则就是发布时间/发种时间/编辑时间
+                ctx = text[max(0, m_abs.start() - 240): m_abs.end() + 60]
+                if not PROMO_CONTEXT_RE.search(ctx):
+                    continue
                 dt = self._abs_to_datetime(value)
-                # 只认「未来（留 2 小时容差，正在结束的也算）+ 不超过 40 天」的时间戳
-                if dt and now - timedelta(hours=2) <= dt <= latest:
+                if not dt or dt > latest:
+                    continue
+                # 只认「未来（留 5 分钟容差）」的时间戳；页面里那条与发布时间同值的旧戳
+                # 一旦参与 min()，免费截止会被拉回过去，还免费的种子全被判「免费时间不足」。
+                if dt >= now - timedelta(minutes=5):
                     stamps.append(dt)
+                elif dt >= now - timedelta(days=7):
+                    expired.append(dt)
             if stamps:
                 candidates.append(min(stamps))
+                break
+            if expired:
+                # 窗口里只有已经过去的截止时间：说明这一格已经不是有效免费了。
+                # 返回最近的那个过去时间，让选种按「免费时间不足」拦掉；
+                # 不能丢弃后落到 default_free_hours 兜底，那等于凭空多送 24 小时。
+                candidates.append(max(expired))
                 break
 
         if candidates:

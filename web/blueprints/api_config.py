@@ -658,6 +658,9 @@ def config_health():
                 )
             elif resolved == "nexusphp":
                 valid = valid or bool(s.base_url and (s.cookie or any(h.value for h in (s.headers or []))))
+            elif resolved == "gazelle":
+                # Gazelle 音乐站全靠网页 Cookie 抓列表
+                valid = valid or bool(s.base_url and (s.cookie or any(h.value for h in (s.headers or []))))
             elif resolved == "rss":
                 valid = valid or bool((s.options or {}).get("rss_url"))
         if not valid:

@@ -541,13 +541,13 @@ export default defineComponent({
                             <el-form-item label="做种人数范围">
                                 <el-input v-model="form.brush.seeder" clearable placeholder="例如 30 或 10-50" />
                                 <div class="field-help">
-                                    单值表示上限：填 <code>30</code> 表示做种人数超过 30 就不下（人太多抢不到上传）。区间表示两端都卡：<code>10-50</code>。留空不限制。
+                                    <strong style="color:#f56c6c;font-weight:700;">单值表示上限：填 <code>30</code> 表示做种人数超过 30 就不下（人太多抢不到上传）。</strong>区间表示两端都卡：<code>10-50</code>。留空不限制。
                                 </div>
                             </el-form-item>
                             <el-form-item label="发布时间范围（分钟）">
                                 <el-input v-model="form.brush.pubtime" clearable placeholder="例如 60 或 10-120" />
                                 <div class="field-help">
-                                    只下新鲜的种子。单值表示上限：填 <code>60</code> 表示只下 60 分钟内发布的。区间表示两端都卡：<code>10-120</code>。留空不限制。
+                                    <strong style="color:#f56c6c;font-weight:700;">单值表示上限：填 <code>60</code> 表示只下 60 分钟内发布的。</strong>区间表示两端都卡：<code>10-120</code>。留空不限制。
                                 </div>
                             </el-form-item>
                         </div>

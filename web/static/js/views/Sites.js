@@ -67,7 +67,8 @@ function emptySite() {
         // 填了 RSS 地址时，默认用它当种子来源；详情页核对默认打开
         rss_fetch: true,
         rss_detail_check: true,
-        rss_rows: 0,
+        // 默认 50 条：站点 RSS 默认只给 10 条，新种几分钟就把免费种挤出窗口
+        rss_rows: 50,
         // 单站抓种周期（分钟）：0 = 跟随全局（每轮都抓）
         fetch_interval: 0,
         limit_seconds: 0,
@@ -97,7 +98,7 @@ export default defineComponent({
         const draft = ref(null);
         // 解析方式：默认自动推断（有 API Key 原本按 M-Team），也可以手动选 PeerGo 这类新站
         const isApiKeySite = computed(() => !!((draft.value && draft.value.api_key) || '').trim());
-        const TYPE_LABELS = { '': '自动（按凭证推断）', nexusphp: 'NexusPHP（Cookie）', mteam: 'M-Team（API Key）', peergo: 'PeerGo（API Key + Cookie）', rss: 'RSS 订阅' };
+        const TYPE_LABELS = { '': '自动（按凭证推断）', nexusphp: 'NexusPHP（Cookie）', mteam: 'M-Team（API Key）', peergo: 'PeerGo（API Key + Cookie）', gazelle: 'Gazelle（音乐站，Cookie）', rss: 'RSS 订阅' };
         const typeLabel = computed(() => TYPE_LABELS[(draft.value && draft.value.type) || ''] || '自动（按凭证推断）');
         const oldDomain = ref('');
         const apiTab = ref('cookie');
@@ -446,7 +447,7 @@ export default defineComponent({
 
         function resolveType(d) {
             const explicit = ((d && d.type) || '').trim().toLowerCase();
-            if (explicit && ['nexusphp', 'mteam', 'peergo', 'rss'].includes(explicit)) return explicit;
+            if (explicit && ['nexusphp', 'mteam', 'peergo', 'rss', 'gazelle'].includes(explicit)) return explicit;
             const apiKey = ((d && d.api_key) || '').trim();
             if (apiKey) return 'mteam';
             const baseUrl = ((d && d.base_url) || '').trim();
@@ -483,7 +484,7 @@ export default defineComponent({
                     // 填了 RSS 就用它抓种；详情页核对默认开（cookie 才有用武之地）
                     rss_fetch: rssUrl ? !!d.rss_fetch : false,
                     rss_detail_check: !!d.rss_detail_check,
-                    rss_rows: Number(d.rss_rows) || 0,
+                    rss_rows: Number(d.rss_rows) || 50,
                     // 单站抓种周期：0 = 每个抓种周期都抓
                     fetch_interval: Number(d.fetch_interval) || 0,
                     user_agent: d.user_agent || '',
@@ -719,7 +720,7 @@ export default defineComponent({
                     rss_url: rssUrl,
                     rss_fetch: rssUrl ? !!site.rss_fetch : false,
                     rss_detail_check: !!site.rss_detail_check,
-                    rss_rows: Number(site.rss_rows) || 0,
+                    rss_rows: Number(site.rss_rows) || 50,
                     fetch_interval: Number(site.fetch_interval) || 0,
                     user_agent: (site && site.user_agent) || '',
                     timeout: Number(site && site.timeout) || 0,
@@ -1098,13 +1099,15 @@ export default defineComponent({
                                     <el-option label="NexusPHP（Cookie）" value="nexusphp" />
                                     <el-option label="M-Team（API Key）" value="mteam" />
                                     <el-option label="PeerGo（API Key + Cookie）" value="peergo" />
+                                    <el-option label="Gazelle（音乐站，Cookie）" value="gazelle" />
                                     <el-option label="RSS 订阅" value="rss" />
                                 </el-select>
                                 <div class="st-help">
-                                    三种解析器：<br>
+                                    四种解析器：<br>
                                     · NexusPHP：传统 PT 站，填站点地址 + 浏览器 Cookie；<br>
                                     · M-Team：走 x-api-key 接口，只填 API Key；<br>
-                                    · PeerGo：新版 React 站（如 rousi.pro），API Key 读账号与种子列表，Cookie 用于下种，两条都填才完整。
+                                    · PeerGo：新版 React 站（如 rousi.pro），API Key 读账号与种子列表，Cookie 用于下种，两条都填才完整；<br>
+                                    · Gazelle：音乐站（如 DIC Music），填站点地址 + 浏览器 Cookie，免费种按列表页 tl_free 标记识别。
                                 </div>
                             </div>
                         </div>
@@ -1134,7 +1137,20 @@ export default defineComponent({
                         <div class="st-grid">
                             <div class="st-field span2">
                                 <div class="st-label">RSS 地址</div>
-                                <el-input v-model="draft.rss_url" placeholder="https://pt.example.com/torrentrss.php?rows=50&amp;passkey=..." />
+                                <div class="rss-addr-row">
+                                    <el-input v-model="draft.rss_url" placeholder="https://pt.example.com/torrentrss.php?rows=50&amp;passkey=..." />
+                                    <el-select v-model="draft.rss_rows" class="rss-rows-pick" placeholder="推荐 50">
+                                        <el-option
+                                            v-if="draft.rss_rows && ![50, 100, 150, 200].includes(Number(draft.rss_rows))"
+                                            :value="Number(draft.rss_rows)"
+                                            :label="draft.rss_rows + ' 条（当前）'" />
+                                        <el-option :value="50" label="推荐 50" />
+                                        <el-option :value="100" label="100 条" />
+                                        <el-option :value="150" label="150 条" />
+                                        <el-option :value="200" label="200 条" />
+                                    </el-select>
+                                </div>
+                                <div class="st-help">右侧数字＝每次从这条 RSS 取多少条，保存后生效，并会覆盖地址里写的 <b>rows=</b>。默认 <b>50</b>，少于 20 容易漏免费种。</div>
                                 <div v-if="(draft.rss_url || '').trim()" class="rss-run-note">
                                     <div class="rss-run-note-title">填了 RSS 之后的运行方式</div>
                                     <ol>
@@ -1143,6 +1159,13 @@ export default defineComponent({
                                         <li><b>刷流选种只在这批里挑</b>：直接从本轮 RSS 条目中筛，不会再回候选库捞历史旧种，老种子留着做种不会重复下载。</li>
                                         <li><b>本轮为空就空着</b>：RSS 没新种或撞上站点的限流，这一轮不选种，等下个周期，绝不啃旧种子凑数。</li>
                                     </ol>
+                                    <div class="rss-count-note">
+                                        <div class="rss-count-note-title">条数直接决定能抓到多少种</div>
+                                        <p><b>RSS 只给最近 N 条</b>，N 太小时新种几分钟就把免费种挤出窗口，整段漏抓。实测：地址里 rows=10，同一个站只抓到 6 条免费种；把条数提到 50 条，同一个站抓到 33 条。</p>
+                                        <p><b>N 也不是越大越好</b>：每条都要用 Cookie 开一次详情页核对促销、免费剩余和 H&amp;R，请求数≈条数。条数开太大，单轮会明显变慢，还容易被站点当成扫站而限流。</p>
+                                        <p class="rss-count-note-advice">建议 <b>50</b>：出种快的站可以到 <b>100</b>，低于 <b>20</b> 基本会漏免费种。</p>
+                                        <p class="rss-count-note-advice"><b>只对 NexusPHP 站生效</b>：M-Team（API Key）、PeerGo、Gazelle（音乐站）三类解析器走各自的站点接口直接拉免费种列表，RSS 地址填了不会被使用，也不会报错。</p>
+                                    </div>
                                     <div class="rss-run-note-foot">留空则退回站点列表页抓取；填了但不想用，把下面的「用 RSS 抓种」关掉即可，RSS 地址会留在配置里。</div>
                                 </div>
                                 <div v-else class="st-help">
@@ -1165,7 +1188,7 @@ export default defineComponent({
                             <div class="st-field">
                                 <div class="st-label">每次抓几条</div>
                                 <el-input-number v-model="draft.rss_rows" :min="0" :max="200" :step="10" controls-position="right" style="width:100%;" />
-                                <div class="st-help">0 表示按 RSS 地址里的 rows 原样取；填了就覆盖成这个条数。</div>
+                                <div class="st-help">建议 50。填 0 或不填按 50 处理；条数太小会漏掉免费种，太大每条都要开详情页核对，单轮变慢且易被站点限流。</div>
                             </div>
                         </div>
 

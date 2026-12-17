@@ -1440,6 +1440,70 @@ body {
     color: #9aa3b2;
 }
 
+/* RSS 编辑弹窗里「条数影响」的独立提示块：比整块说明更醒目，直接压在 RSS 地址输入框下面 */
+.rss-count-note {
+    margin-top: 8px;
+    padding: 8px 10px;
+    border: 1px dashed #f5b5b5;
+    border-radius: 6px;
+    background: #fff;
+}
+
+.rss-count-note-title {
+    margin-bottom: 4px;
+    font-size: 12px;
+    font-weight: 700;
+    color: #f56c6c;
+}
+
+.rss-count-note p {
+    margin: 0;
+    font-size: 12px;
+    line-height: 1.7;
+    color: #4b5563;
+}
+
+.rss-count-note p + p {
+    margin-top: 3px;
+}
+
+.rss-count-note b {
+    color: #b91c1c;
+    font-weight: 700;
+}
+
+.rss-count-note-advice {
+    color: #b45309 !important;
+}
+
+.rss-count-note-advice b {
+    color: #c2410c;
+}
+
+/* RSS 地址一行：输入框 + 推荐条数选择 */
+.rss-addr-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+}
+
+.rss-addr-row .rss-rows-pick {
+    flex: 0 0 128px;
+    width: 128px;
+}
+
+@media (max-width: 720px) {
+    .rss-addr-row {
+        flex-direction: column;
+        align-items: stretch;
+    }
+
+    .rss-addr-row .rss-rows-pick {
+        flex: none;
+        width: 100%;
+    }
+}
+
 /* 站点页顶部的限速警示条 */
 .limit-notice {
     margin-bottom: 16px;

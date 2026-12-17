@@ -85,7 +85,14 @@ class PeerGoSpider(BaseSiteSpider):
             raise RuntimeError(
                 f"接口拒绝（HTTP {resp.status_code} code={payload.get('code')}）：{message}"
             )
-        return payload.get("data") or {}
+        data = payload.get("data")
+        if data is None:
+            # 2026-12 起列表接口改为顶层直接给 {"items": [...], "limit", "offset", "total"}，
+            # 没有再包一层 data，这里原样返回，调用方按 items 取。
+            if "items" in payload or "total" in payload:
+                return payload
+            return {}
+        return data or {}
 
     # ---------------- 账号概览 ---------------------------
 
@@ -118,7 +125,20 @@ class PeerGoSpider(BaseSiteSpider):
 
     @staticmethod
     def _promotion_of(item: Dict[str, Any]) -> str:
-        promo = item.get("promotion") or {}
+        promo = item.get("promotion")
+        # 2026-12 起 promotion 直接是字符串（"free" / "none" / "2x" / "free_2x" / "half_down"）
+        if isinstance(promo, str):
+            text = promo.strip().lower()
+            return {
+                "free": "free",
+                "free_2x": "free_2x",
+                "2xfree": "free_2x",
+                "half_down": "half_down",
+                "halfdown": "half_down",
+                "2x": "2x",
+                "twoup": "2x",
+            }.get(text, "none")
+        promo = promo or {}
         if not promo.get("is_active"):
             return "none"
         until = _parse_iso(promo.get("until"))
@@ -147,15 +167,18 @@ class PeerGoSpider(BaseSiteSpider):
         return promotion in self.promotions
 
     def _free_end_time(self, item: Dict[str, Any], promotion: str) -> datetime:
-        promo = item.get("promotion") or {}
-        until = _parse_iso(promo.get("until"))
+        promo = item.get("promotion")
+        until = _parse_iso(promo.get("until")) if isinstance(promo, dict) else _parse_iso(
+            item.get("promotion_until")
+        )
         if until:
             return until
         # 列表接口的 promotion.until 恒为 null，单条详情接口才给精确到期时间。
         # 免费/促销种数量很少，按需补查一次详情即可，失败再退回默认小时数。
         if promotion != "none":
             detail = self._detail(item.get("id"))
-            until = _parse_iso(((detail or {}).get("promotion") or {}).get("until"))
+            dp = (detail or {}).get("promotion")
+            until = _parse_iso(dp.get("until")) if isinstance(dp, dict) else None
             if until:
                 return until
         # 站点没写截止时间的免费种：按全局默认小时数估，避免被当成永久免费
@@ -181,15 +204,15 @@ class PeerGoSpider(BaseSiteSpider):
 
 
     def _to_torrent(self, item: Dict[str, Any], promotion: str) -> Torrent:
-        created = _parse_iso(item.get("created_at")) or datetime.now()
+        created = _parse_iso(item.get("created_at") or item.get("uploaded_at")) or datetime.now()
         return Torrent(
             id=int(item.get("id") or 0),
             leechers=int(item.get("leechers") or 0),
             seeders=int(item.get("seeders") or 0),
-            name=str(item.get("title") or ""),
+            name=str(item.get("title") or item.get("name") or ""),
             created_time=created,
             free_end_time=self._free_end_time(item, promotion),
-            size=int(item.get("size") or 0),
+            size=int(item.get("size") or item.get("size_bytes") or 0),
             site=self.site_name,
             promotion=promotion,
             hit_and_run=bool(item.get("hit_and_run") or item.get("hr") or False),
@@ -199,20 +222,31 @@ class PeerGoSpider(BaseSiteSpider):
         return self._get_json("/torrents", {"page": page, "page_size": self.PAGE_SIZE})
 
     def free_torrents(self) -> Generator[Torrent, Torrent, Torrent]:
+        # 服务端忽略本地的促销过滤，同一批最新的免费种会在多页里重复出现；
+        # 用 seen 去重，并且整页没有任何新条目就直接停，避免把同一条种子反复下给下载器。
+        seen = set()
         for page in range(1, self.MAX_PAGES + 1):
             try:
                 data = self._list_page(page)
             except RuntimeError as e:
                 logger.error(f"[{self.site_name}] 拉取种子列表失败（第 {page} 页）：{e}")
                 return
-            items = data.get("torrents") or []
+            items = data.get("torrents") or data.get("items") or []
             if not items:
                 return
+            fresh = 0
             for item in items:
+                tid = item.get("id")
+                if tid in seen:
+                    continue
+                seen.add(tid)
+                fresh += 1
                 promotion = self._promotion_of(item)
                 if not self._promotion_allowed(promotion):
                     continue
                 yield self._to_torrent(item, promotion)
+            if not fresh:
+                return
             total = int(data.get("total") or 0)
             if total and page * self.PAGE_SIZE >= total:
                 return
@@ -230,14 +264,14 @@ class PeerGoSpider(BaseSiteSpider):
             except RuntimeError as e:
                 logger.warning(f"[{self.site_name}] 搜索「{kw}」第 {page} 页失败：{e}")
                 break
-            for item in data.get("torrents") or []:
-                text = f"{item.get('title') or ''} {item.get('subtitle') or ''}".lower()
+            for item in (data.get("torrents") or data.get("items") or []):
+                text = f"{item.get('title') or item.get('name') or ''} {item.get('subtitle') or ''}".lower()
                 if kw not in text:
                     continue
-                size = int(item.get("size") or 0)
+                size = int(item.get("size") or item.get("size_bytes") or 0)
                 results.append({
                     "id": item.get("id"),
-                    "name": item.get("title") or "",
+                    "name": item.get("title") or item.get("name") or "",
                     "subtitle": str(item.get("subtitle") or "").strip()[:220],
                     "size": size,
                     "size_text": human_size(size),
@@ -245,7 +279,7 @@ class PeerGoSpider(BaseSiteSpider):
                     "leechers": int(item.get("leechers") or 0),
                     "promotion": self._promotion_of(item),
                     "hr": bool(item.get("hit_and_run") or item.get("hr") or False),
-                    "created": str(item.get("created_at") or "")[:16].replace("T", " "),
+                    "created": str(item.get("created_at") or item.get("uploaded_at") or "")[:16].replace("T", " "),
                     "detail_url": f"{self.base_url}/torrents/{item.get('id')}",
                 })
                 if len(results) >= limit * 3:
