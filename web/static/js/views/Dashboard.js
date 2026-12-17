@@ -734,7 +734,7 @@ export default defineComponent({
                     <el-table-column label="免费截止" width="140" align="center">
                         <template #default="{ row }">{{ freeEndShort(row.free_end_time) }}</template>
                     </el-table-column>
-                    <el-table-column prop="score" label="分数" width="78" align="right" />
+                    <el-table-column prop="score" label="分数" width="82" align="right" class-name="col-score" label-class-name="col-score" />
                     <template #empty>
                         <span style="color:#909399;">暂无刷流种子</span>
                     </template>
