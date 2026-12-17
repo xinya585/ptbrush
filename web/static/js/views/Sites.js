@@ -808,6 +808,7 @@ export default defineComponent({
             if (p === 'free_2x') return '免费 2X';
             if (p === '2x') return '2X';
             if (p === 'half_down') return '50% 下载';
+            if (p === 'refund') return '返还';
             return p;
         }
 
@@ -1526,7 +1527,7 @@ export default defineComponent({
                                 <div class="probe-stat-k">促销分布</div>
                                 <div class="probe-stat-v">
                                     <el-tag v-for="(n, k) in probeResult.promotions" :key="k" size="small" style="margin:0 6px 4px 0;">
-                                        {{ k === 'free' ? '免费' : k === 'free_2x' ? '2X免费' : k === '2x' ? '2X上传' : k === 'half_down' ? '50%下载' : k === 'none' ? '无促销' : k }} × {{ n }}
+                                        {{ k === 'free' ? '免费' : k === 'free_2x' ? '2X免费' : k === '2x' ? '2X上传' : k === 'half_down' ? '50%下载' : k === 'refund' ? '返还' : k === 'none' ? '无促销' : k }} × {{ n }}
                                     </el-tag>
                                 </div>
                             </div>
@@ -1572,7 +1573,7 @@ export default defineComponent({
                             <el-table-column label="促销" width="92">
                                 <template #default="{ row }">
                                     <el-tag size="small" :type="row.promotion === 'free' ? 'success' : row.promotion === 'free_2x' ? 'warning' : 'info'">
-                                        {{ row.promotion === 'free' ? '免费' : row.promotion === 'free_2x' ? '2X免费' : row.promotion === '2x' ? '2X上传' : row.promotion === 'half_down' ? '50%下载' : row.promotion === 'none' ? '无促销' : row.promotion }}
+                                        {{ row.promotion === 'free' ? '免费' : row.promotion === 'free_2x' ? '2X免费' : row.promotion === '2x' ? '2X上传' : row.promotion === 'half_down' ? '50%下载' : row.promotion === 'refund' ? '返还' : row.promotion === 'none' ? '无促销' : row.promotion }}
                                     </el-tag>
                                 </template>
                             </el-table-column>

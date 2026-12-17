@@ -4,6 +4,7 @@ export const PROMOTION_LABELS = {
     free_2x: '2X免费',
     '2x': '2X上传',
     half_down: '50%下载',
+    refund: '返还',
     all: '不限制',
 };
 
@@ -32,6 +33,12 @@ const PROMOTION_ALIASES = {
     '50%下载': 'half_down',
     '50% 下载': 'half_down',
     '半价': 'half_down',
+    refund: 'refund',
+    '返还': 'refund',
+    '1日返还': 'refund',
+    '3日返还': 'refund',
+    '14日返还': 'refund',
+    '返還': 'refund',
     all: 'all',
     '不限制': 'all',
     none: 'none',

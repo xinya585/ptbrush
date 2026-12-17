@@ -67,8 +67,21 @@ SIZE_UNITS = {
     "TIB": 1024 ** 4,
 }
 
+# 春天的「1日返还 / 3日返还 / 14日返还」：下载量先照常扣，满 N 天后才返还，
+# 属于延迟免费而不是立即免费 —— 抓下来要先实打实占掉下载量，不能算进 free。
+# 站点在促销格写「[ 1日返还 ]」，列表页图标 class 是 torrent-pro-refund-*。
+REFUND_RE = re.compile(r"(?:[0-9]{1,2}|[一二三四五六七八九十]{1,3})\s*[日天]\s*返[还還]", re.I)
+# 详情页「行为」那一行的操作按钮文案本身带「免费」二字（春天：加入保种(免费+加速)），
+# 它就在促销窗口里，会被 free_texts 的「免费」命中，导致整站所有种子（含返还、半价、普通种）
+# 全判成免费。判促销前先把这类按钮文字剔掉。
+ACTION_NOISE_RE = re.compile(r"加入保种\s*[（(][^）)]{0,16}[）)]", re.I)
+
 # 按促销强度从强到弱匹配，先命中先返回（"pro_free2up" 里也含 free，必须排前面）
 PROMO_PATTERNS = [
+    # 返还类不算免费，必须排在 free 前面，否则 class="torrent-pro-refund-*" 会被后面的规则吃掉。
+    # 只认返还专用的 class，不认裸 "refund"：详情页顶部导航的「[ 返还 ]」链接 href 里
+    # 可能带 refund 字样，认裸词会把整站种子（含真免费）全判成返还。
+    (re.compile(r"torrent-pro-refund|refund-(?:left|right)|pro_refund", re.I), "refund"),
     (re.compile(r"twoupfree|pro_free2up|free2up|2xfree|2x_free|free_2x", re.I), "free_2x"),
     (re.compile(r"halfdown|pro_50|50pctdown|half_down|half_down_free", re.I), "half_down"),
     (re.compile(r"twoup|pro_2up|doubleup|pro_2x", re.I), "2x"),
@@ -366,6 +379,8 @@ class NexusPhpSpider(BaseSiteSpider):
     DETAIL_ANCHORS = ["<h1", 'class="title"', 'class="torrent-title"', "torrent-title"]
 
     DETAIL_PROMO = [
+        # 春天的 1日/3日/14日返还：列表页图标 class 是 torrent-pro-refund-left/right
+        (re.compile(r'class=["\'][^"\']*torrent-pro-refund', re.I), "refund"),
         (re.compile(r"class=['\"](?:twoupfree|pro_free2up|free2up|2xfree|free_2x)['\"]", re.I), "free_2x"),
         # 憨憨（Tailwind 改版）：标题下方的促销标签，2X免费 与 免费 是不同类名，必须排在前面
         (re.compile(r'class=["\'][^"\']*promotion-tag-2xfree', re.I), "free_2x"),
@@ -917,14 +932,20 @@ class NexusPhpSpider(BaseSiteSpider):
         return 0, 0, 0
 
     def _promotion_of(self, row: str, plain: str) -> str:
-        """返回 free / free_2x / 2x / half_down / none。"""
+        """返回 free / free_2x / 2x / half_down / refund / none。"""
+        # 0) 操作按钮文案里的「免费」不是促销标记（春天：加入保种(免费+加速)），先剔掉
+        plain = ACTION_NOISE_RE.sub(" ", plain)
         # 1) 标签属性优先（class / alt / title / 图标文件名都算）
         for tag in TAG_ANY_RE.findall(row):
             for pattern, promotion in PROMO_PATTERNS:
                 if pattern.search(tag):
                     return promotion
 
-        # 2) 正文中文标记
+        # 2) 返还类促销（1日/3日/14日返还）不算免费，必须排在「免费」判定之前
+        if REFUND_RE.search(plain):
+            return "refund"
+
+        # 3) 正文中文标记
         lowered = plain.lower()
         if any(token and token.lower() in lowered for token in ("2x免费", "２ｘ免费", "免费 2x", "双倍免费")):
             return "free_2x"
