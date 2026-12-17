@@ -1874,8 +1874,64 @@ class BrushService():
     def _set_brushed(self, torrent: Torrent):
         torrent_db = TorrentDB.get_or_none(
             TorrentDB.site == torrent.site, TorrentDB.torrent_id == torrent.id)
+        if torrent_db is None:
+            return
         torrent_db.brushed = True
         torrent_db.save()
+
+    def _promo_allowed_of(self, site: SiteModel) -> list:
+        """站点自己配了促销勾选就用站点的，没配就跟随全局刷流设置。"""
+        cfg = self._config.brush
+        opts = site.options or {}
+        promos = opts.get("promotions") or cfg.promotions
+        return [str(p) for p in (promos or []) if str(p).strip()]
+
+    def _sync_db_promotion(self, torrent: Torrent, promo: str) -> None:
+        """详情页判定和库里存的不一致时，以详情页为准把库里的旧值改掉。"""
+        try:
+            row = TorrentDB.get_or_none(
+                TorrentDB.site == torrent.site, TorrentDB.torrent_id == torrent.id)
+            if row is None or str(row.promotion or "") == promo:
+                return
+            old = row.promotion
+            row.promotion = promo
+            row.save(only=[TorrentDB.promotion])
+            logger.info(f"库内促销值已按详情页纠正: {torrent.name} {old} -> {promo}")
+        except Exception as e:  # noqa: BLE001
+            logger.debug(f"纠正库内促销值失败（忽略）: {e}")
+
+    def _verify_promo_before_add(self, torrent: Torrent, site: SiteModel, client) -> bool:
+        """
+        加种前的促销复核：种子库里的 promotion 可能是旧的判定结果（站点改过促销体系、
+        或者老版本误判把返还/半价当成免费），直接照库加种就会白下。
+        详情页是权威信号，不通过就不加，顺手把这颗标记成已处理，别每一轮反复试。
+        取不到详情页（网络/解析失败）时不做结论、放行，避免误杀。
+        """
+        try:
+            promos = self._promo_allowed_of(site)
+            if not promos or "all" in promos:
+                return True
+            checker = getattr(client, "promotion_of_torrent", None)
+            if checker is None:
+                return True
+            promo = checker(torrent.id)
+            if promo is None:
+                return True
+            if promo in promos:
+                self._sync_db_promotion(torrent, promo)
+                return True
+            logger.info(
+                "加种前促销复核未通过（详情页当前促销: {}，允许: {}），跳过: {} (站点:{})".format(
+                    promo, "/".join(promos), torrent.name, torrent.site))
+            self._set_brushed(torrent)
+            self.last_stats["promo_rejected"] = int(self.last_stats.get("promo_rejected") or 0) + 1
+            self.last_stats.setdefault("promo_rejected_items", []).append(
+                {"name": torrent.name, "site": torrent.site, "promo": promo}
+            )
+            return False
+        except Exception as e:  # noqa: BLE001
+            logger.warning(f"加种前促销复核异常（放行）: {torrent.name} -> {e}")
+            return True
 
     def add_brush_torrent(self, torrents: List[Torrent]):
 
@@ -1931,6 +1987,10 @@ class BrushService():
             logger.info(f"正在处理种子: {torrent.name} (站点:{torrent.site}, ID:{torrent.id})")
             torrent_fetch = TorrentFetch(site_config)
             try:
+                # 加种前促销复核：库里可能存着旧的误判值（比如返还被当成免费），
+                # 详情页才是准的，不通过就不下，别拿真金白银的下载量去赌
+                if not self._verify_promo_before_add(torrent, site_config, torrent_fetch):
+                    continue
                 torrent_link = torrent_fetch.parse_torrent_link(torrent.id)
                 if not torrent_link:
                     logger.error(f"获取种子下载链接失败，跳过种子{torrent.name}")
@@ -2020,6 +2080,10 @@ class BrushService():
             self.last_stats["quota_blocked"] = quota_blocked
             self.last_stats["quota_skipped"] = len(quota_blocked)
             logger.info(f"本轮有 {len(quota_blocked)} 个候选因站点配额被跳过")
+
+        promo_rejected = int(self.last_stats.get("promo_rejected") or 0)
+        if promo_rejected:
+            logger.info(f"本轮有 {promo_rejected} 个候选因「加种前促销复核」不通过被跳过（详情页已不是允许的促销）")
 
         if new_by_qb:
             try:

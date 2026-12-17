@@ -29,6 +29,25 @@ export default defineComponent({
 
         const version = ref('');
 
+        // 底部公告：作者手上的站点有限，做不到站站完美，遇到问题引导到电报反馈。
+        // 一句话放不下就横向慢速滚动（悬停暂停，方便读完再点图标），放得下就静止显示。
+        const NOTICE_TEXT = '作者手上的 PT 账号有限，无法保证每个站点都完美匹配。发现问题请点右侧电报图标反馈；若能提供站点测试账号，修复会更快。群策群力，软件才会更好用。';
+        const noticeText = ref(NOTICE_TEXT);
+        const noticeScroll = ref(false);
+        const noticeBox = ref(null);
+
+        function syncNotice() {
+            const el = noticeBox.value;
+            if (!el || !el.querySelector) return;
+            const text = el.querySelector('.app-footer-notice-text');
+            if (!text) return;
+            // 每份文案自带右侧留白（滚动时两份拼接用），判断是否放得下要把它减掉
+            const gapPx = parseFloat(window.getComputedStyle(text).paddingRight) || 0;
+            const textWidth = text.scrollWidth - gapPx;
+            // +2 的余量：亚像素宽度差会让最后一两个字被裁掉，宁可直接开滚
+            noticeScroll.value = textWidth > el.clientWidth + 2;
+        }
+
         async function loadVersion() {
             try {
                 const data = await api.get('/api/version');
@@ -136,6 +155,13 @@ export default defineComponent({
                 setTimeout(syncScrollbar, 800);
             });
             window.addEventListener('resize', syncScrollbar);
+            nextTick(() => {
+                syncNotice();
+                if (noticeBox.value && window.ResizeObserver) {
+                    new ResizeObserver(syncNotice).observe(noticeBox.value);
+                }
+                setTimeout(syncNotice, 400);
+            });
         });
 
         onUnmounted(() => {
@@ -147,6 +173,7 @@ export default defineComponent({
             authState, logout, version, headerPadRight, isMobile, menuOpen,
             whatsNew, whatsNewOpen, whatsNewNever, whatsNewKind,
             openWhatsNew, openChangelog, onWhatsNewClosed,
+            noticeText, noticeScroll, noticeBox,
         };
     },
     template: `
@@ -198,13 +225,24 @@ export default defineComponent({
             </el-main>
             <el-footer class="app-footer" :height="isMobile ? '30px' : '34px'">
                 <div class="app-footer-meta">
-                    <span v-if="version">PTBrush v{{ version }}</span>
-                    <a class="app-footer-link" href="https://t.me/+sfl6a3I76h45ZWQ1" target="_blank" rel="noopener" aria-label="Telegram 反馈群" title="Telegram 反馈群">
-                        <svg viewBox="0 0 24 24" aria-hidden="true">
-                            <path d="M21 4.5 3.2 11.4l5.6 2 2.1 6.1 3.2-3.7 5.4 4.1L21 4.5Z" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/>
-                            <path d="M8.8 13.4 18 7.2l-7.1 8.6" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
-                        </svg>
-                    </a>
+                    <div class="app-footer-notice"
+                        ref="noticeBox"
+                        :class="{ 'is-scrolling': noticeScroll }"
+                        :title="noticeText">
+                        <div class="app-footer-notice-track">
+                            <span class="app-footer-notice-text">{{ noticeText }}</span>
+                            <span class="app-footer-notice-text" aria-hidden="true" v-if="noticeScroll">{{ noticeText }}</span>
+                        </div>
+                    </div>
+                    <div class="app-footer-right">
+                        <span class="app-footer-brand" v-if="version">PTBrush v{{ version }}</span>
+                        <a class="app-footer-link" href="https://t.me/+sfl6a3I76h45ZWQ1" target="_blank" rel="noopener" aria-label="Telegram 反馈群" title="Telegram 反馈群">
+                            <svg viewBox="0 0 24 24" aria-hidden="true">
+                                <path d="M21 4.5 3.2 11.4l5.6 2 2.1 6.1 3.2-3.7 5.4 4.1L21 4.5Z" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linejoin="round"/>
+                                <path d="M8.8 13.4 18 7.2l-7.1 8.6" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/>
+                            </svg>
+                        </a>
+                    </div>
                 </div>
             </el-footer>
 
