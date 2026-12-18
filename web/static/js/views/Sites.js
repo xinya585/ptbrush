@@ -74,12 +74,16 @@ function emptySite() {
         limit_seconds: 0,
         limit_interval: 0,
         limit_count: 0,
+        // 访问频率模式：'' = 默认（三项都 0 时按 3 秒间隔）；'custom' = 完全按三项，全 0 即不限速
+        limit_mode: '',
         // 每日加种配额：本站每 24 小时最多加几个种，0 = 不启用（由用户自己填）
         daily_add_limit: 0,
         // 只用来展示「近 24 小时已加几个」，不参与保存
         daily_add_used: 0,
         // 站点体积上限（GiB）：0 = 不单独限制、跟随刷流配置里的默认值
         site_quota: 0,
+        // 体积配额三态：'' = 跟随默认，'custom' = 用上面的数字，'unlimited' = 本站不限
+        site_quota_mode: 'default',
         // 只用来展示「下载器里本站已占多少」，不参与保存
         site_used_gb: null,
     };
@@ -386,13 +390,29 @@ export default defineComponent({
                 // 每日加种配额与「近 24 小时已加」都要按数字处理，旧接口没回传时落到 0
                 daily_add_limit: Math.max(0, Number(site.daily_add_limit) || 0),
                 daily_add_used: Math.max(0, Number(site.daily_add_used) || 0),
-                // 站点体积上限：0 = 跟随默认；已占体积只展示，接口没给就是 null
+                // 站点体积上限：三态；老接口/老配置只有数字时，>0 视为「自定义」
                 site_quota: Math.max(0, Number(site.site_quota) || 0),
+                site_quota_mode: site.site_quota_mode === 'unlimited' || site.site_quota_mode === 'custom'
+                    ? site.site_quota_mode
+                    : (Number(site.site_quota) > 0 ? 'custom' : 'default'),
                 site_used_gb: site.site_used_gb === null || site.site_used_gb === undefined
                     ? null : Math.max(0, Number(site.site_used_gb) || 0),
             };
             apiTab.value = site.has_api_key && !site.has_cookie ? 'api' : 'cookie';
-            limitPanel.value = !!(site.limit_seconds || site.limit_interval || site.limit_count);
+            // 访问频率：只有显式 custom，或老配置里确实填过数，才算「开着」。
+            // 老配置里三项都是 0 但 request_interval 有值（默认 3 秒）的站，实际在按那个间隔限速，
+            // 这里把它显示出来，避免界面看着是关着、保存一次却把间隔悄悄改掉。
+            const hasLimit = !!(Number(site.limit_seconds) || Number(site.limit_interval) || Number(site.limit_count));
+            const legacyGap = Number(site.request_interval) || 0;
+            if (site.limit_mode === 'custom' || hasLimit) {
+                draft.value.limit_mode = 'custom';
+            } else if (legacyGap > 0) {
+                draft.value.limit_mode = 'custom';
+                draft.value.limit_seconds = legacyGap;
+            } else {
+                draft.value.limit_mode = '';
+            }
+            limitPanel.value = draft.value.limit_mode === 'custom';
             modal.value = true;
         }
 
@@ -490,11 +510,17 @@ export default defineComponent({
                 token: d.token || '',
                 // public 已从界面下线，不上报，保存时沿用配置文件里的原值
                 note: d.note || '',
-                limit_seconds: Number(d.limit_seconds) || 0,
-                limit_interval: Number(d.limit_interval) || 0,
-                limit_count: Number(d.limit_count) || 0,
+                // 访问频率限流：开着就是 custom（三项照填，全 0 = 不限速）；
+                // 关着写 0 并清掉 custom，回到「默认 3 秒间隔」的老语义，避免保存一次就把节流弄没
+                limit_mode: limitPanel.value ? 'custom' : '',
+                limit_seconds: limitPanel.value ? (Number(d.limit_seconds) || 0) : 0,
+                limit_interval: limitPanel.value ? (Number(d.limit_interval) || 0) : 0,
+                limit_count: limitPanel.value ? (Number(d.limit_count) || 0) : 0,
                 // 每日加种配额：0 = 不启用，正数由用户自己填
                 daily_add_limit: Math.max(0, Number(d.daily_add_limit) || 0),
+                // 站点体积上限：三态，只有「自定义」才带数字，其余一律 0（不写 site_quota）
+                site_quota_mode: d.site_quota_mode === 'custom' || d.site_quota_mode === 'unlimited' ? d.site_quota_mode : '',
+                site_quota: d.site_quota_mode === 'custom' ? Math.max(0, Number(d.site_quota) || 0) : 0,
                 headers: (d.headers || []).map(h => ({ key: h.key, value: h.value || '' })),
                 options: {
                     rss_url: rssUrl,
@@ -872,6 +898,22 @@ export default defineComponent({
             }
         }
 
+        // 访问频率开关：关掉回到「默认 3 秒间隔」，打开先进自定义并给一个安全间隔，
+        // 要彻底不限速再把「相邻间隔」改成 0（三项全 0 = 不限速，面板底部写着）
+        function toggleLimitPanel(on) {
+            limitPanel.value = !!on;
+            const d = draft.value;
+            if (!d) return;
+            if (!on) {
+                d.limit_mode = '';
+                return;
+            }
+            d.limit_mode = 'custom';
+            if (!(Number(d.limit_seconds) || Number(d.limit_interval) || Number(d.limit_count))) {
+                d.limit_seconds = 3;
+            }
+        }
+
         return {
             sites, siteTypes, isApiKeySite, typeLabel, loading, refreshing, refreshingKey, saving, testing,
             modal, draft, oldDomain, apiTab, limitPanel, pmIconFail,
@@ -885,6 +927,7 @@ export default defineComponent({
             downloaders, shortHost, savePathPlaceholder,
             bulkDeleting, removeInvalid, removeAll,
             noticeOpen, noticeAck, openNotice, ackNotice, limitText,
+            toggleLimitPanel,
             probeOpen, probeBusy, probeSite, probeResult, probeError, probeLimit,
             openProbe, runProbe, probeLeftText, probeSizeText,
             qbsOpen, qbsBusy, qbsResult, qbsError, qbsApply,
@@ -1299,8 +1342,10 @@ export default defineComponent({
                     <div class="st-duo">
                     <div class="st-duo-col">
                     <div class="st-limit-head">
-                        <el-switch v-model="limitPanel" />
-                        <span class="st-limit-head-text">限制站点访问频率</span>
+                        <el-switch
+                            :model-value="limitPanel"
+                            @update:model-value="v => toggleLimitPanel(v)" />
+                        <span class="st-limit-head-text">自定义访问频率限制</span>
                     </div>
 
                     <div v-if="limitPanel" class="st-limit">
@@ -1368,7 +1413,8 @@ export default defineComponent({
                             </div>
                         </div>
                         <div class="st-limit-foot">
-                            三项都填 0 表示不限制。抓种、下载种子、刷新账号数据共用这一份额度；站点回 429 时会自动整站冷却，不影响其它站点。
+                            关掉时按默认 3 秒间隔请求（站点默认就有这层安全间隔）；打开后完全按上面三项来，三项都填 0 就是彻底不限速。
+                            抓种、下载种子、刷新账号数据共用这一份额度；站点回 429 时会自动整站冷却，不影响其它站点。
                         </div>
                     </div>
                     </div>
@@ -1398,7 +1444,7 @@ export default defineComponent({
                                         <el-input-number
                                             v-model="draft.daily_add_limit"
                                             :min="1"
-                                            :max="100"
+                                            :max="999"
                                             :controls="false"
                                             class="st-limit-input" />
                                     </div>
@@ -1417,8 +1463,11 @@ export default defineComponent({
                     <div>
                     <div class="st-limit-head">
                         <span class="st-limit-head-text">站点体积上限</span>
-                        <span class="st-daily-badge" v-if="draft.site_quota > 0">
+                        <span class="st-daily-badge" v-if="draft.site_quota_mode === 'custom' && draft.site_quota > 0">
                             下载器里本站已占 {{ draft.site_used_gb === null ? '未知' : draft.site_used_gb + ' GiB' }} / {{ draft.site_quota }} GiB
+                        </span>
+                        <span class="st-daily-badge st-daily-badge-off" v-else-if="draft.site_quota_mode === 'unlimited'">
+                            {{ draft.site_used_gb === null ? '本站已占未知' : '本站已占 ' + draft.site_used_gb + ' GiB' }} · 本站不限
                         </span>
                         <span class="st-daily-badge st-daily-badge-off" v-else>
                             {{ draft.site_used_gb === null ? '本站已占未知' : '本站已占 ' + draft.site_used_gb + ' GiB' }} · 跟随默认上限
@@ -1428,6 +1477,22 @@ export default defineComponent({
                     <div class="st-limit">
                         <div class="st-limit-cards">
                             <div class="st-limit-col">
+                                <div class="st-limit-card">
+                                    <span class="st-limit-tag">配额模式</span>
+                                    <div class="st-limit-body">
+                                        <el-radio-group v-model="draft.site_quota_mode" size="small">
+                                            <el-radio-button label="default">跟随默认</el-radio-button>
+                                            <el-radio-button label="unlimited">本站不限</el-radio-button>
+                                            <el-radio-button label="custom">自定义上限</el-radio-button>
+                                        </el-radio-group>
+                                    </div>
+                                </div>
+                                <div class="st-limit-hint">
+                                    默认值在「刷流配置 - 默认站点体积配额」。「本站不限」优先级最高：
+                                    即使默认值设了上限，这一站也不受它约束。
+                                </div>
+                            </div>
+                            <div class="st-limit-col" v-if="draft.site_quota_mode === 'custom'">
                                 <div class="st-limit-card">
                                     <span class="st-limit-tag">本站合计占用上限（GiB）</span>
                                     <div class="st-limit-body">
@@ -1448,7 +1513,7 @@ export default defineComponent({
                                             class="st-limit-input" />
                                     </div>
                                 </div>
-                                <div class="st-limit-hint">填 0 = 不单独限制，跟随「刷流配置 - 默认站点体积配额」</div>
+                                <div class="st-limit-hint">只对这一站生效；填 0 等同于「跟随默认」</div>
                             </div>
                         </div>
                         <div class="st-limit-foot">

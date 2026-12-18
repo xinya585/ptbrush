@@ -102,8 +102,18 @@ def _dump(site: SiteModel) -> Dict[str, Any]:
     # 站点没单独填保存路径就不写这个键
     if data.get("save_path") == "":
         data.pop("save_path", None)
-    # 站点没单独设体积上限（0 = 跟随刷流配置里的默认值）也不写这个键
-    if not data.get("site_quota"):
+    # 站点体积配额三态：跟随默认（不写键）/ 自定义（写 site_quota）/ 本站不限（写 mode）
+    mode = str(data.get("site_quota_mode") or "").strip().lower()
+    if mode == "unlimited":
+        # 不限的站点留着数字只会在下次编辑时误导用户，直接不写
+        data.pop("site_quota", None)
+        data["site_quota_mode"] = "unlimited"
+    elif data.get("site_quota"):
+        # 老配置只有数字没有模式：按「自定义」落盘，语义不变，顺便补上模式键
+        data["site_quota_mode"] = "custom"
+    else:
+        # 跟随默认：两个键都不写，配置里最干净
+        data.pop("site_quota_mode", None)
         data.pop("site_quota", None)
     return data
 

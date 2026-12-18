@@ -8,7 +8,7 @@
 '''
 
 # here put the import lib
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 import peewee
 from loguru import logger
@@ -170,6 +170,15 @@ class SiteIcon(peewee.Model):
 def migrate_database():
     """执行数据库迁移，添加缺少的字段"""
     try:
+        # 先看表在不在：brushaddlog 是新表，靠这个判断要不要做一次性回填
+        try:
+            _existing = {row[0] for row in database.execute_sql(
+                "SELECT name FROM sqlite_master WHERE type='table'"
+            ).fetchall()}
+        except Exception:  # noqa: BLE001
+            _existing = set()
+        _had_add_log = "brushaddlog" in _existing
+
         # 创建表（如果不存在）
         database.create_tables([
             Torrent, BrushTorrent, QBStatus,
@@ -182,7 +191,14 @@ def migrate_database():
             BrushDelRecord,
             # 种子 hash → 站点/免费时间的持久映射（替代把信息拼进种子名）
             SeedMeta,
+            # 刷流加种流水（每日/每小时配额的唯一计数依据，只增不改）
+            BrushAddLog,
         ])
+
+        # 第一次升级到带「加种流水」的版本：把近 7 天已加成功的种子补记进流水，
+        # 否则升级瞬间所有站点的「今日已加」都会变 0，配额会放开跑一大截。
+        if not _had_add_log:
+            _backfill_add_log()
 
         # 策略页与规则引擎已移除：清掉历史规则 / 任务 / 审计表
         try:
@@ -345,5 +361,59 @@ class SeedMeta(BaseModel):
 
     class Meta:
         database = database
+
+
+class BrushAddLog(peewee.Model):
+    """刷流加种流水：每成功加一颗记一行，只增不改、不随删种回收。
+
+    为什么单独一张表：每日/每小时加种配额如果从 seedmeta 反查，会踩两个坑——
+    删种时 seedmeta 会被一起清掉（配额名额被「退回」，加完就删可以无限刷），
+    拿不到 infohash 的种子又根本不会写 seedmeta（配额少算）。
+    流水表只记「这一刻往下载器加成功了一颗」，删种、改名都不影响计数。
+    只保留最近 7 天，够 24 小时/1 小时两个窗口用。
+    """
+
+    site = peewee.CharField(index=True)
+    torrent_id = peewee.CharField(default="")
+    hash = peewee.CharField(default="", index=True)
+    created_time = peewee.DateTimeField(default=datetime.now, index=True)
+
+    class Meta:
+        database = database
+
+
+def _backfill_add_log(days: int = 7) -> None:
+    """一次性把近 N 天「刷流加的种」补进 BrushAddLog（只在新建表时跑）。"""
+    try:
+        cutoff = datetime.now() - timedelta(days=days)
+        query = (
+            SeedMeta.select(
+                SeedMeta.hash, SeedMeta.site, SeedMeta.torrent_id, SeedMeta.created_time
+            )
+            .join(
+                Torrent,
+                on=(
+                    (SeedMeta.site == Torrent.site)
+                    & (SeedMeta.torrent_id == Torrent.torrent_id)
+                ),
+            )
+            .where(
+                (SeedMeta.created_time >= cutoff)
+                & (Torrent.brushed == True)  # noqa: E712
+                & (SeedMeta.torrent_id != "")
+            )
+        )
+        rows = list(query)
+        for row in rows:
+            BrushAddLog.insert(
+                site=str(row.site or ""),
+                torrent_id=str(row.torrent_id or ""),
+                hash=str(row.hash or ""),
+                created_time=row.created_time,
+            ).execute()
+        logger.info(f"加种流水表初始化完成：已回填近 {days} 天 {len(rows)} 条记录")
+    except Exception as e:  # noqa: BLE001
+        logger.warning(f"回填加种流水失败（配额从 0 开始计）: {e}")
+
 
 

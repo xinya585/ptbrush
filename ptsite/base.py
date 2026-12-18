@@ -185,10 +185,26 @@ class BaseSiteSpider(ABC):
             or site_domain_of(self.options.get("base_url") or self.options.get("rss_url") or "")
             or self.site_name
         )
-        # 流控三元组。limit_seconds 没配时退回老的 request_interval，保持老配置行为不变
-        self.limit_seconds = float(self.options.get("limit_seconds") or self.request_interval or 0)
-        self.limit_interval = float(self.options.get("limit_interval") or 0)
-        self.limit_count = int(self.options.get("limit_count") or 0)
+        # 流控三元组。两种语义，靠站点配置里的 limit_mode 区分：
+        #   limit_mode="custom"：完全按三项走，三项都是 0 就是彻底不限速；
+        #   其它（含老配置没写这个键）：三项里有填数就照填的数，三项都是 0 时退回
+        #   request_interval（默认 3 秒）。老配置里大量站点是「三项都写 0」，
+        #   直接当成不限速会让这些站瞬间失去节流，所以默认语义必须保留安全间隔。
+        def _num(value):
+            try:
+                return float(value or 0)
+            except (TypeError, ValueError):
+                return 0.0
+
+        gap = _num(self.options.get("limit_seconds"))
+        interval = _num(self.options.get("limit_interval"))
+        count = int(_num(self.options.get("limit_count")))
+        mode = str(self.options.get("limit_mode") or "").strip().lower()
+        if mode != "custom" and not (gap or interval or count):
+            gap = self.request_interval or 0
+        self.limit_seconds = gap
+        self.limit_interval = interval
+        self.limit_count = count
         # 站点排除关键词：命中即跳过（逗号 / 换行分隔）
         self.exclude_keywords = [
             kw.strip().lower()

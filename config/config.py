@@ -131,6 +131,12 @@ class SiteModel(BaseModel):
     limit_interval: int = 0
     # 流控：窗口内允许的最大请求数，0 表示不限
     limit_count: int = 0
+    # 访问频率模式：
+    #   ""        → 老行为。三项里有填数就按三项走；三项都是 0 则用 options.request_interval
+    #               （默认 3 秒）当相邻间隔，保证站点默认就有一个安全间隔。
+    #   "custom"  → 完全按三项来，三项都是 0 就是彻底不限速（站点编辑里打开开关时写这个）。
+    # 有这一层是因为「三项都是 0」在老配置里随处可见，直接当成不限速会让所有站瞬间失去节流。
+    limit_mode: str = ""
     # 每日加种配额：本站任意 24 小时内最多往下载器加几个种子。0 表示不启用，
     # 数字由用户自己填。和上面的 limit_* 不是一回事：那三项管的是「请求频率」，
     # 这一项管的是「本站每天能进下载器几颗种子」。
@@ -139,6 +145,12 @@ class SiteModel(BaseModel):
     # 0 表示本站不做单独限制——跟着「刷流配置 - 默认站点体积配额」走（那里也是 0 就是不限）。
     # 抓种前、加种前都按这个值挡：已占 ≥ 上限就不抓/不加，报告里按站显示。
     site_quota: float = 0
+    # 体积配额模式（三态，解决「全局有默认值、但这一站要放开」）：
+    #   "" / "default"  → 跟随刷流配置的默认站点体积配额
+    #   "unlimited"     → 本站不限（默认值再大也不管这一站）
+    #   "custom"        → 用上面的 site_quota（必须 > 0，否则按跟随默认处理）
+    # 老配置没有这个键：此时 site_quota > 0 视为 custom，= 0 视为 default。
+    site_quota_mode: str = ""
     # 适配器的细粒度参数：pages / request_interval / user_agent / timeout / rss_url 等
     options: Optional[Dict[str, Any]] = {}
 
@@ -186,13 +198,31 @@ class SiteModel(BaseModel):
             self.options = options
         return self
 
-    @field_validator("limit_seconds", "limit_interval", "limit_count", "daily_add_limit")
+    @field_validator("limit_seconds", "limit_interval", "limit_count")
     @classmethod
     def _non_negative(cls, v):
         try:
             return max(0, int(v or 0))
         except (TypeError, ValueError):
             return 0
+
+    @field_validator("daily_add_limit")
+    @classmethod
+    def _daily_limit_range(cls, v):
+        """每日加种配额：0 = 不启用；上限 999 和界面输入框保持一致，避免两边说法不同。"""
+        try:
+            return min(999, max(0, int(v or 0)))
+        except (TypeError, ValueError):
+            return 0
+
+    @field_validator("limit_mode")
+    @classmethod
+    def _limit_mode(cls, v):
+        """只认「自定义」这一种显式模式，其余（含老配置没写）一律按默认语义处理。"""
+        raw = str(v or "").strip().lower()
+        if raw in ("custom", "own", "set"):
+            return "custom"
+        return ""
 
     @field_validator("site_quota")
     @classmethod
@@ -201,6 +231,17 @@ class SiteModel(BaseModel):
             return max(0.0, float(v or 0))
         except (TypeError, ValueError):
             return 0.0
+
+    @field_validator("site_quota_mode")
+    @classmethod
+    def _quota_mode(cls, v):
+        """体积配额三态归一：认不出的值一律回落到「跟随默认」。"""
+        raw = str(v or "").strip().lower()
+        if raw in ("unlimited", "none", "off", "no_limit"):
+            return "unlimited"
+        if raw in ("custom", "own", "set"):
+            return "custom"
+        return ""
 
 
 class QBConfig(BaseModel):

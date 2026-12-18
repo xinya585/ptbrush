@@ -26,6 +26,7 @@ class MTeamSpider(BaseSiteSpider):
     HOST = "api.m-team.cc"
     API = "api/torrent/search"
     TORRENT_API = "api/torrent/genDlToken"
+    DETAIL_API = "api/torrent/detail"
     PAGE_SIZE = 200
     BODYS = [
         # 电影最新
@@ -359,6 +360,46 @@ class MTeamSpider(BaseSiteSpider):
         if isinstance(data, dict):
             return data.get("url") or ""
         return data or ""
+
+    def torrent_missing(self, torrent_id) -> Optional[bool]:
+        """站点上这颗种子还在不在：True=已删/不存在，False=还在，None=判断不了。
+
+        M-Team 的详情接口 `api/torrent/detail` 只收 form 表单（带 JSON 头会被回
+        「參數錯誤」），所以这里和 genDlToken 一样临时摘掉 Content-Type。
+        只认明确信号：code=0 且有 data → 还在；code=1 且 message 是「種子未找到」→ 已删；
+        其它（401、参数错误、非 JSON、网络失败）一律 None，交给下一轮再看。
+        """
+        tid = str(torrent_id or "").strip()
+        if not tid.isdigit():
+            return None
+        content_type = self.headers.pop("Content-Type", None)
+        try:
+            resp = self.fetch(
+                url=f"https://{self.HOST}/{self.DETAIL_API}",
+                method="POST",
+                data={"id": tid},
+            )
+        except Exception as e:  # noqa: BLE001
+            logger.info(f"[{self.site_name}] 核对种子 {tid} 是否还在站点失败（不作结论）：{e}")
+            return None
+        finally:
+            if content_type:
+                self.headers["Content-Type"] = content_type
+        code = int(getattr(resp, "status_code", 200) or 200)
+        if code in (404, 410):
+            return True
+        try:
+            payload = json.loads(resp.text or "")
+        except Exception:  # noqa: BLE001
+            logger.info(f"[{self.site_name}] 核对种子 {tid} 时详情接口返回非 JSON（不作结论）")
+            return None
+        if payload.get("code") in (0, "0"):
+            # code=0 但 data 为空说明接口行为变了，别据此下结论
+            return False if payload.get("data") else None
+        message = str(payload.get("message") or "")
+        if any(k in message for k in ("種子未找到", "种子未找到", "不存在", "未找到", "not found", "Not Found")):
+            return True
+        return None
 
     def download_torrent_content(self, torrent_link:str)->Optional[bytes]:
         """

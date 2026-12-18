@@ -123,12 +123,33 @@ def site_quota_bytes(cfg) -> int:
     return int(quota_gb * 1024 ** 3) if quota_gb > 0 else 0
 
 
+def site_quota_mode(cfg) -> str:
+    """站点体积配额的生效模式：default / custom / unlimited。
+
+    老配置没有 site_quota_mode 这个键，按 site_quota 是否 > 0 推断，
+    保证升级后原有「填了数字就生效」的站点不会被改语义。
+    """
+    raw = str(getattr(cfg, "site_quota_mode", "") or "").strip().lower()
+    if raw == "unlimited":
+        return "unlimited"
+    if site_quota_bytes(cfg) > 0:
+        return "custom"
+    return "default"
+
+
 def resolve_site_quota(site_cfg, brush_cfg) -> int:
-    """站点实际生效的体积上限（字节）：站点自己设了就用自己的，没设才回落到刷流配置的默认值。
+    """站点实际生效的体积上限（字节）：0 表示不限。
+
+    - 本站「不限」→ 0，不管默认值多大；
+    - 本站「自定义」→ 用站点自己的值；
+    - 其余（跟随默认 / 老配置没填）→ 回落到刷流配置的默认值。
 
     为什么站点优先：1633 GiB 的站和 590 GiB 的站用一个上限本来就没意义，
     真正需要按站定的是「这站最多占多少盘」，全局值只当兜底。
     """
+    mode = site_quota_mode(site_cfg)
+    if mode == "unlimited":
+        return 0
     own = site_quota_bytes(site_cfg)
     if own > 0:
         return own
@@ -185,6 +206,7 @@ def _norm_domain(raw: str) -> str:
     return d
 from model import Torrent, brush_score
 from db import (
+    BrushAddLog,
     BrushFailRecord,
     BrushTorrent,
     QBStatus,
@@ -280,6 +302,82 @@ def _sites_pool_cond(config, names: List[str]):
         piece = _site_pool_cond(config, name)
         cond = piece if cond is None else (cond | piece)
     return cond
+
+
+# ---------------- 站点每日加种配额：抓种闸与加种闸共用同一套口径 ----------------
+# 刻意用「滚动 24 小时」而不是自然日：容器时区经常是 UTC，按 00:00 切会整体偏 8 小时，
+# 用户早上看到的「今天已用」其实是昨天的账。滚动窗口没有时区歧义。
+DAILY_ADD_WINDOW = timedelta(hours=24)
+
+
+def site_daily_limits(config) -> Dict[str, int]:
+    """{站点名: 每日上限}，只收录用户自己填了正数的站点（0 = 不启用）。"""
+    limits: Dict[str, int] = {}
+    for site in getattr(config, "sites", None) or []:
+        try:
+            limit = int(getattr(site, "daily_add_limit", 0) or 0)
+        except (TypeError, ValueError):
+            limit = 0
+        if limit > 0 and str(getattr(site, "name", "") or ""):
+            limits[str(site.name)] = limit
+    return limits
+
+
+def record_brush_add(site: str, torrent_id: str, torrent_hash: str = "") -> None:
+    """记一条「刷流加种成功」流水。
+
+    只增不改：删种时不会回收名额，所以「加 10 颗 → 删 10 颗 → 再加 10 颗」
+    不会绕过每日/每小时配额；算不出 infohash 的种子也照样计数。
+    """
+    try:
+        BrushAddLog.insert(
+            site=str(site or ""),
+            torrent_id=str(torrent_id or ""),
+            hash=str(torrent_hash or ""),
+        ).execute()
+    except Exception as e:  # noqa: BLE001
+        logger.warning(f"写加种流水失败（这一颗不计入配额）: {site} {torrent_id} -> {e}")
+
+
+def _brushed_add_count(cutoff: datetime, names: Optional[List[str]] = None) -> int:
+    """近一段时间「刷流加的种」有几颗。
+
+    以 BrushAddLog（只增流水）为唯一口径：
+    - 手动「同步 qB 种子」不写这张表，点一次同步不会把每小时上限 / 站点配额瞬间吃满；
+    - 删种不会删流水，配额名额不会被「退回」；
+    - 拿不到 infohash 的种子也有流水，不会漏算。
+    """
+    try:
+        query = BrushAddLog.select().where(BrushAddLog.created_time >= cutoff)
+        if names:
+            query = query.where(BrushAddLog.site.in_(list(names)))
+        return int(query.count())
+    except Exception as e:  # noqa: BLE001
+        logger.warning(f"统计加种流水失败（按 0 处理）: {e}")
+        return 0
+
+
+def site_daily_used(names: Optional[List[str]] = None, window: timedelta = DAILY_ADD_WINDOW) -> Dict[str, int]:
+    """近 24 小时每个站点「刷流加种」成功了几颗（口径见 _brushed_add_count）。
+
+    站点页的「今日已加」、抓种闸、加种闸都读这一个函数，界面显示与真正拦截不会打架。
+    """
+    names = list(names or [])
+    cutoff = datetime.now() - window
+    used: Dict[str, int] = {}
+    try:
+        query = BrushAddLog.select(BrushAddLog.site).where(BrushAddLog.created_time >= cutoff)
+        if names:
+            query = query.where(BrushAddLog.site.in_(names))
+        for row in query:
+            site_name = str(row.site or "")
+            used[site_name] = used.get(site_name, 0) + 1
+    except Exception as e:  # noqa: BLE001
+        logger.warning(f"统计站点每日加种数失败，按 0 处理: {e}")
+        used = {}
+    if names:
+        return {n: int(used.get(n, 0)) for n in names}
+    return used
 
 
 def filter_candidates(candidates, promotions, exclude_hr=True, min_free_hours=3, now=None):
@@ -445,8 +543,8 @@ class PtTorrentService():
         # 只影响「这一轮抓谁的种」，候选库里其它站的旧种子仍然可以参与下载位轮值。
         rotate_fetch = bool(getattr(brush, "site_rotate_fetch", False))
 
-        # ---- 抓种前的站点体积配额闸门 ----
-        # 已经占满上限的站点，这一轮连抓种都不抓：抓回来也只会被加种阶段的配额挡掉，
+        # ---- 抓种前的站点配额闸门（体积 + 每日加种）----
+        # 已经满额的站点，这一轮连抓种都不抓：抓回来也只会被加种阶段的配额挡掉，
         # 白占站点请求、白占候选库，还容易把「候选很多但加不进去」误解成配置有问题。
         sites, full_sites, quota_limits = self._split_by_quota(sites, brush)
         if full_sites:
@@ -455,28 +553,48 @@ class PtTorrentService():
                     f"{x['name']} {x['used_gb']}/{x['cap_gb']}GiB" for x in full_sites
                 ) + "（腾出空间后自动恢复）"
             )
-        if full_sites and not sites:
-            msg = "站点体积配额已满，本轮跳过抓种：" + "、".join(
-                f"{x['name']} {x['used_gb']}/{x['cap_gb']}GiB" for x in full_sites
-            )
-            self._write_fetch_round(
-                0,
-                [{"name": x["name"], "count": 0, "ok": True, "error": "", "skipped": "配额已满"}
-                 for x in full_sites],
-                rotate_fetch, skipped=msg,
-            )
+        # 每日加种配额同理：近 24 小时已经加满的站，这一轮不再请求站点
+        daily_limits = site_daily_limits(self._config)
+        daily_full: List[Dict[str, object]] = []
+        if daily_limits and sites:
+            used_map = site_daily_used([s.name for s in sites if s.name in daily_limits])
+            keep_sites = []
+            for s in sites:
+                limit = int(daily_limits.get(s.name, 0) or 0)
+                used = int(used_map.get(s.name, 0) or 0)
+                if limit > 0 and used >= limit:
+                    daily_full.append({"name": s.name, "used": used, "limit": limit})
+                else:
+                    keep_sites.append(s)
+            sites = keep_sites
+            if daily_full:
+                logger.info(
+                    "站点每日加种配额已满，本轮不抓这些站：" + "、".join(
+                        f"{x['name']} 近24h {x['used']}/{x['limit']} 个" for x in daily_full
+                    ) + "（额度过期后自动恢复）"
+                )
+        # 配额已满、本轮根本没去抓的站点也要留痕，不然界面上像「这站凭空消失了」
+        skipped_rows: List[Dict[str, object]] = [
+            {"name": x["name"], "count": 0, "ok": True, "error": "", "skipped": "体积配额已满"}
+            for x in full_sites
+        ] + [
+            {"name": x["name"], "count": 0, "ok": True, "error": "", "skipped": "每日配额已满"}
+            for x in daily_full
+        ]
+        if not sites:
+            parts = []
+            if full_sites:
+                parts.append("体积配额已满：" + "、".join(
+                    f"{x['name']} {x['used_gb']}/{x['cap_gb']}GiB" for x in full_sites))
+            if daily_full:
+                parts.append("每日配额已满：" + "、".join(
+                    f"{x['name']} 近24h {x['used']}/{x['limit']} 个" for x in daily_full))
+            msg = "站点配额已满，本轮跳过抓种（" + "；".join(parts) + "）"
+            self._write_fetch_round(0, skipped_rows, rotate_fetch, skipped=msg)
             return
 
-        if rotate_fetch and len(sites) > 1:
-            start = _rotation_start("fetch", len(sites))
-            total = len(sites)
-            sites = [sites[start]]
-            logger.info(
-                f"多站点抓种轮值：本轮只抓 {sites[0].name}"
-                f"（第 {start + 1}/{total} 个，共 {total} 个站点轮流）"
-            )
         logger.info(
-            f"开始抓取PT站点种子，准备处理{len(sites)}个站点"
+            f"开始抓取PT站点种子，本轮候选站点 {len(sites)} 个"
             f"（促销类型:{'/'.join(brush.promotions)}，排除H&R:{brush.exclude_hr}）"
         )
         state = self._read_fetch_state()
@@ -499,7 +617,7 @@ class PtTorrentService():
                 logger.warning(msg)
                 state["last_success"] = now_ts
                 self._write_fetch_state(state)
-                self._write_fetch_round(0, [], rotate_fetch, skipped=msg)
+                self._write_fetch_round(0, skipped_rows, rotate_fetch, skipped=msg)
                 return
         # ---- 单站抓种周期覆盖 ----
         # 站点 options 里填了 fetch_interval（分钟）就以它为准，没到点这轮先不抓这个站。
@@ -519,14 +637,33 @@ class PtTorrentService():
             picked.append(s)
         if skipped_sites:
             logger.info("按站点抓种周期跳过：" + "、".join(skipped_sites))
+            skipped_rows.extend(
+                {"name": name, "count": 0, "ok": True, "error": "", "skipped": "未到抓种周期"}
+                for name in [x.split("（", 1)[0] for x in skipped_sites]
+            )
         sites = picked
+        # 抓种轮值：两个及以上「本轮可抓」的站点时，一个抓种周期只抓一个，按配置顺序轮流。
+        # 必须放在单站周期过滤之后：否则被轮到的站恰好没到自己的周期，这一轮就空转，
+        # 轮值游标却已经前进，多站 + 单站周期并存时会有站点长期轮不到。
+        if rotate_fetch and len(sites) > 1:
+            start = _rotation_start("fetch", len(sites))
+            total = len(sites)
+            sites = [sites[start]]
+            logger.info(
+                f"多站点抓种轮值：本轮只抓 {sites[0].name}"
+                f"（第 {start + 1}/{total} 个，共 {total} 个可抓站点轮流）"
+            )
+        elif not sites:
+            msg = "本轮没有到抓种周期的站点"
+            if skipped_sites:
+                msg += "：" + "、".join(skipped_sites)
+            logger.info(msg)
+            self._write_fetch_round(0, skipped_rows, rotate_fetch, skipped=msg)
+            return
         count = 0
         ok_sites: List[str] = []
-        # 配额已满、本轮根本没去抓的站点也要留痕，不然界面上像「这站凭空消失了」
-        site_rows: List[Dict[str, object]] = [
-            {"name": x["name"], "count": 0, "ok": True, "error": "", "skipped": "配额已满"}
-            for x in full_sites
-        ]
+        # 配额已满 / 未到周期的站点都留痕，不然界面上像「这站凭空消失了」
+        site_rows: List[Dict[str, object]] = list(skipped_rows)
         for site in sites:
             logger.info(f'开始处理站点:{site.name}, 正在初始化抓取器...')
             torrent_fetcher = None
@@ -911,10 +1048,17 @@ class QBTorrentService():
         """
         if not tokens:
             return False
-        tags = {x.strip().lower() for x in str(getattr(torrent, "tags", "") or "").split(",") if x.strip()}
+
+        def _field(key: str) -> str:
+            # qbittorrent-api 的对象和 torrents_info 的 dict 都支持，别写两套判定
+            if isinstance(torrent, dict):
+                return str(torrent.get(key) or "")
+            return str(getattr(torrent, key, "") or "")
+
+        tags = {x.strip().lower() for x in _field("tags").split(",") if x.strip()}
         if tags & tokens:
             return True
-        return str(getattr(torrent, "category", "") or "").strip().lower() in tokens
+        return _field("category").strip().lower() in tokens
 
     def _in_delete_window(self) -> bool:
         """现在是否在「删种时间窗」内；没配窗口就是全天都可以删。"""
@@ -1750,7 +1894,15 @@ class QBTorrentService():
             logger.info(f"[{qb.category}] 这个 qB 版本不认 errored 筛选，改用全量扫描: {e}")
 
         try:
-            all_infos = client.torrents_info(category=qb.category) or []
+            # 一次把 tracker 明细带回来：不带的话，下面按窗口扫 200 颗种就要额外发
+            # 200 次 torrents_trackers 请求（每 5 分钟一轮），qB 和站点都会被拖慢。
+            # 老客户端库没有这个参数（TypeError）才退回逐颗补。
+            try:
+                all_infos = client.torrents_info(
+                    category=qb.category, include_trackers=True
+                ) or []
+            except TypeError:
+                all_infos = client.torrents_info(category=qb.category) or []
         except Exception as e:  # noqa: BLE001
             logger.warning(f"读取 qB 种子列表失败（Tracker 核对跳过这一台）: {e}")
             return rows
@@ -1831,10 +1983,15 @@ class QBTorrentService():
 
         now = time.time()
         checked = deleted = 0
+        # 保护名单（标签/分类）对这颗种同样生效：文档承诺「命中保护名单不参与任何自动删种」，
+        # 站点删种也算自动删种的一种——用户显式标了留着，就不在这里替他删。
+        keep = self._keep_tokens()
         for qb, info, h in pending:
             if checked >= cap:
                 logger.info(f"本轮 Tracker 核对已达上限 {cap} 颗，剩下的下一轮继续")
                 break
+            if keep and self._is_protected(info, keep):
+                continue
             name = str(info.get("name") or "").split("__meta.")[0]
             site, tid = hash_map.get(h) or by_name.get(name) or ("", "")
             if not site or not tid:
@@ -1950,6 +2107,52 @@ class BrushService():
         if alias and alias in self._qb_of:
             return self._qb_of[alias]
         return self._qb
+
+    def _free_space_by_downloader(self) -> Dict[int, int]:
+        """{id(下载器): 剩余字节}，一轮只查一次。
+
+        查询失败的下载器不收录：宁可当作「未知」放行，也不要拿 0 去误挡整站。
+        """
+        out: Dict[int, int] = {}
+        for qb in self._qbs:
+            try:
+                free = int(qb.status.free_space_size or 0)
+            except Exception as e:  # noqa: BLE001
+                logger.debug(f"读取下载器剩余空间失败（按未知处理）: {e}")
+                continue
+            if free > 0:
+                out[id(qb)] = free
+        return out
+
+    def _free_space_by_site(self, free_map: Optional[Dict[int, int]] = None) -> Dict[str, int]:
+        """{站点名: 该站绑定的下载器剩余字节}。
+
+        站点绑了不同下载器时，它们的盘是各自独立的：只看主下载器会出现
+        「主盘满了整轮停摆，其实副盘还很空」或「副盘满了还往它上面塞」两种误判。
+        """
+        free_map = free_map if free_map is not None else self._free_space_by_downloader()
+        out: Dict[str, int] = {}
+        for site in list(getattr(self._config, "sites", None) or []):
+            qb = self._qb_for_site(site)
+            free = free_map.get(id(qb)) if qb is not None else 0
+            if free:
+                out[str(getattr(site, "name", "") or "")] = int(free)
+        return out
+
+    def _disk_free_gate(self) -> int:
+        """整轮「还有没有地方下」的判断值：取所有下载器里最空的那台。
+
+        以前只读主下载器，主盘一满就整轮不出种，哪怕别的盘还空着。
+        """
+        free_values = [v for v in self._free_space_by_downloader().values() if v > 0]
+        if free_values:
+            return max(free_values)
+        try:
+            return int(self.qb_free_space_size or 0)
+        except Exception as e:  # noqa: BLE001
+            # 下载器全查不到（连不上/认证失败）：按 0 处理，本轮不加种，等下一轮再看
+            logger.warning(f"读取下载器剩余空间失败，本轮按余量不足处理: {e}")
+            return 0
 
     
     @property
@@ -2098,7 +2301,11 @@ class BrushService():
         # 下载盘余量：全局闸只管「余量低于多少就不再新增」，管不了「这一颗本身就装不下」。
         # 906 GiB 的包配上 849 GiB 余量，加进去必然把盘塞满、一堆种子变红，
         # 所以单颗体积超过当前余量的直接不选（体积放行不了就等腾出空间再说）。
+        # 多下载器时按「站点绑定的那台」算余量，各台的盘互不相关。
+        free_map = self._free_space_by_downloader()
+        free_by_site = self._free_space_by_site(free_map)
         free_bytes = int(self.qb_free_space_size or 0)
+        min_free_bytes = int(getattr(cfg, "min_disk_space", 0) or 0)
 
         # 站点每日加种配额：进候选池前先把每个站「今天还剩几个名额」算出来。
         # 名额为 0 的站点整站在本轮跳过 —— 不去请求详情页、不占下载位、也不参与轮值，
@@ -2136,11 +2343,18 @@ class BrushService():
             ok, why = self._pass_extra_filters(row)
             if not ok:
                 return False, why
-            # 单颗体积不能超过下载盘当前余量
+            # 单颗体积不能超过「该站绑定的下载器」当前余量；该站没绑定/查不到时退回主下载器
             need = int(getattr(row, "size", 0) or 0)
-            if free_bytes > 0 and need > free_bytes:
+            avail = int(free_by_site.get(str(row.site), free_bytes) or 0)
+            if min_free_bytes > 0 and avail > 0 and avail < min_free_bytes:
                 logger.debug(
-                    f"装不下: {row.name[:40]} 体积 {need / 1024 ** 3:.1f} GiB > 剩余 {free_bytes / 1024 ** 3:.1f} GiB"
+                    f"站点下载盘余量不足: {row.site} 剩 {avail / 1024 ** 3:.1f} GiB"
+                    f" < 下限 {min_free_bytes / 1024 ** 3:.1f} GiB"
+                )
+                return False, "下载盘余量不足"
+            if avail > 0 and need > avail:
+                logger.debug(
+                    f"装不下: {row.name[:40]} 体积 {need / 1024 ** 3:.1f} GiB > 剩余 {avail / 1024 ** 3:.1f} GiB"
                 )
                 return False, "超出剩余空间"
             # 跨站同名未完成保护：别的站点正在下这个片子，先别重复下
@@ -2477,6 +2691,8 @@ class BrushService():
                 )
                 self._set_brushed(torrent)
                 new_hash = self._remember_hash(qb, torrent, torrent_content, end_time, before_hashes)
+                # 配额流水：加种成功这一刻就记，删种不回收名额（口径见 record_brush_add）
+                record_brush_add(torrent.site, torrent.id, new_hash)
                 # 加种时已带 upLimit；对忽略该参数的老 qB 再补写一次，幂等
                 if new_hash:
                     qb.set_upload_limit(new_hash, site_limit)
@@ -2772,6 +2988,19 @@ class BrushService():
         """
         default_bytes = self._site_quota_bytes()
         quota_map = self._site_quota_map()
+        # 哪些站是「自己在站点配置里填了上限」，和「跟随默认值」区分开：
+        # 直接比较两个数值会把「自己填得刚好等于默认值」误标成跟随默认
+        own_quota = {}
+        unlimited = set()
+        for site in list(getattr(self._config, "sites", None) or []):
+            name = str(getattr(site, "name", "") or "")
+            if not name:
+                continue
+            mode = site_quota_mode(site)
+            if mode == "unlimited":
+                unlimited.add(name)
+            elif mode == "custom" and site_quota_bytes(site) > 0:
+                own_quota[name] = site_quota_bytes(site)
         try:
             usage = self._site_usage_bytes()
         except Exception as e:  # noqa: BLE001
@@ -2795,7 +3024,9 @@ class BrushService():
                 "used_gb": round(used / 1024 ** 3, 1),
                 "quota_gb": round(quota_bytes / 1024 ** 3, 1) if quota_bytes > 0 else 0,
                 # 站点自己单独设了上限就打个标，界面能区分「本站专用」和「跟随默认」
-                "quota_own": bool(quota_bytes > 0 and quota_bytes != default_bytes),
+                "quota_own": bool(name in own_quota),
+                # 三态：default / custom / unlimited，界面按它显示「跟随默认 / 本站上限 / 本站不限」
+                "quota_mode": "unlimited" if name in unlimited else ("custom" if name in own_quota else "default"),
                 "pct": int(min(100, used * 100 / quota_bytes)) if quota_bytes > 0 else 0,
                 "full": bool(quota_bytes > 0 and used >= quota_bytes),
                 "daily_limit": limit,
@@ -2860,10 +3091,10 @@ class BrushService():
         return ""
 
     def _hourly_add_usage(self) -> tuple:
-        """最近一小时已经加了多少个种子，返回 (已用, 上限)；上限 0 表示关闭。
+        """最近一小时刷流加了多少个种子，返回 (已用, 上限)；上限 0 表示关闭。
 
-        以 seedmeta 的创建时间计数：每颗加种成功的种子都会写一行，
-        手工种子补记也走同一张表，所以统计口径和「实际进过下载器」一致。
+        只算刷流加的种（torrent.brushed=1）：手动「同步 qB 种子」补记的 seedmeta
+        不算数，否则同步一次就能把这一小时的上限吃满、后面全被挡住。
         """
         try:
             limit = int(getattr(self._config.brush, "max_add_per_hour", 0) or 0)
@@ -2873,7 +3104,7 @@ class BrushService():
             return 0, 0
         cutoff = datetime.now() - timedelta(hours=1)
         try:
-            used = SeedMeta.select().where(SeedMeta.created_time >= cutoff).count()
+            used = _brushed_add_count(cutoff)
         except Exception as e:  # noqa: BLE001
             logger.warning(f"统计每小时加种数失败，按 0 处理: {e}")
             used = 0
@@ -2888,32 +3119,11 @@ class BrushService():
 
     def _daily_add_limits(self) -> Dict[str, int]:
         """{站点名: 每日上限}，只收录用户自己填了正数的站点。"""
-        limits: Dict[str, int] = {}
-        for site in self._config.sites or []:
-            try:
-                limit = int(getattr(site, "daily_add_limit", 0) or 0)
-            except (TypeError, ValueError):
-                limit = 0
-            if limit > 0:
-                limits[site.name] = limit
-        return limits
+        return site_daily_limits(self._config)
 
     def _daily_add_used(self, names: Optional[List[str]] = None) -> Dict[str, int]:
         """近 24 小时每个站点加种成功了几颗，口径与每小时闸一致（以 seedmeta 为准）。"""
-        names = list(names or [])
-        cutoff = datetime.now() - self.DAILY_WINDOW
-        try:
-            rows = SeedMeta.select(SeedMeta.site).where(SeedMeta.created_time >= cutoff)
-        except Exception as e:  # noqa: BLE001
-            logger.warning(f"统计站点每日加种数失败，按 0 处理: {e}")
-            return {n: 0 for n in names}
-        used: Dict[str, int] = {}
-        for row in rows:
-            name = str(row.site or "")
-            used[name] = used.get(name, 0) + 1
-        if names:
-            return {n: int(used.get(n, 0)) for n in names}
-        return used
+        return site_daily_used(names, self.DAILY_WINDOW)
 
     @staticmethod
     def _start_reannounce(qb, hashes: List[str], minutes: int) -> None:
@@ -2990,9 +3200,12 @@ class BrushService():
             self._write_report(result="speed_gate", message=gate, **self._judge_payload())
             return 0
 
-        # 检查当前qb下载器的剩余空间
-        if self.qb_free_space_size < self._config.brush.min_disk_space:
-            free_gb = self.qb_free_space_size / 1024 / 1024 / 1024
+        # 检查当前下载器的剩余空间：
+        # 站点可以各绑一台下载器、各用各的盘，所以只有「所有下载器都低于下限」才整轮停；
+        # 某一台满了，选种时会把绑在它上面的站点单独跳过（见 _accept 的下载盘余量判定）。
+        free_gate = self._disk_free_gate()
+        if free_gate < self._config.brush.min_disk_space:
+            free_gb = free_gate / 1024 / 1024 / 1024
             min_gb = self._config.brush.min_disk_space / 1024 / 1024 / 1024
             logger.info(f"qb剩余空间不足，停止刷流，当前剩余空间为:{free_gb:.2f}GiB")
             self.last_stats = {"candidates": 0, "filtered": 0, "added": 0, "reasons": {}}
@@ -3133,10 +3346,11 @@ def purge_old_records(days_keep_samples: int = 7, days_keep_daydl: int = 30,
       属于纯噪音，删掉；brushed=1 的行是刷过流的记录，一律不动
     - brushdelrecord：仪表盘「删种记录」，只留最近 30 天（手动清空按钮仍然在）。
       这张表纯展示用，删掉旧记录不影响 qB 里的种子、统计和加种计数
+    - brushaddlog：加种流水，只留最近 7 天（配额只看 24 小时 / 1 小时，留 7 天足够排障）
 
     保留天数传 0 或负数表示「这条不清理」，避免手误传 0 变成「全删」。
     """
-    out = {"brushtorrent": 0, "torrentdaydl": 0, "torrent": 0, "brushdelrecord": 0}
+    out = {"brushtorrent": 0, "torrentdaydl": 0, "torrent": 0, "brushdelrecord": 0, "brushaddlog": 0}
     now = datetime.now()
     try:
         if days_keep_samples > 0:
@@ -3169,11 +3383,18 @@ def purge_old_records(days_keep_samples: int = 7, days_keep_daydl: int = 30,
             ).execute()
     except Exception as e:  # noqa: BLE001
         logger.warning(f"清理删种记录历史失败（跳过）: {e}")
+    try:
+        out["brushaddlog"] = BrushAddLog.delete().where(
+            BrushAddLog.created_time < (now - timedelta(days=7))
+        ).execute()
+    except Exception as e:  # noqa: BLE001
+        logger.warning(f"清理加种流水历史失败（跳过）: {e}")
     total = sum(out.values())
     if total:
         logger.info(
             f"历史数据清理完成：采样 {out['brushtorrent']} 条、当日流水 {out['torrentdaydl']} 条、"
-            f"过期未用候选 {out['torrent']} 条、删种记录 {out['brushdelrecord']} 条，共 {total} 条"
+            f"过期未用候选 {out['torrent']} 条、删种记录 {out['brushdelrecord']} 条、"
+            f"加种流水 {out['brushaddlog']} 条，共 {total} 条"
         )
     return out
 

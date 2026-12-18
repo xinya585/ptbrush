@@ -135,10 +135,14 @@ def _site_payload(site, snapshot=None, statistic=None) -> dict:
         "limit_seconds": int(getattr(site, "limit_seconds", 0) or 0),
         "limit_interval": int(getattr(site, "limit_interval", 0) or 0),
         "limit_count": int(getattr(site, "limit_count", 0) or 0),
+        # 访问频率模式："" = 默认（三项都 0 时按 3 秒间隔），custom = 完全按三项（全 0 即不限速）
+        "limit_mode": str(getattr(site, "limit_mode", "") or ""),
         # 每日加种配额：本站每 24 小时最多加几个种，0 = 不启用（用户自己填数字）
         "daily_add_limit": int(getattr(site, "daily_add_limit", 0) or 0),
         # 站点体积配额（GiB）：本站合计占用上限，0 = 跟随刷流配置里的默认值/不限
         "site_quota": float(getattr(site, "site_quota", 0) or 0),
+        # 体积配额三态："" = 跟随默认，custom = 用上面的数字，unlimited = 本站不限
+        "site_quota_mode": str(getattr(site, "site_quota_mode", "") or ""),
         # 下载器里本站当前已占体积（GiB），取自最近一次刷流报告；没有报告时为 None
         "site_used_gb": _site_used_gb().get(site.name),
         # 近 24 小时本站已加种数（和刷流闸同一张 seedmeta 表，口径一致）
@@ -179,23 +183,19 @@ _DAILY_USED_CACHE: dict = {"ts": 0.0, "data": {}}
 def _daily_add_used() -> dict:
     """近 24 小时各站加种成功数。
 
-    和刷流闸（BrushService._daily_add_used）用同一张 seedmeta 表、同一个滚动窗口，
-    界面上显示的「已用」和真正拦截时的计数不会打架。
+    直接复用刷流闸的计数函数（同一张加种流水表、同一个滚动窗口），
+    界面上的「今日已加」和真正拦截时的计数保证一致；手动同步 qB 补记、
+    以及删种都不影响这个数。
     """
     now = time.time()
     if now - float(_DAILY_USED_CACHE.get("ts") or 0) < 30:
         return _DAILY_USED_CACHE.get("data") or {}
     data: dict = {}
     try:
-        from datetime import datetime, timedelta
+        # 延迟导入：api_sites 在应用初始化时就会被导入，模块级互相引用会成环
+        from tasks.services import site_daily_used
 
-        from db import SeedMeta
-
-        cutoff = datetime.now() - timedelta(hours=24)
-        for row in SeedMeta.select(SeedMeta.site).where(SeedMeta.created_time >= cutoff):
-            name = str(row.site or "")
-            if name:
-                data[name] = data.get(name, 0) + 1
+        data = site_daily_used()
     except Exception as e:  # noqa: BLE001
         logger.warning(f"统计站点每日加种数失败（界面显示 0）: {e}")
         data = {}
@@ -303,11 +303,13 @@ def sites_support():
             "types": site_type_options(),
             "editable_options": list(_EDITABLE_OPTIONS),
             "limit_help": {
-                "limit_seconds": "相邻两次请求的最小间隔（秒），0 = 不限",
+                "limit_seconds": "相邻两次请求的最小间隔（秒）；打开自定义后填 0 才是不限",
                 "limit_interval": "统计窗口长度（秒），和下面的次数一起生效",
                 "limit_count": "窗口内允许的最大请求数，0 = 不限",
+                "limit_mode": "访问频率模式：关掉时按默认 3 秒间隔，custom = 完全按三项（全 0 即不限速）",
                 "daily_add_limit": "本站每 24 小时最多往下载器加几个种子（用户自定义），0 = 不启用",
                 "site_quota": "本站种子在下载器里合计占用的体积上限（GiB），0 = 不单独限制、跟随刷流配置的默认值",
+                "site_quota_mode": "体积配额三态：跟随默认 / 本站不限 / 自定义（自定义时用上面的数字）",
             },
         }
     )

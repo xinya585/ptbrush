@@ -414,9 +414,10 @@ export default defineComponent({
                     const pct = Number(q.pct || 0);
                     const dLimit = Number(q.daily_limit || 0);
                     const dUsed = Number(q.daily_used || 0);
-                    // 上限是本站在站点配置里单独设的，还是跟随默认值——报告里带 quota_own 区分
-                    const own = !!q.quota_own;
-                    const volText = cap ? used + ' / ' + cap + ' GiB' : used + ' GiB';
+                    // 三态：default 跟随默认 / custom 本站单设 / unlimited 本站不限
+                    const own = q.quota_mode === 'custom' || (q.quota_mode === undefined && !!q.quota_own);
+                    const unlimited = q.quota_mode === 'unlimited';
+                    const volText = cap ? used + ' / ' + cap + ' GiB' : (unlimited ? used + ' GiB（不限）' : used + ' GiB');
                     // 每日加种：没设上限也把「近 24h 已加几个」报出来，本身就是有用的信息
                     const dayText = '近24h ' + dUsed + (dLimit ? '/' + dLimit : '') + ' 个';
                     return {
@@ -428,7 +429,7 @@ export default defineComponent({
                         tip: (q.site || '未知')
                             + ' 已占 ' + used + ' GiB'
                             + (cap ? ' / 上限 ' + cap + ' GiB（' + pct + '%' + (own ? '，本站单独设置' : '，跟随默认') + '）'
-                                : '（未设体积上限）')
+                                : (unlimited ? '（本站不限，默认上限对这一站不生效）' : '（未设体积上限）'))
                             + '；近 24 小时已加 ' + dUsed + ' 个'
                             + (dLimit ? ' / 上限 ' + dLimit + ' 个' : '（未设每日加种上限）'),
                     };

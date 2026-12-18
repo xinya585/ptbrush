@@ -185,6 +185,7 @@ class TorrentFetch:
             options.setdefault("limit_seconds", int(getattr(site, "limit_seconds", 0) or 0))
             options.setdefault("limit_interval", int(getattr(site, "limit_interval", 0) or 0))
             options.setdefault("limit_count", int(getattr(site, "limit_count", 0) or 0))
+            options.setdefault("limit_mode", str(getattr(site, "limit_mode", "") or ""))
             token = getattr(site, "token", "") or ""
             if token and not options.get("token"):
                 options["token"] = token
