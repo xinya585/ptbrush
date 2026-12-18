@@ -9,6 +9,7 @@
 from datetime import datetime
 from math import sqrt
 import math
+from typing import Optional
 from pydantic import BaseModel, computed_field
 
 
@@ -71,6 +72,9 @@ class Torrent(BaseModel):
     seeders:int = 0
     name:str
     created_time:datetime
+    # 站点上的发布时间（权威值）。适配器解析不到时为 None，不再用「入库时间」冒充；
+    # 「发布时间范围」筛选和新鲜度评分都只认这个字段。
+    pub_time: Optional[datetime] = None
     free_end_time:datetime
     size: int # 字节大小
     site:str
@@ -85,6 +89,6 @@ class Torrent(BaseModel):
         """抢上传评分（算法说明见上面的 brush_score）。"""
         return brush_score(
             self.leechers, self.seeders, self.size,
-            self.created_time, self.promotion,
+            self.pub_time or self.created_time, self.promotion,
         )
         

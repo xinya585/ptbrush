@@ -111,7 +111,24 @@ HR_DETAIL_CACHE_TTL = 6 * 3600
 # 一轮抓种里同一条会被多次读到（RSS 固定只有几十条），缓存 10 分钟就够。
 _DETAIL_STATUS_CACHE: Dict[tuple, tuple] = {}
 DETAIL_STATUS_TTL = 600
+# 详情页说「这颗种子不在了」的明确措辞。只有命中这些（或 404/410）才下「站点已删种」的结论；
+# 登录失效、2FA、限流页、改版空壳一律不算，交给调用方当作「判断不了」。
+TORRENT_MISSING_RE = re.compile(
+    r"(种子不存在|種子不存在|种子已删除|種子已刪除|该种子已被删除|該種子已被刪除|"
+    r"种子已被删除|種子已被刪除|没有找到该种子|沒有找到該種子|未找到该种子|"
+    # NexusPHP 原版的详情页兜底：id 查不到时渲染「错误 没有该ID的种子」
+    r"没有该\s*ID\s*的种子|沒有該\s*ID\s*的種子|没有该id的种子|"
+    r"torrent\s+not\s+found|torrent\s+has\s+been\s+deleted|invalid\s+torrent|"
+    r"no\s+torrent\s+with\s+(this|that)\s+id|"
+    r"the\s+torrent\s+you\s+requested\s+could\s+not\s+be\s+found)",
+    re.I,
+)
+# 登录页/2FA 页的典型标记：出现这些说明「没登录或没验证」，不是种子被删
+_LOGIN_WALL_RE = re.compile(r"takelogin\.php|take2fa\.php|login\.php\?", re.I)
 TAG_ANY_RE = re.compile(r"<[^>]+>")
+# 判措辞前先把脚本/样式整块丢掉，再剥标签：只认页面上真正渲染出来的文字
+_SCRIPT_STYLE_RE = re.compile(
+    r"(<script\b[^>]*>.*?</script>|<style\b[^>]*>.*?</style>|[<>][^<>]*>)", re.S | re.I)
 TITLE_ATTR_RE = re.compile(r"""title\s*=\s*["']([^"']+)["']""", re.I)
 DATETIME_RE = re.compile(r"(\d{4}-\d{2}-\d{2})\s*(\d{2}:\d{2}(?::\d{2})?)")
 # 「优惠剩余时间」的写法各家不同：天空/家园/观众/猫站写「4时9分」（小时=时、分钟=分），
@@ -550,16 +567,38 @@ class NexusPhpSpider(BaseSiteSpider):
 
     @staticmethod
     def _rss_time(raw: str) -> Optional[datetime]:
+        """RSS 发布时间 → 本地 naive 时间；解析不到返回 None（不回落到 now()）。
+
+        NexusPHP 输出的是 `Fri, 18 Dec 2026 21:38:50 +0800`，但走 CDN / 镜像的站
+        也可能给 +0000；必须按时区换算，否则「发布时间范围」会整整差 8 小时。
+        """
         if not raw:
             return None
+        raw = raw.strip()
         try:
-            return parsedate_to_datetime(raw).replace(tzinfo=None)
+            dt = parsedate_to_datetime(raw)
         except Exception:  # noqa: BLE001
-            pass
-        try:
-            return datetime.strptime(raw[:19], "%Y-%m-%d %H:%M:%S")
-        except ValueError:
+            dt = None
+        if dt is None:
+            text = raw.replace("Z", "+00:00")
+            for candidate in (text, text[:26] + text[27:] if len(text) > 26 else text):
+                try:
+                    dt = datetime.fromisoformat(candidate)
+                    break
+                except ValueError:
+                    dt = None
+        if dt is None:
+            for fmt in ("%Y-%m-%d %H:%M:%S", "%Y-%m-%d %H:%M"):
+                try:
+                    dt = datetime.strptime(raw[:19], fmt)
+                    break
+                except ValueError:
+                    dt = None
+        if dt is None:
             return None
+        if dt.tzinfo is not None:
+            dt = dt.astimezone().replace(tzinfo=None)
+        return dt
 
     def _rss_free_torrents(self) -> Generator[Torrent, Torrent, Torrent]:
         url = self._rss_url_with_rows()
@@ -647,6 +686,7 @@ class NexusPhpSpider(BaseSiteSpider):
                 seeders=seeders,
                 leechers=leechers,
                 created_time=created or datetime.now(),
+                pub_time=created,
                 free_end_time=free_end,
                 site=self.site_name,
                 promotion=promotion,
@@ -808,20 +848,36 @@ class NexusPhpSpider(BaseSiteSpider):
                     return True, hours
         return False, 0.0
 
+    # 详情页里「发布时间」的标签。只认这些明确写法，不能用裸「上传」：
+    # TTG 页面有「上传者」「上传量」「上传」导航，裸匹配会顺着往后捞到
+    # 「离过期时间还有20 小时，到期时间为2026-12-19 19:15」这种截止时间，
+    # 于是发布时间比现在晚一天，发布时间范围直接失效。
+    DETAIL_CREATED_RE = re.compile(
+        r"(?:发布时间|發佈時間|发布於|发布于|發佈於|发布日期|發佈日期|添加时间|添加時間"
+        r"|上传时间|上傳時間|上传于|上傳於)\s*[:：]?\s*(?:<[^>]+>\s*)*",
+        re.I,
+    )
+
     def _detail_created(self, body: str) -> Optional[datetime]:
-        """详情页「发布于 <span title="2023-07-09 22:36:47">」→ 发布时间。"""
-        m = re.search(r"(?:发布|發佈|上传|上傳)[于於]?\s*(?:<[^>]+>\s*)*", body)
-        if not m:
-            return None
-        seg = body[m.end(): m.end() + 400]
-        stamp = TITLE_ATTR_RE.search(seg)
-        if stamp:
-            dt = self._abs_to_datetime(stamp.group(1))
-            if dt:
-                return dt
-        found = DATETIME_RE.search(seg)
-        if found:
-            return self._to_datetime(found.group(1), found.group(2))
+        """详情页「发布于 <span title="2023-07-09 22:36:47">」→ 发布时间。
+
+        只认明确标签后面的第一个绝对时间，且必须是过去时间（留 10 分钟时钟偏差）；
+        拿不到或落到未来（多半是捞到了免费截止）就返回 None，交给 RSS 的 pubDate 兜底，
+        绝不拿它去污染发布时间。
+        """
+        tolerant = datetime.now() + timedelta(minutes=10)
+        for m in self.DETAIL_CREATED_RE.finditer(body):
+            seg = body[m.end(): m.end() + 120]
+            stamp = TITLE_ATTR_RE.search(seg)
+            cand: Optional[datetime] = None
+            if stamp:
+                cand = self._abs_to_datetime(stamp.group(1))
+            if cand is None:
+                found = DATETIME_RE.search(seg)
+                if found:
+                    cand = self._to_datetime(found.group(1), found.group(2))
+            if cand is not None and cand <= tolerant:
+                return cand
         return None
 
     def _detail_title(self, window: str) -> str:
@@ -877,7 +933,7 @@ class NexusPhpSpider(BaseSiteSpider):
             hit_and_run, hr_hours = self._hr_from_detail(torrent_id)
         created_time = self._parse_created_time(row, plain)
         if promotion in ("free", "free_2x"):
-            free_end = self._parse_free_end(row, plain, created_time)
+            free_end = self._parse_free_end(row, plain, created_time or datetime.now())
         else:
             # 非免费促销没有「免费截止」的概念，给个占位值，避免被当成过期种子
             free_end = datetime.now() + timedelta(days=7)
@@ -888,7 +944,8 @@ class NexusPhpSpider(BaseSiteSpider):
             size=size,
             seeders=seeders,
             leechers=leechers,
-            created_time=created_time,
+            created_time=created_time or datetime.now(),
+            pub_time=created_time,
             free_end_time=free_end,
             site=self.site_name,
             promotion=promotion,
@@ -978,6 +1035,45 @@ class NexusPhpSpider(BaseSiteSpider):
     def _detail_url(self, torrent_id: int) -> str:
         return urljoin(self.base_url + "/", "details.php?id={}&hit=1".format(int(torrent_id)))
 
+    def torrent_missing(self, torrent_id) -> Optional[bool]:
+        """站点上这颗种子还在不在：True=已删/不存在，False=还在，None=判断不了。
+
+        Tracker 报错的种子要靠这个结论才敢删本地文件，所以只认明确信号：
+        - HTTP 404/410；
+        - 详情页出现「种子不存在 / 已被删除」这类措辞；
+        登录页、2FA 页、限流页、空页面、既没下载链接也没有本种标题的页面，一律返回 None。
+        """
+        try:
+            tid = int(torrent_id)
+        except (TypeError, ValueError):
+            return None
+        url = self._detail_url(tid)
+        try:
+            resp = self.fetch(url)
+        except Exception as e:  # noqa: BLE001
+            logger.info(f"[{self.site_name}] 核对种子 {tid} 是否还在站点失败（不作结论）：{e}")
+            return None
+        code = int(getattr(resp, "status_code", 200) or 200)
+        if code in (404, 410):
+            return True
+        page = resp.text or ""
+        if not page.strip():
+            return None
+        # 措辞只在「去掉标签的正文」里找：站点脚本/模板里可能带着「已删除」这类字样，
+        # 直接用原始 HTML 匹配容易误判成删种，进而把本地种子连文件一起删掉。
+        plain = _SCRIPT_STYLE_RE.sub(" ", page)
+        if TORRENT_MISSING_RE.search(plain):
+            return True
+        # 登录失效 / 2FA / 限流：页面里没有种子信息，不能当成「被删」
+        if _LOGIN_WALL_RE.search(page) and len(page) < 40000:
+            return None
+        # 正常详情页：页内有本种的下载链接（或至少本种详情页链接 + h1 标题）
+        if re.search(r"download\.php\?id={}\b".format(tid), page):
+            return False
+        if "<h1" in page and re.search(r"details\.php\?id={}\b".format(tid), page):
+            return False
+        return None
+
     def _hr_from_detail(self, torrent_id: int) -> tuple:
         """查详情页的 `H&R: Nday`，返回 (是否 H&R, 要求做种小时数)。
 
@@ -1064,23 +1160,46 @@ class NexusPhpSpider(BaseSiteSpider):
                 best = text
         return best
 
-    def _parse_created_time(self, row: str, plain: str) -> datetime:
+    def _parse_created_time(self, row: str, plain: str) -> Optional[datetime]:
+        """列表页「发布时间」列 → 时间；只有相对时间（2时9分）又没有绝对时间戳时返回 None。
+
+        NexusPHP 的列表把绝对时间放在 `title` 里（`<span title="2026-12-18 21:38:50">2时9分</span>`），
+        绝大多数站都有；少数站只渲染相对文案，这种情况不能拿 now() 冒充发布时间，
+        否则「发布时间范围」永远放行。
+
+        坑：一行里不止一个时间戳。促销格是 `<span title="2026-12-19 21:45:00">剩余 1天</span>`，
+        而且常常排在发布时间前面，早先「取第一个 title」的实现会把免费截止当成发布时间，
+        结果是未来时间 —— 对「发布时间范围」来说等于整站放行或整站误杀。
+        现在的规则：只收「不晚于当前（留 10 分钟时钟偏差）」且上下文里没有促销字样的戳，
+        多个候选取最早的（发布时间必然早于免费截止），一个都没有才返回 None。
+        """
+        tolerant = datetime.now() + timedelta(minutes=10)
+        candidates: List[datetime] = []
+
+        def collect(text: str) -> None:
+            for m in DATETIME_RE.finditer(text or ""):
+                dt = self._to_datetime(m.group(1), m.group(2))
+                if dt is None or dt > tolerant:
+                    continue
+                ctx = text[max(0, m.start() - 80): m.end() + 80]
+                if PROMO_CONTEXT_RE.search(ctx):
+                    continue
+                candidates.append(dt)
+
+        # title 是站点写死的绝对时间，优先；整行纯文本只作兜底
         for value in TITLE_ATTR_RE.findall(row):
-            m = DATETIME_RE.search(value)
-            if m:
-                return self._to_datetime(m.group(1), m.group(2))
-        m = DATETIME_RE.search(plain)
-        if m:
-            return self._to_datetime(m.group(1), m.group(2))
-        return datetime.now()
+            collect(value)
+        if not candidates:
+            collect(plain or "")
+        return min(candidates) if candidates else None
 
     @staticmethod
-    def _to_datetime(date_str: str, time_str: str) -> datetime:
+    def _to_datetime(date_str: str, time_str: str) -> Optional[datetime]:
         fmt = "%Y-%m-%d %H:%M:%S" if time_str.count(":") == 2 else "%Y-%m-%d %H:%M"
         try:
             return datetime.strptime(f"{date_str} {time_str}", fmt)
         except ValueError:
-            return datetime.now()
+            return None
 
     @staticmethod
     def _abs_to_datetime(value: str) -> Optional[datetime]:
@@ -1240,7 +1359,7 @@ class NexusPhpSpider(BaseSiteSpider):
             "leechers": leechers,
             "promotion": self._promotion_of(row, plain),
             "hr": self._is_hit_and_run(row, plain),
-            "created": created.strftime("%Y-%m-%d %H:%M"),
+            "created": created.strftime("%Y-%m-%d %H:%M") if created else "",
             "detail_url": urljoin(self.base_url + "/", f"details.php?id={torrent_id}"),
         }
 

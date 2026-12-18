@@ -15,6 +15,7 @@ from tasks.services import (
     QBTorrentService,
     BrushService,
     SiteDataService,
+    purge_old_records,
     vacuum_database as _vacuum_database,
 )
 # 给所有任务加一个装饰器，进行错误捕获
@@ -75,6 +76,11 @@ def check_brush_torrents():
     # 是为了让「检查周期」这段说明成立：轮不到刷流（不在工作时间）时也能按周期清理
     service.clean_by_slow_speed()
     service.check_all()
+    # Tracker 报错 → 去站点核对是否被删种；站点确实删了才删本地种子和已下载文件。
+    # 放在检查任务里跑：刷流轮次之外也会执行，报错的种不会一直占着下载位/做种位。
+    service.clean_by_tracker_error()
+    # 历史表瘦身：和任何删种开关无关，按周期自己跑（以前挂在「无上传超时」下面，关着就永远不清）
+    purge_old_records()
 
 # 对数据库执行 VACUUM 瘦身（每 7 天一次，避免高频整库重写写废 SSD）
 @catch_error

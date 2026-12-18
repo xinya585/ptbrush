@@ -99,7 +99,7 @@ def _serialize_brush(brush, sites=None) -> dict:
         "reannounce_minutes": int(getattr(brush, "reannounce_minutes", 0) or 0),
         "max_global_dl_speed": float(getattr(brush, "max_global_dl_speed", 0) or 0),
         "max_global_up_speed": float(getattr(brush, "max_global_up_speed", 0) or 0),
-        # 站点体积配额（GiB）：单站合计占用上限，0 = 不限制
+        # 默认站点体积配额（GiB）：站点自己没设上限时用这个值，0 = 不限制
         "site_quota": float(getattr(brush, "site_quota", 0) or 0),
     }
 

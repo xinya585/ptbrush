@@ -213,6 +213,23 @@ class TorrentFetch:
             return None
         return fn(torrent_id)
 
+    def torrent_missing(self, torrent_id) -> Optional[bool]:
+        """透传：站点上这颗种子还在不在（True=已删，False=还在，None=判断不了）。
+
+        给「Tracker 报错 → 去站点核对」用：只有明确回 True 才删本地种子和文件。
+        适配器没实现（M-Team/Gazelle/PeerGo）时返回 None，一律不动。
+        """
+        fn = getattr(self._spider, "torrent_missing", None)
+        if fn is None:
+            return None
+        try:
+            return fn(torrent_id)
+        except Exception as e:  # noqa: BLE001
+            from loguru import logger
+
+            logger.warning(f"[{self.site_name}] 核对种子 {torrent_id} 是否存在时出错，按「不动」处理: {e}")
+            return None
+
     @classmethod
     def resolve_type(cls, name: str, type_hint: str, base_url: str, options: Optional[Dict[str, Any]]) -> str:
         options = options or {}

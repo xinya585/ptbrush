@@ -204,13 +204,14 @@ class PeerGoSpider(BaseSiteSpider):
 
 
     def _to_torrent(self, item: Dict[str, Any], promotion: str) -> Torrent:
-        created = _parse_iso(item.get("created_at") or item.get("uploaded_at")) or datetime.now()
+        published = _parse_iso(item.get("created_at") or item.get("uploaded_at"))
         return Torrent(
             id=int(item.get("id") or 0),
             leechers=int(item.get("leechers") or 0),
             seeders=int(item.get("seeders") or 0),
             name=str(item.get("title") or item.get("name") or ""),
-            created_time=created,
+            created_time=published or datetime.now(),
+            pub_time=published,
             free_end_time=self._free_end_time(item, promotion),
             size=int(item.get("size") or item.get("size_bytes") or 0),
             site=self.site_name,

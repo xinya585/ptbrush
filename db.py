@@ -43,6 +43,10 @@ class Torrent(BaseModel):
     size = peewee.IntegerField(default=0)
     score = peewee.IntegerField(default=0)
 
+    # 站点发布时间（选种「发布时间范围」与新鲜度评分的唯一依据）。
+    # created_time 仍表示「首次入库时间」，两者不再混用；老数据这一列为 NULL。
+    pub_time = peewee.DateTimeField(null=True, index=True)
+
     # free结束时间，默认值为当前时间点之后1天
     free_end_time = peewee.DateTimeField()
 
@@ -230,9 +234,60 @@ def migrate_database():
             logger.info("正在升级数据库：添加 hit_and_run_hours 字段到 Torrent 表")
             with database.atomic():
                 database.execute_sql("ALTER TABLE torrent ADD COLUMN hit_and_run_hours REAL DEFAULT 0")
+        # 站点发布时间：与入库时间分开存，老数据留 NULL（选种时会记「缺少发布时间」）
+        if 'pub_time' not in torrent_columns:
+            logger.info("正在升级数据库：添加 pub_time 字段到 Torrent 表")
+            with database.atomic():
+                database.execute_sql("ALTER TABLE torrent ADD COLUMN pub_time DATETIME")
+            database.execute_sql("CREATE INDEX IF NOT EXISTS torrent_pub_time ON torrent(pub_time)")
     except Exception as e:
         logger.error(f"数据库迁移失败: {str(e)}")
         raise
+    # 迁移之后做一次完整性自检：索引坏了会让查询悄悄返回错结果（见函数说明）
+    check_database_integrity()
+
+
+def check_database_integrity() -> bool:
+    """启动自检：索引与表不一致时重建索引，其它问题只告警。
+
+    踩过的坑：torrent_pub_time 索引损坏后，「WHERE pub_time IS NULL」这类走索引的查询
+    会返回假结果——实测 2600 多条 NULL 行被读成 0 条，另有一批老行看起来「发布时间在
+    未来 8 小时」，据此排查会完全走偏。SQLite 的 REINDEX 是对这种问题的无损修复，
+    所以这里只处理「row N missing from index X / wrong # of entries in index X」，
+    其它完整性错误（页面损坏等）只记日志，绝不自动改动用户数据。
+    """
+    import re as _re
+
+    try:
+        rows = [str(r[0]) for r in database.execute_sql("PRAGMA quick_check").fetchall()]
+    except Exception as e:  # noqa: BLE001
+        logger.warning(f"数据库完整性检查执行失败（跳过）: {e}")
+        return True
+    if not rows or rows == ["ok"]:
+        return True
+
+    bad_indexes, others = set(), []
+    for msg in rows:
+        m = _re.match(r"row \d+ missing from index (\w+)", msg) or \
+            _re.match(r"wrong # of entries in index (\w+)", msg)
+        if m:
+            bad_indexes.add(m.group(1))
+        elif msg != "ok":
+            others.append(msg)
+
+    for index in sorted(bad_indexes):
+        try:
+            database.execute_sql(f'REINDEX "{index}"')
+            logger.warning(f"数据库索引 {index} 与表数据不一致，已自动重建（数据未改动）")
+        except Exception as e:  # noqa: BLE001
+            logger.error(f"重建索引 {index} 失败: {e}")
+    if others:
+        logger.error(
+            "数据库完整性检查发现问题（未自动处理，建议先备份 data/ptbrush.db 再排查）: "
+            + "；".join(others[:5])
+        )
+        return False
+    return True
 
 # 执行数据库迁移
 # migrate_database()

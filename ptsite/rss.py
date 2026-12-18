@@ -163,7 +163,8 @@ class RssSpider(BaseSiteSpider):
             size=size,
             seeders=self.assume_seeders,
             leechers=self.assume_leechers,
-            created_time=created,
+            created_time=created or datetime.now(),
+            pub_time=created,
             free_end_time=free_end,
             site=self.site_name,
             promotion=promotion,
@@ -197,17 +198,41 @@ class RssSpider(BaseSiteSpider):
 
 
     @staticmethod
-    def _parse_time(item) -> datetime:
+    def _parse_time(item) -> Optional[datetime]:
+        """解析条目发布时间（本地 naive）。解析不到返回 None，不用 now() 冒充。
+
+        RSS 的 pubDate 是 RFC822，带时区（国内站 +0800，国外站可能是 +0000）。
+        以前直接 replace(tzinfo=None) 等于把时区扔了：+0000 的站会凭空老 8 小时，
+        只要设了「发布时间范围」就整站被误杀。这里统一换算到本地时区再抹掉 tzinfo。
+        """
         raw = RssSpider._text(item, "pubdate") or RssSpider._text(item, "date")
-        if raw:
-            try:
-                return parsedate_to_datetime(raw).replace(tzinfo=None)
-            except Exception:  # noqa: BLE001
+        if not raw:
+            return None
+        raw = raw.strip()
+        try:
+            dt = parsedate_to_datetime(raw)
+        except Exception:  # noqa: BLE001
+            dt = None
+        if dt is None:
+            text = raw.replace("Z", "+00:00")
+            for candidate in (text, text[:26] + text[27:] if len(text) > 26 else text):
                 try:
-                    return datetime.strptime(raw[:19], "%Y-%m-%d %H:%M:%S")
+                    dt = datetime.fromisoformat(candidate)
+                    break
                 except ValueError:
-                    pass
-        return datetime.now()
+                    dt = None
+        if dt is None:
+            for fmt in ("%Y-%m-%d %H:%M:%S", "%Y-%m-%d %H:%M"):
+                try:
+                    dt = datetime.strptime(raw[:19], fmt)
+                    break
+                except ValueError:
+                    dt = None
+        if dt is None:
+            return None
+        if dt.tzinfo is not None:
+            dt = dt.astimezone().replace(tzinfo=None)
+        return dt
 
     # ---------------- 下载 ---------------------------
 

@@ -357,3 +357,32 @@ def get_brush_deletions():
     except Exception as e:  # noqa: BLE001
         log.warning(f"读取删种记录失败: {e}")
     return jsonify({"deletions": rows, "count": len(rows)})
+
+
+def _clear_del_records(keep_days=None):
+    """清空删种记录（只删记录表）。keep_days>0 时只删更早的，给将来留口子。"""
+    q = BrushDelRecord.delete()
+    if keep_days:
+        cutoff = datetime.now() - timedelta(days=float(keep_days))
+        q = q.where(BrushDelRecord.created_time < cutoff)
+    return int(q.execute() or 0)
+
+
+@api_stats_bp.route("/api/brush/deletions/clear", methods=["POST"])
+@login_required
+def clear_brush_deletions():
+    """仪表盘「删种记录」的清空按钮。
+
+    只清 BrushDelRecord 这张展示用表：qB 里的种子、Torrent 表、每日加种计数、
+    站点统计全都不受影响，也不会让已经删掉的种子被重新加回来
+    （去重靠 qB 分类列表和 Torrent.brushed，不读这张表）。
+    """
+    try:
+        payload = request.get_json(silent=True) or {}
+        keep_days = payload.get("keep_days")
+        n = _clear_del_records(keep_days)
+        log.info(f"已清空删种记录 {n} 条" + (f"（保留最近 {keep_days} 天）" if keep_days else ""))
+        return jsonify({"deleted": n, "message": f"已清空 {n} 条删种记录"})
+    except Exception as e:  # noqa: BLE001
+        log.error(f"清空删种记录失败: {e}")
+        return jsonify({"error": str(e)}), 500

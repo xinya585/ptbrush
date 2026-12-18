@@ -258,7 +258,7 @@ def _with_quota_row(result: Dict[str, Any], brush: Dict[str, Any], config: PTBru
     # apply_preset 返回的是「应用结果」，只有 changed/total，没有逐项 items
     if isinstance(result.get("items"), list):
         result["items"].append(
-            {"key": "site_quota", "label": "站点体积配额", "current": fmt(current), "target": fmt(target)}
+            {"key": "site_quota", "label": "默认站点体积配额", "current": fmt(current), "target": fmt(target)}
         )
         result["changed"] = len(result["items"])
     else:

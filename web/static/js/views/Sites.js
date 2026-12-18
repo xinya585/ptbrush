@@ -78,6 +78,10 @@ function emptySite() {
         daily_add_limit: 0,
         // 只用来展示「近 24 小时已加几个」，不参与保存
         daily_add_used: 0,
+        // 站点体积上限（GiB）：0 = 不单独限制、跟随刷流配置里的默认值
+        site_quota: 0,
+        // 只用来展示「下载器里本站已占多少」，不参与保存
+        site_used_gb: null,
     };
 }
 
@@ -382,6 +386,10 @@ export default defineComponent({
                 // 每日加种配额与「近 24 小时已加」都要按数字处理，旧接口没回传时落到 0
                 daily_add_limit: Math.max(0, Number(site.daily_add_limit) || 0),
                 daily_add_used: Math.max(0, Number(site.daily_add_used) || 0),
+                // 站点体积上限：0 = 跟随默认；已占体积只展示，接口没给就是 null
+                site_quota: Math.max(0, Number(site.site_quota) || 0),
+                site_used_gb: site.site_used_gb === null || site.site_used_gb === undefined
+                    ? null : Math.max(0, Number(site.site_used_gb) || 0),
             };
             apiTab.value = site.has_api_key && !site.has_cookie ? 'api' : 'cookie';
             limitPanel.value = !!(site.limit_seconds || site.limit_interval || site.limit_count);
@@ -1403,6 +1411,51 @@ export default defineComponent({
                             和左边的访问频率是两回事：那三项限制「请求次数」，这一项限制「每天进下载器的种子数」。不想要就把开关关掉。
                         </div>
                     </div>
+                    </div>
+                    </div>
+
+                    <div>
+                    <div class="st-limit-head">
+                        <span class="st-limit-head-text">站点体积上限</span>
+                        <span class="st-daily-badge" v-if="draft.site_quota > 0">
+                            下载器里本站已占 {{ draft.site_used_gb === null ? '未知' : draft.site_used_gb + ' GiB' }} / {{ draft.site_quota }} GiB
+                        </span>
+                        <span class="st-daily-badge st-daily-badge-off" v-else>
+                            {{ draft.site_used_gb === null ? '本站已占未知' : '本站已占 ' + draft.site_used_gb + ' GiB' }} · 跟随默认上限
+                        </span>
+                    </div>
+
+                    <div class="st-limit">
+                        <div class="st-limit-cards">
+                            <div class="st-limit-col">
+                                <div class="st-limit-card">
+                                    <span class="st-limit-tag">本站合计占用上限（GiB）</span>
+                                    <div class="st-limit-body">
+                                        <span class="st-limit-ico">
+                                            <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round">
+                                                <ellipse cx="12" cy="6" rx="7" ry="2.6" />
+                                                <path d="M5 6v6c0 1.4 3.1 2.6 7 2.6s7-1.2 7-2.6V6" />
+                                                <path d="M5 12v6c0 1.4 3.1 2.6 7 2.6s7-1.2 7-2.6v-6" />
+                                            </svg>
+                                        </span>
+                                        <el-input-number
+                                            v-model="draft.site_quota"
+                                            :min="0"
+                                            :max="1000000"
+                                            :step="100"
+                                            :precision="0"
+                                            :controls="false"
+                                            class="st-limit-input" />
+                                    </div>
+                                </div>
+                                <div class="st-limit-hint">填 0 = 不单独限制，跟随「刷流配置 - 默认站点体积配额」</div>
+                            </div>
+                        </div>
+                        <div class="st-limit-foot">
+                            按 qB 站点标签统计本站种子合计占用（已完成 + 下载中）。抓种前：本站已占 ≥ 上限，这一轮就不抓这个站；
+                            加种前：本站已占 + 这颗种子体积 &gt; 上限就跳过这一颗。这里是给「大盘大户站」单独定额度的开关，
+                            其它站不用管，继续用默认值。
+                        </div>
                     </div>
                     </div>
 

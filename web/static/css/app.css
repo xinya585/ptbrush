@@ -2098,6 +2098,12 @@ body {
     white-space: nowrap;
 }
 
+.st-daily-badge.st-daily-badge-off {
+    color: #6b7280;
+    background: #f3f4f6;
+    border-color: #e5e7eb;
+}
+
 .st-limit-cards {
     display: grid;
     grid-template-columns: repeat(3, minmax(0, 1fr));

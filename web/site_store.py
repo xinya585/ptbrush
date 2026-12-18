@@ -102,6 +102,9 @@ def _dump(site: SiteModel) -> Dict[str, Any]:
     # 站点没单独填保存路径就不写这个键
     if data.get("save_path") == "":
         data.pop("save_path", None)
+    # 站点没单独设体积上限（0 = 跟随刷流配置里的默认值）也不写这个键
+    if not data.get("site_quota"):
+        data.pop("site_quota", None)
     return data
 
 

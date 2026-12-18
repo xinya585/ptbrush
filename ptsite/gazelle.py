@@ -53,7 +53,9 @@ def _parse_size(text: str) -> int:
 
 def _parse_created(text: str) -> Optional[datetime]:
     text = (text or "").strip()
-    for fmt in ("%b %d %Y, %H:%M", "%b %d %Y %H:%M", "%Y-%m-%d %H:%M:%S"):
+    if not text:
+        return None
+    for fmt in ("%b %d %Y, %H:%M", "%b %d %Y %H:%M", "%Y-%m-%d %H:%M:%S", "%Y-%m-%d %H:%M"):
         try:
             return datetime.strptime(text, fmt)
         except ValueError:
@@ -175,6 +177,7 @@ class GazelleSpider(BaseSiteSpider):
                     seeders=seeders,
                     leechers=leechers,
                     created_time=created or datetime.now(),
+                    pub_time=created,
                     free_end_time=self._free_end(row),
                     site=self.site_name,
                     promotion="free",

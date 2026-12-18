@@ -222,6 +222,37 @@ export default defineComponent({
             }
         }
 
+        // 清空删种记录：只清这张展示表，不动 qB 里的种子和站点统计
+        const clearDelLoading = ref(false);
+
+        async function clearDeletions() {
+            if (!deletions.value.length) {
+                ElMessage.success('删种记录已经是空的');
+                return;
+            }
+            try {
+                await ElMessageBox.confirm(
+                    '将清空仪表盘里的全部删种记录（当前 ' + deletions.value.length + ' 条）。\n\n'
+                        + '只清这份记录，qB 里的种子、已删的种子、站点统计和每日加种计数都不受影响；'
+                        + '记录清掉后无法恢复。',
+                    '清空删种记录',
+                    { type: 'warning', confirmButtonText: '清空', cancelButtonText: '取消' },
+                );
+            } catch (e) {
+                return;
+            }
+            clearDelLoading.value = true;
+            try {
+                const done = await api.post('/api/brush/deletions/clear', {});
+                ElMessage.success('已清空 ' + (done.deleted || 0) + ' 条删种记录');
+                await loadDeletions();
+            } catch (e) {
+                ElMessage.error(e.message || '清空失败');
+            } finally {
+                clearDelLoading.value = false;
+            }
+        }
+
         async function loadReport() {
             try {
                 const res = await api.get('/api/brush/report');
@@ -241,6 +272,7 @@ export default defineComponent({
             [/^免费/, '免费时间不足'],
             [/^做种人数/, '做种人数不符'],
             [/^发布已|^发布时间/, '发布时间超限'],
+            [/^缺少发布时间/, '缺少发布时间'],
             [/包含规则/, '不符合包含规则'],
             [/排除规则/, '命中排除规则'],
             [/退避/, '失败退避中'],
@@ -362,6 +394,8 @@ export default defineComponent({
                     name: s.name || '未知',
                     count: num(s.count),
                     ok: s.ok !== false,
+                    // 配额已满没去抓的站：标出来，否则看着像抓种坏了
+                    skipped: s.skipped ? String(s.skipped) : '',
                 }))
                 : [];
             const fetchTime = fetchInfo && fetchInfo.time ? String(fetchInfo.time).slice(11, 16) : '';
@@ -371,8 +405,38 @@ export default defineComponent({
             // 1.3.6 最长休眠：整轮被丢弃时把原因带出来，否则「本轮 0 个」看着像抓种坏了
             const fetchSkipped = fetchInfo && fetchInfo.skipped ? String(fetchInfo.skipped) : '';
 
+            // 站点配额：体积（已占 / 上限）和每日加种（近 24h 已加 / 上限）放在同一行，
+            // 哪一套没设就显示「未设上限」，满了标红，方便一眼看出是哪道闸在挡。
+            const quota = Array.isArray(r.site_usage)
+                ? r.site_usage.map((q) => {
+                    const used = Number(q.used_gb || 0);
+                    const cap = Number(q.quota_gb || 0);
+                    const pct = Number(q.pct || 0);
+                    const dLimit = Number(q.daily_limit || 0);
+                    const dUsed = Number(q.daily_used || 0);
+                    // 上限是本站在站点配置里单独设的，还是跟随默认值——报告里带 quota_own 区分
+                    const own = !!q.quota_own;
+                    const volText = cap ? used + ' / ' + cap + ' GiB' : used + ' GiB';
+                    // 每日加种：没设上限也把「近 24h 已加几个」报出来，本身就是有用的信息
+                    const dayText = '近24h ' + dUsed + (dLimit ? '/' + dLimit : '') + ' 个';
+                    return {
+                        site: q.site || '未知',
+                        used, cap, pct,
+                        full: !!q.full,
+                        dailyFull: !!q.daily_full,
+                        label: volText + ' · ' + dayText,
+                        tip: (q.site || '未知')
+                            + ' 已占 ' + used + ' GiB'
+                            + (cap ? ' / 上限 ' + cap + ' GiB（' + pct + '%' + (own ? '，本站单独设置' : '，跟随默认') + '）'
+                                : '（未设体积上限）')
+                            + '；近 24 小时已加 ' + dUsed + ' 个'
+                            + (dLimit ? ' / 上限 ' + dLimit + ' 个' : '（未设每日加种上限）'),
+                    };
+                })
+                : [];
+
             return { tone, head, tail, time: r.time, stats, reasons, reasonTotal, picks,
-                     fetchSites, fetchTime, fetchTotal, fetchRotated, fetchSkipped };
+                     fetchSites, fetchTime, fetchTotal, fetchRotated, fetchSkipped, quota };
         });
 
         let statsTimer = null;
@@ -425,6 +489,8 @@ export default defineComponent({
             brushSites,
             brushSitesUpdated,
             deletions,
+            clearDeletions,
+            clearDelLoading,
             ratioText,
             bytesOrDash,
             todayText,
@@ -586,11 +652,22 @@ export default defineComponent({
                             v-for="s in reportView.fetchSites"
                             :key="s.name"
                             class="brush-fetch-site"
-                            :class="{ 'is-empty': s.ok && !s.count, 'is-fail': !s.ok }">
-                            {{ s.name }}<em>{{ s.ok ? s.count + ' 个' : '抓取失败' }}</em>
+                            :class="{ 'is-empty': s.ok && !s.count && !s.skipped, 'is-fail': !s.ok }">
+                            {{ s.name }}<em>{{ !s.ok ? '抓取失败' : (s.skipped || s.count + ' 个') }}</em>
                         </span>
                         <span v-if="reportView.fetchTime" class="brush-fetch-time">
                             {{ reportView.fetchTime }} 抓种 · 共 {{ reportView.fetchTotal }} 个
+                        </span>
+                    </div>
+                    <div v-if="reportView.quota.length" class="brush-report-fetch">
+                        <span class="brush-fetch-label">站点配额<em>体积 · 每日加种</em></span>
+                        <span
+                            v-for="q in reportView.quota"
+                            :key="q.site"
+                            class="brush-fetch-site"
+                            :class="{ 'is-fail': q.full || q.dailyFull }"
+                            :title="q.tip">
+                            {{ q.site }}<em>{{ q.label }}</em>
                         </span>
                     </div>
                     <div v-if="reportView.fetchSkipped" class="brush-report-line" style="color:#e6a23c;">
@@ -638,7 +715,10 @@ export default defineComponent({
                 <template #header>
                     <div class="brush-deletions-head">
                         <span>删种记录 · 最近 {{ deletions.length }} 条</span>
-                        <span class="brush-deletions-tip">删除时种子和已下载的文件一起清掉</span>
+                        <div style="display:flex;align-items:center;gap:12px;">
+                            <span class="brush-deletions-tip">删除时种子和已下载的文件一起清掉</span>
+                            <el-button size="small" plain :loading="clearDelLoading" @click="clearDeletions">清空记录</el-button>
+                        </div>
                     </div>
                 </template>
                 <el-table

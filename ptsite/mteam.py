@@ -245,15 +245,15 @@ class MTeamSpider(BaseSiteSpider):
         else:
             free_end_time = datetime.now() + timedelta(days=7)
 
+        published = self._created_time(item)
         torrent = Torrent(
             name=item.get("name"),
             id=item.get("id"),
             seeders=item.get("status").get("seeders"),
             leechers=item.get("status").get("leechers"),
             size=int(item.get("size")),
-            created_time=datetime.strptime(
-                item.get("createdDate"), "%Y-%m-%d %H:%M:%S"
-            ),
+            created_time=published or datetime.now(),
+            pub_time=published,
             free_end_time=free_end_time,
             site=self.site_name,
             promotion=promotion,
@@ -261,6 +261,19 @@ class MTeamSpider(BaseSiteSpider):
         )
 
         return torrent
+
+    @staticmethod
+    def _created_time(item: dict) -> Optional[datetime]:
+        """M-Team 的 createdDate（站点本地时间，形如 2026-12-18 21:38:50）；解析不到返回 None。"""
+        raw = str(item.get("createdDate") or "").strip()
+        if not raw:
+            return None
+        for fmt in ("%Y-%m-%d %H:%M:%S", "%Y-%m-%d %H:%M"):
+            try:
+                return datetime.strptime(raw[:19], fmt)
+            except ValueError:
+                continue
+        return None
 
     def search(self, keyword: str, limit: int = 60):
         """按关键字搜站内种子（搜片 → 跨站搜资源）。"""

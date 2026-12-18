@@ -539,7 +539,8 @@ export default defineComponent({
                             <el-form-item label="发布时间范围（分钟）">
                                 <el-input v-model="form.brush.pubtime" clearable placeholder="例如 60 或 10-120" />
                                 <div class="field-help">
-                                    <strong style="color:#f56c6c;font-weight:700;">单值表示上限：填 <code>60</code> 表示只下 60 分钟内发布的。</strong>区间表示两端都卡：<code>10-120</code>（两个数写反了会自动对调）。留空不限制。
+                                    <strong style="color:#f56c6c;font-weight:700;">单值表示上限：填 <code>60</code> 表示只下 60 分钟内发布的。</strong>区间表示两端都卡：<code>10-120</code>（两个数写反了会自动对调）。留空不限制。<br>
+                                    时间取站点上的「发布时间」，不是本地入库时间；站点没给出发布时间的种子会被跳过（诊断里记为「缺少发布时间」）。
                                 </div>
                             </el-form-item>
                         </div>
@@ -565,13 +566,13 @@ export default defineComponent({
                                     指 qBittorrent 通过 Web API 返回的剩余空间，通常是 qBittorrent 下载目录所在磁盘或 Docker 挂载卷。剩余空间低于这个值就只停止新增，已存在的任务仍按清理条件处理。如果种子体积上限接近或大于这个值，建议把下限调到“最大种子体积 + 10%～20% 余量”，否则磁盘快满时仍可能挑进一个装不下的包。
                                 </div>
                             </el-form-item>
-                            <el-form-item label="站点体积配额（GiB）">
+                            <el-form-item label="默认站点体积配额（GiB）">
                                 <el-input-number
                                     v-model="form.brush.site_quota"
                                     :min="0" :max="1000000" :step="100" :precision="0"
                                     controls-position="right" style="width:100%;" />
                                 <div class="field-help">
-                                    单个站点在下载器里合计占用的体积上限（已完成 + 下载中一起算，按 qB 的站点标签统计）。加种前会算「该站已占用 + 这颗种子体积」，超过上限就跳过这一颗，报告里写「站点体积配额已满」。填 0 表示不限制。保种场景用它把「永久保种」变成「有额度的保种」：额度内不删，超了先从死种和没价值的老种开始腾。
+                                    只对「没有在站点配置里单独填体积上限」的站点生效，是这些站点的默认额度；某个站要单独定，去「站点配置」里给那一站填「体积上限（GiB）」，填了就以站点自己的为准。口径是下载器里该站种子合计占用的体积（已完成 + 下载中一起算，按 qB 的站点标签统计）。抓种前、加种前都会核对：该站已占用 ≥ 上限就不抓；该站已占 + 这颗种子体积 &gt; 上限就跳过这一颗，报告里写「站点体积配额已满」。这里填 0 且站点也没单独填，就是不限制。保种场景用它把「永久保种」变成「有额度的保种」：额度内不删，超了先从死种和没价值的老种开始腾。
                                 </div>
                             </el-form-item>
                             <el-form-item label="最大同时下载种子数">

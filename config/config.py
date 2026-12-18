@@ -135,6 +135,10 @@ class SiteModel(BaseModel):
     # 数字由用户自己填。和上面的 limit_* 不是一回事：那三项管的是「请求频率」，
     # 这一项管的是「本站每天能进下载器几颗种子」。
     daily_add_limit: int = 0
+    # 站点体积配额（GiB）：本站种子在下载器里合计占用的上限（已完成 + 下载中）。
+    # 0 表示本站不做单独限制——跟着「刷流配置 - 默认站点体积配额」走（那里也是 0 就是不限）。
+    # 抓种前、加种前都按这个值挡：已占 ≥ 上限就不抓/不加，报告里按站显示。
+    site_quota: float = 0
     # 适配器的细粒度参数：pages / request_interval / user_agent / timeout / rss_url 等
     options: Optional[Dict[str, Any]] = {}
 
@@ -189,6 +193,14 @@ class SiteModel(BaseModel):
             return max(0, int(v or 0))
         except (TypeError, ValueError):
             return 0
+
+    @field_validator("site_quota")
+    @classmethod
+    def _quota_non_negative(cls, v):
+        try:
+            return max(0.0, float(v or 0))
+        except (TypeError, ValueError):
+            return 0.0
 
 
 class QBConfig(BaseModel):
@@ -526,6 +538,13 @@ def parse_time_ranges(time_ranges: str) -> list[tuple[time, time]]:
         start, end = map(int, time_range.split('-'))
         if not (0 <= start <= 23 and 0 <= end <= 23):
             raise ValueError(f"Hours must be between 0-23: {time_range}")
+        if start > end:
+            # “23-2” 这种写法解析得出来，但 start<=now<=end 永远不成立，
+            # 表现为「到点也不刷/也不删」的静默失效，这里直接报错让用户拆开写。
+            raise ValueError(
+                f"时间窗起点不能大于终点: {time_range}"
+                f"（跨零点请拆成两段，例如 23-23,0-2）"
+            )
             
         result.append((
             time(hour=start),
@@ -540,8 +559,9 @@ class BrushConfig(BaseModel):
     # 保留最小剩余磁盘空间，支持单位如 "1GiB"、"100MiB" 等，默认单位为B
     min_disk_space: Union[str, int] = 100 * 1024 * 1024 * 1024  # 100GiB
 
-    # 站点体积配额（GiB）：单个站点的种子在下载器里合计占用的体积上限，
-    # 超过后不再为该站点新增种子（已完成 + 下载中一起算，按 qB 的站点标签统计）。
+    # 默认站点体积配额（GiB）：给「站点配置里没单独设体积上限」的站点用的默认值，
+    # 站点自己填了（SiteConfig.site_quota）就以站点自己的为准。
+    # 超过上限后不再为该站点抓种/加种（已完成 + 下载中一起算，按 qB 的站点标签统计）。
     # 0 表示不限制。保种场景用它把「永久保种」变成「有额度的保种」。
     site_quota: float = Field(default=0, ge=0, le=1_000_000)
 
@@ -599,7 +619,8 @@ class BrushConfig(BaseModel):
     exclude_hr: bool = True
 
     # 免费剩余时间不足 N 小时的种子不下载，避免刚下完免费就结束；0 表示不限制
-    min_free_hours: int = 5
+    # 上界与 Web 表单一致（720 小时＝30 天），手改 config.toml 填离谱值也会在加载时报错
+    min_free_hours: int = Field(default=5, ge=0, le=720)
 
     # 刷流任务执行间隔，单位分钟，最小 5 分钟（填更小的值会被按 5 处理）
     # 出厂默认 10 分钟：和候选库抓取同频，避免 5 分钟一轮反复啃同一批旧数据

@@ -137,6 +137,10 @@ def _site_payload(site, snapshot=None, statistic=None) -> dict:
         "limit_count": int(getattr(site, "limit_count", 0) or 0),
         # 每日加种配额：本站每 24 小时最多加几个种，0 = 不启用（用户自己填数字）
         "daily_add_limit": int(getattr(site, "daily_add_limit", 0) or 0),
+        # 站点体积配额（GiB）：本站合计占用上限，0 = 跟随刷流配置里的默认值/不限
+        "site_quota": float(getattr(site, "site_quota", 0) or 0),
+        # 下载器里本站当前已占体积（GiB），取自最近一次刷流报告；没有报告时为 None
+        "site_used_gb": _site_used_gb().get(site.name),
         # 近 24 小时本站已加种数（和刷流闸同一张 seedmeta 表，口径一致）
         "daily_add_used": int(daily_used.get(site.name, 0)),
         # 内网自用，凭据直接明文回显，方便核对和复制
@@ -197,6 +201,37 @@ def _daily_add_used() -> dict:
         data = {}
     _DAILY_USED_CACHE["ts"] = now
     _DAILY_USED_CACHE["data"] = data
+    return data
+
+
+# 站点体积占用：{站点名: 已占 GiB}，读刷流报告里的现成结果（不额外打 qB），60 秒缓存
+_SITE_USED_CACHE: dict = {"ts": 0.0, "data": {}}
+
+
+def _site_used_gb() -> dict:
+    """各站当前体积占用（GiB），直接取刷流报告里算好的 site_usage。
+
+    站点页只是展示，没必要为它每开一次页面就打一遍下载器；刷流每轮已经统计过，
+    报告落地后这里读文件即可。报告还没有或过期，就返回空，界面按「未知」显示。
+    """
+    now = time.time()
+    if now - float(_SITE_USED_CACHE.get("ts") or 0) < 60:
+        return _SITE_USED_CACHE.get("data") or {}
+    data: dict = {}
+    try:
+        import json
+
+        from paths import data_dir
+
+        payload = json.loads((data_dir() / "brush_report.json").read_text(encoding="utf-8"))
+        for row in payload.get("site_usage") or []:
+            name = str((row or {}).get("site") or "")
+            if name:
+                data[name] = float(row.get("used_gb") or 0)
+    except Exception:  # noqa: BLE001
+        data = {}
+    _SITE_USED_CACHE["ts"] = now
+    _SITE_USED_CACHE["data"] = data
     return data
 
 
@@ -272,6 +307,7 @@ def sites_support():
                 "limit_interval": "统计窗口长度（秒），和下面的次数一起生效",
                 "limit_count": "窗口内允许的最大请求数，0 = 不限",
                 "daily_add_limit": "本站每 24 小时最多往下载器加几个种子（用户自定义），0 = 不启用",
+                "site_quota": "本站种子在下载器里合计占用的体积上限（GiB），0 = 不单独限制、跟随刷流配置的默认值",
             },
         }
     )
