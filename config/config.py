@@ -131,6 +131,10 @@ class SiteModel(BaseModel):
     limit_interval: int = 0
     # 流控：窗口内允许的最大请求数，0 表示不限
     limit_count: int = 0
+    # 每日加种配额：本站任意 24 小时内最多往下载器加几个种子。0 表示不启用，
+    # 数字由用户自己填。和上面的 limit_* 不是一回事：那三项管的是「请求频率」，
+    # 这一项管的是「本站每天能进下载器几颗种子」。
+    daily_add_limit: int = 0
     # 适配器的细粒度参数：pages / request_interval / user_agent / timeout / rss_url 等
     options: Optional[Dict[str, Any]] = {}
 
@@ -178,7 +182,7 @@ class SiteModel(BaseModel):
             self.options = options
         return self
 
-    @field_validator("limit_seconds", "limit_interval", "limit_count")
+    @field_validator("limit_seconds", "limit_interval", "limit_count", "daily_add_limit")
     @classmethod
     def _non_negative(cls, v):
         try:
@@ -574,13 +578,10 @@ class BrushConfig(BaseModel):
     # 取整数倍刷流间隔，判定才落在轮次边界上；同时必须长于 slow_delete_minutes，
     # 保证「先删死种、后让位」的顺序，避免并发超发
 
-    # 单个种子的文件大小限制，支持以下格式:
-    # - 纯数字 (默认单位为B)
-    # - "1KiB", "1MiB", "1GiB", "1TiB"
-    # 超过此限制后，会将种子中的部分文件设置为不下载
-    # 默认值为50GiB
-    torrent_max_size: Union[str, int] = 0  # 已下线「单个种子最大体积」，默认 0 表示不限制
-    
+    # 「单个种子最大体积 / 大包瘦身」已整体移除：以前填非 0 值会让超限的文件
+    # 被置为不下载，界面上又早已没有这个开关，属于看不见的隐性行为。旧 config.toml 里的
+    # torrent_max_size 由 extra="ignore" 直接忽略。
+
     # 允许种子最大的无活跃(无下载也无上传)时间，超过此时间将会被删除，单位为:分钟，默认10分钟；<=0 表示关闭清理
     max_no_activate_time: int = 0
     # 免费期结束前多少分钟就把没下完的种删掉（0 关闭，10/20/30 三档）
@@ -623,9 +624,9 @@ class BrushConfig(BaseModel):
 
     # ---- 刷流安全阀（新字段全部带默认值，老配置可直接加载）----
 
-    # 站点分享率控制：参与站点的分享率达到目标就暂停新增，低于目标自动恢复
-    site_ratio_control: bool = False
-    site_ratio_target: float = Field(default=2.0, gt=0)
+    # 「站点分享率闸」已整体移除（1.4.7）：判定函数长期恒放行，界面也没有开关，
+    # 留着 site_ratio_control / site_ratio_target 只会让人误以为调了有效。
+    # 旧 config.toml 里的这两个键由 extra="ignore" 直接忽略。
 
     # 条件删种（0 表示关闭该条件）
     seed_time: float = Field(default=12, ge=0)      # 做种时长达到 N 小时就删
@@ -711,13 +712,6 @@ class BrushConfig(BaseModel):
         except ValueError as e:
             raise ValueError(f"Invalid min_disk_space value: {e}")
 
-    @field_validator('torrent_max_size')
-    def validate_torrent_max_size(cls, v):
-        try:
-            return parse_size(v)
-        except ValueError as e:
-            raise ValueError(f"Invalid torrent_max_size value: {e}")
-
     @field_validator('work_time')
     def validate_work_time(cls, v):
         try:
@@ -751,7 +745,12 @@ class BrushConfig(BaseModel):
 
     @field_validator("size", "seeder", "pubtime")
     def validate_number_range(cls, v):
-        """单值或区间必须形如 10 或 10-80，空值表示不启用。"""
+        """单值或区间必须形如 10 或 10-80，空值表示不启用。
+
+        区间写反（80-10）时自动对调成 10-80：以前这种值能存进配置，
+        然后选种侧 `parts[0] <= x <= parts[1]` 永远不成立，整站种子被静默全部过滤，
+        表面上像是「不抓种了」，实际是区间反了。
+        """
         if v is None:
             return ""
         v = str(v).strip()
@@ -759,6 +758,10 @@ class BrushConfig(BaseModel):
             return ""
         if not re.fullmatch(r"\d+(?:\.\d+)?(?:-\d+(?:\.\d+)?)?", v):
             raise ValueError("请输入数字或数字范围，例如 10 或 10-80")
+        if "-" in v:
+            low, high = v.split("-", 1)
+            if float(low) > float(high):
+                return f"{high}-{low}"
         return v
 
     @field_validator("include", "exclude")

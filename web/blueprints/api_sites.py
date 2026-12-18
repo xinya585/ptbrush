@@ -87,6 +87,7 @@ def _site_payload(site, snapshot=None, statistic=None) -> dict:
     domain = _key_of(site)
     options = dict(site.options or {})
     snap = snapshot or {}
+    daily_used = _daily_add_used()
     secret_headers = []
     for h in site.headers or []:
         key = getattr(h, "key", "") or (h.get("key") if isinstance(h, dict) else "")
@@ -134,6 +135,10 @@ def _site_payload(site, snapshot=None, statistic=None) -> dict:
         "limit_seconds": int(getattr(site, "limit_seconds", 0) or 0),
         "limit_interval": int(getattr(site, "limit_interval", 0) or 0),
         "limit_count": int(getattr(site, "limit_count", 0) or 0),
+        # 每日加种配额：本站每 24 小时最多加几个种，0 = 不启用（用户自己填数字）
+        "daily_add_limit": int(getattr(site, "daily_add_limit", 0) or 0),
+        # 近 24 小时本站已加种数（和刷流闸同一张 seedmeta 表，口径一致）
+        "daily_add_used": int(daily_used.get(site.name, 0)),
         # 内网自用，凭据直接明文回显，方便核对和复制
         "cookie": site.cookie or "",
         "api_key": site.api_key or "",
@@ -162,6 +167,37 @@ def _site_payload(site, snapshot=None, statistic=None) -> dict:
 
 
 _QB_SEED_CACHE: dict = {"ts": 0.0, "data": {}}
+
+# 每日加种数：{站点名: 近24小时已加颗数}，30 秒缓存，站点页一次请求只查一遍库
+_DAILY_USED_CACHE: dict = {"ts": 0.0, "data": {}}
+
+
+def _daily_add_used() -> dict:
+    """近 24 小时各站加种成功数。
+
+    和刷流闸（BrushService._daily_add_used）用同一张 seedmeta 表、同一个滚动窗口，
+    界面上显示的「已用」和真正拦截时的计数不会打架。
+    """
+    now = time.time()
+    if now - float(_DAILY_USED_CACHE.get("ts") or 0) < 30:
+        return _DAILY_USED_CACHE.get("data") or {}
+    data: dict = {}
+    try:
+        from datetime import datetime, timedelta
+
+        from db import SeedMeta
+
+        cutoff = datetime.now() - timedelta(hours=24)
+        for row in SeedMeta.select(SeedMeta.site).where(SeedMeta.created_time >= cutoff):
+            name = str(row.site or "")
+            if name:
+                data[name] = data.get(name, 0) + 1
+    except Exception as e:  # noqa: BLE001
+        logger.warning(f"统计站点每日加种数失败（界面显示 0）: {e}")
+        data = {}
+    _DAILY_USED_CACHE["ts"] = now
+    _DAILY_USED_CACHE["data"] = data
+    return data
 
 
 def _qb_seed_stats() -> dict:
@@ -235,6 +271,7 @@ def sites_support():
                 "limit_seconds": "相邻两次请求的最小间隔（秒），0 = 不限",
                 "limit_interval": "统计窗口长度（秒），和下面的次数一起生效",
                 "limit_count": "窗口内允许的最大请求数，0 = 不限",
+                "daily_add_limit": "本站每 24 小时最多往下载器加几个种子（用户自定义），0 = 不启用",
             },
         }
     )

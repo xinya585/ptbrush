@@ -191,13 +191,6 @@ def main():
     scheduler = BlockingScheduler(
         executors=executors, job_defaults=job_defaults)
         
-    # 每10分钟执行一次种子瘦身
-    scheduler.add_job(
-        tasks.torrent_thinned, 
-        "cron", 
-        minute="*/10"
-    )
-    
     # 刷流任务：间隔可配置（默认 10 分钟，最小 5 分钟），受刷流任务工作时间设置
     brush_interval = 10
     try:

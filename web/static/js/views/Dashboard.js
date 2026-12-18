@@ -277,9 +277,6 @@ export default defineComponent({
                 tone = 'bad';
                 head = r.message || '下载盘空间不足';
                 tail = '清理磁盘或调低空间下限后自动恢复';
-            } else if (result === 'site_ratio_blocked') {
-                tone = 'warn';
-                head = r.message || '站点分享率已达目标，暂停新增';
             } else if (result === 'speed_gate' || result === 'hourly_cap') {
                 // 1.3.6 的两道闸：不是出错，是主动不加种，别让用户以为程序坏了
                 tone = 'warn';

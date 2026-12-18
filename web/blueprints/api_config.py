@@ -45,7 +45,6 @@ TEST_DOWNLOADER_TIMEOUT = 5
 def _serialize_brush(brush, sites=None) -> dict:
     return {
         "min_disk_space": humanize_size(brush.min_disk_space),
-        "torrent_max_size": humanize_size(brush.torrent_max_size),
         "max_downloading_torrents": brush.max_downloading_torrents,
         "download_speed_min": getattr(brush, "download_speed_min", 0) or 0,
         "slow_delete_minutes": getattr(brush, "slow_delete_minutes", 0) or 0,
@@ -70,8 +69,6 @@ def _serialize_brush(brush, sites=None) -> dict:
         "site_rotate_fetch": bool(getattr(brush, "site_rotate_fetch", False)),
         "site_rotate_download": bool(getattr(brush, "site_rotate_download", False)),
         # ---- 刷流新增项 ----
-        "site_ratio_control": bool(getattr(brush, "site_ratio_control", False)),
-        "site_ratio_target": getattr(brush, "site_ratio_target", 2.0),
         "seed_time": getattr(brush, "seed_time", 0),
         "hr_seed_time": getattr(brush, "hr_seed_time", 0),
         "seed_ratio": getattr(brush, "seed_ratio", 0),
@@ -179,39 +176,39 @@ def _serialize_sites(sites) -> list:
 def _payload_to_toml_dict(payload: ConfigPayload) -> dict:
     """把 input schema 转成 toml 写入用的 dict 形态，保留人类可读单位字符串。"""
     b = payload.brush
-    sites_dict = [
-        {
+    sites_dict = []
+    for s in payload.sites:
+        item = {
             "name": s.name,
-            "type": s.type or "",
             "base_url": s.base_url or "",
             "cookie": s.cookie,
             "headers": [{"key": h.key, "value": h.value} for h in s.headers],
-            "priority": s.priority,
-            "enabled": bool(s.enabled),
-            "downloader": s.downloader or "",
-            "save_path": (s.save_path or "").strip(),
-            "api_key": s.api_key,
-            "options": {
-                k: v
-                for k, v in {
-                    "rss_url": s.rss_url,
-                    "user_agent": s.user_agent,
-                    "timeout": s.timeout,
-                }.items()
-                if v not in (None, "")
-            },
         }
-        for s in payload.sites
-    ]
-    # 刷流配置页整份保存时不会带下载器绑定和保存路径：空值不能覆盖站点页里的设置
-    for item in sites_dict:
-        for key in ("downloader", "save_path"):
-            if not item.get(key):
-                item.pop(key, None)
+        # 解析方式留空 = 自动推断，不往 toml 里写空串
+        if (s.type or "").strip():
+            item["type"] = s.type.strip()
+        # 刷流配置页只带站点名/地址/Cookie/RSS 这几个字段：优先级、启用状态、超时
+        # 这些由「站点配置」页管的设置没传就不能写默认值，否则整份保存一次
+        # 就把停用的站点重新启用、把改过的优先级和超时冲回 5 / 15。
+        if s.priority is not None:
+            item["priority"] = s.priority
+        if s.enabled is not None:
+            item["enabled"] = bool(s.enabled)
+        if (s.api_key or "").strip():
+            item["api_key"] = s.api_key
+        # 下载器绑定与保存路径同理：空值不写，保留站点页里的设置
+        if (s.downloader or "").strip():
+            item["downloader"] = s.downloader
+        if (s.save_path or "").strip():
+            item["save_path"] = s.save_path.strip()
+        options = {"rss_url": s.rss_url, "user_agent": s.user_agent}
+        if s.timeout is not None:
+            options["timeout"] = s.timeout
+        item["options"] = {k: v for k, v in options.items() if v not in (None, "")}
+        sites_dict.append(item)
 
     brush_dict = {
         "min_disk_space": to_unit_string(b.min_disk_space.value, b.min_disk_space.unit),
-        "torrent_max_size": to_unit_string(b.torrent_max_size.value, b.torrent_max_size.unit),
         "site_quota": float(getattr(b, "site_quota", 0) or 0),
         "max_downloading_torrents": b.max_downloading_torrents,
         "download_speed_min": float(getattr(b, "download_speed_min", 0) or 0),
@@ -235,8 +232,6 @@ def _payload_to_toml_dict(payload: ConfigPayload) -> dict:
         "site_rotate_fetch": bool(getattr(b, "site_rotate_fetch", False)),
         "site_rotate_download": bool(getattr(b, "site_rotate_download", False)),
         # ---- 刷流新增项 ----
-        "site_ratio_control": bool(b.site_ratio_control),
-        "site_ratio_target": b.site_ratio_target,
         "seed_time": b.seed_time,
         "hr_seed_time": b.hr_seed_time,
         "seed_ratio": b.seed_ratio,

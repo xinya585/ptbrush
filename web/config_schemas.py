@@ -27,7 +27,6 @@ class SpeedWithUnit(BaseModel):
 
 class BrushInput(BaseModel):
     min_disk_space: SizeWithUnit
-    torrent_max_size: SizeWithUnit
     # 站点体积配额（GiB，0=不限制）：单站合计占用超过该值就不再为该站加种
     site_quota: float = Field(default=0, ge=0, le=1_000_000)
     max_downloading_torrents: int = Field(ge=1, le=100)
@@ -61,8 +60,6 @@ class BrushInput(BaseModel):
     site_rotate_download: bool = False
 
     # ---- 刷流安全阀（全部带默认值，老前端不下发也不会报错）----
-    site_ratio_control: bool = False
-    site_ratio_target: float = Field(default=2.0, gt=0)
     seed_time: float = Field(default=12, ge=0)
     hr_seed_time: float = Field(default=72, ge=0)
     seed_ratio: float = Field(default=1.0, ge=0)
@@ -112,6 +109,11 @@ class BrushInput(BaseModel):
             return ""
         if not re.fullmatch(r"\d+(?:\.\d+)?(?:-\d+(?:\.\d+)?)?", v):
             raise ValueError("请输入数字或数字范围，例如 10 或 10-80")
+        # 区间写反自动对调，避免存进去之后整站候选被静默过滤
+        if "-" in v:
+            low, high = v.split("-", 1)
+            if float(low) > float(high):
+                return f"{high}-{low}"
         return v
 
     @field_validator("include", "exclude")
@@ -186,10 +188,11 @@ class SiteInput(BaseModel):
     rss_url: str = ""
     cookie: str = ""
     headers: List[HeaderInput] = []
-    # 站点优先级，数字越小越优先
-    priority: int = Field(default=5, ge=0, le=999)
-    # 站点启用/停用
-    enabled: bool = True
+    # 下面三项（优先级 / 启用状态 / 超时）只有「站点配置」页会改。
+    # 刷流配置页整份保存时不带它们，必须保持 None，让 merge 沿用 toml 里的原值；
+    # 一旦给默认值（5 / True / 15），保存一次刷流配置就会把站点页里的设置冲成默认。
+    priority: Optional[int] = Field(default=None, ge=0, le=999)
+    enabled: Optional[bool] = None
     # 此站点使用的下载器别名；留空表示用第一个（主下载器）
     downloader: str = ""
     # 此站点的保存路径；留空则用所绑定下载器的默认保存路径
@@ -198,8 +201,8 @@ class SiteInput(BaseModel):
     api_key: str = ""
     # 站点请求用的 User-Agent（保存时写入 options.user_agent）
     user_agent: str = ""
-    # 站点请求超时（秒），0 表示不限制（保存时写入 options.timeout）
-    timeout: int = Field(default=15, ge=0, le=300)
+    # 站点请求超时（秒），0 表示不限制（保存时写入 options.timeout）；None = 本次不改
+    timeout: Optional[int] = Field(default=None, ge=0, le=300)
     # 是否走系统设置里的全局代理
     proxy: bool = False
 

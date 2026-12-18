@@ -1147,55 +1147,6 @@ class QBTorrentService():
 
         logger.info(f"长时间没有上传的种子清理完成，本次共清理{cleaned_count}个")
 
-    def torrent_thinned(self):
-        """
-        对下载中的种子进行瘦身（配了多个下载器时每个都过一遍）
-        """
-        # 单个种子最大体积填 0 = 不瘦身（界面上这项已经下线）
-        if not self._config.brush.torrent_max_size or int(self._config.brush.torrent_max_size) <= 0:
-            return
-        logger.info(f"开始瘦身种子任务...")
-        thinned_count = 0
-        for qb in self._qbs:
-            for torrent in qb.torrents:
-                # 跳过已完成任务
-                if torrent.completed:
-                    continue
-
-                # 跳过非大包种子
-                if torrent.size < self._config.brush.torrent_max_size:
-                    continue
-
-                logger.info(f"正在处理大包种子: {torrent.name}, 大小: {torrent.size/1024/1024/1024:.2f}GiB")
-                files = qb.get_torrent_files(torrent.hash)
-                all_file_ids = [file['index'] for file in files]
-
-                current_size = sum([file['size']
-                                   for file in files if file['priority'] != 0])
-
-                download_file_ids = []
-                total_files = len(files)
-                selected_files = 0
-                for file in files:
-                    if file['priority'] != 0:
-                        if current_size > self._config.brush.torrent_max_size:
-                            # 超出了大小限制，将文件设置为不下载
-                            file['priority'] = 0
-                            current_size -= file['size']
-                        else:
-                            download_file_ids.append(file['index'])
-                            selected_files += 1
-
-                no_download_file_ids = list(
-                    set(all_file_ids) - set(download_file_ids))
-
-                qb.set_no_download_files(torrent.hash, no_download_file_ids)
-                logger.info(
-                    f"种子{torrent.name}瘦身完成 - 选择下载: {selected_files}/{total_files}个文件, 预计大小: {current_size/1024/1024:.2f} MiB")
-                thinned_count += 1
-
-        logger.info(f"瘦身种子任务完成，本次共处理{thinned_count}个大包种子")
-
     # ------------------------------------------------ 条件删种 / 动态删种
 
     def _hit_and_run_keys(self) -> Dict[tuple, float]:
@@ -1721,6 +1672,29 @@ class BrushService():
         # 所以单颗体积超过当前余量的直接不选（体积放行不了就等腾出空间再说）。
         free_bytes = int(self.qb_free_space_size or 0)
 
+        # 站点每日加种配额：进候选池前先把每个站「今天还剩几个名额」算出来。
+        # 名额为 0 的站点整站在本轮跳过 —— 不去请求详情页、不占下载位、也不参与轮值，
+        # 放在这一层而不是加种循环里，是因为候选池里可能有几十条同站种子，
+        # 到循环里再逐条判会把站点请求量和日志都白白烧掉。
+        daily_limits = self._daily_add_limits()
+        daily_left: Dict[str, int] = {}
+        daily_full: Dict[str, int] = {}
+        if daily_limits:
+            daily_used = self._daily_add_used([n for n in names if n in daily_limits])
+            for name, limit in daily_limits.items():
+                if name not in names:
+                    continue
+                used = int(daily_used.get(name, 0) or 0)
+                left = max(0, limit - used)
+                daily_left[name] = left
+                if left <= 0:
+                    daily_full[name] = used
+                    logger.info(
+                        f"[{name}] 每日加种配额已用满（近 24 小时 {used}/{limit}），本轮不选该站的种子"
+                    )
+                else:
+                    logger.info(f"[{name}] 每日加种配额：近 24 小时已加 {used} 个，还剩 {left} 个名额")
+
         def _accept(row) -> tuple:
             """按站点策略检查一个候选，返回 (是否合格, 不合格原因)。"""
             promotions, exclude_hr, min_free_hours = policies.get(row.site, fallback)
@@ -1745,6 +1719,12 @@ class BrushService():
             site_of_title = unfinished.get(str(row.name))
             if site_of_title and row.site not in site_of_title:
                 return False, "其他站点同名种子未下完"
+            # 站点每日加种配额：名额用完了这一轮就不再从该站选。
+            # 选中即扣一个名额，保证同一轮里也不会超发（配额 1 时不会一口气加 3 颗）。
+            if row.site in daily_left:
+                if daily_left[row.site] <= 0:
+                    return False, "站点每日配额已满"
+                daily_left[row.site] -= 1
             return True, ""
 
         selected_db = []
@@ -1806,6 +1786,8 @@ class BrushService():
             "added": 0,
             "added_items": [],
             "reasons": reasons,
+            # 本轮被每日配额整站挡掉的站点：{站点名: 近24h已加数}，给报告和排障用
+            "daily_cap": dict(daily_full),
             "rotate_fetch": bool(getattr(cfg, "site_rotate_fetch", False)),
             "rotate_download": rotate_download,
             "selected": [
@@ -2258,10 +2240,6 @@ class BrushService():
                     return False, "发布时间超限"
         return True, ""
 
-    def _site_ratio_block(self) -> tuple:
-        """站点分享率闸已下线（界面不再提供该项），恒定放行；相关配置字段保留只为兼容旧 config.toml。"""
-        return False, ""
-
     def _site_usage_bytes(self) -> Dict[str, int]:
         """按 qB 站点标签统计每个站点当前占用体积（已完成 + 下载中一起算）。
 
@@ -2401,6 +2379,42 @@ class BrushService():
             used = 0
         return int(used), limit
 
+    # ---------------- 站点每日加种配额 ----------------
+    # 站点级配额：本站任意 24 小时内最多往下载器加几颗种子，0 表示不启用。
+    # 刻意用「滚动 24 小时」而不是自然日：容器时区经常是 UTC，按 00:00 切会整体偏 8 小时，
+    # 用户早上看到的「今天已用」其实是昨天的账。滚动窗口没有时区歧义，
+    # 语义也更严格——任何 24 小时内都不会超过这个数。
+    DAILY_WINDOW = timedelta(hours=24)
+
+    def _daily_add_limits(self) -> Dict[str, int]:
+        """{站点名: 每日上限}，只收录用户自己填了正数的站点。"""
+        limits: Dict[str, int] = {}
+        for site in self._config.sites or []:
+            try:
+                limit = int(getattr(site, "daily_add_limit", 0) or 0)
+            except (TypeError, ValueError):
+                limit = 0
+            if limit > 0:
+                limits[site.name] = limit
+        return limits
+
+    def _daily_add_used(self, names: Optional[List[str]] = None) -> Dict[str, int]:
+        """近 24 小时每个站点加种成功了几颗，口径与每小时闸一致（以 seedmeta 为准）。"""
+        names = list(names or [])
+        cutoff = datetime.now() - self.DAILY_WINDOW
+        try:
+            rows = SeedMeta.select(SeedMeta.site).where(SeedMeta.created_time >= cutoff)
+        except Exception as e:  # noqa: BLE001
+            logger.warning(f"统计站点每日加种数失败，按 0 处理: {e}")
+            return {n: 0 for n in names}
+        used: Dict[str, int] = {}
+        for row in rows:
+            name = str(row.site or "")
+            used[name] = used.get(name, 0) + 1
+        if names:
+            return {n: int(used.get(n, 0)) for n in names}
+        return used
+
     @staticmethod
     def _start_reannounce(qb, hashes: List[str], minutes: int) -> None:
         """新种加种后在前 N 分钟每分钟汇报一次，抢 peer。
@@ -2457,13 +2471,6 @@ class BrushService():
             return 0
         if not self._config.sites:
             logger.info("没有配置站点，跳过刷流")
-            return 0
-        # 站点分享率闸：达到目标就暂停新增
-        blocked, block_reason = self._site_ratio_block()
-        if blocked:
-            logger.info(block_reason)
-            self.last_stats = {"candidates": 0, "filtered": 0, "added": 0, "reasons": {}}
-            self._write_report(result="site_ratio_blocked", message=block_reason)
             return 0
         # 先把「一直没速度」的种子按 slow_delete_minutes 清掉，清出来的下载位本轮就能补；
         # 盒子专用那条（低速上传就删）一并跑，保种位也能同时腾出来。
@@ -2568,6 +2575,26 @@ class BrushService():
                 uncompleted=uncompleted_count,
                 limit=self._config.brush.max_downloading_torrents,
                 disk_free_gb=round(self.qb_free_space_size / 1024 ** 3, 1),
+                **quota_extra,
+                **self._judge_payload(),
+            )
+            return added
+        # 站点每日加种配额：整轮一颗没加、且确实是配额挡住的，单独报一条，
+        # 免得仪表盘上只看到「候选 N、添加 0」，不知道是配额在起作用。
+        daily_cap = dict(self.last_stats.get("daily_cap") or {})
+        if added == 0 and daily_cap:
+            limits = self._daily_add_limits()
+            msg = "站点每日加种配额已满（{}），本轮没有加种".format(
+                "、".join(f"{k} 近24h {v}/{limits.get(k, 0)}" for k, v in sorted(daily_cap.items()))
+            )
+            logger.info(msg)
+            self._write_report(
+                result="daily_cap",
+                message=msg,
+                uncompleted=uncompleted_count,
+                limit=self._config.brush.max_downloading_torrents,
+                disk_free_gb=round(self.qb_free_space_size / 1024 ** 3, 1),
+                daily_cap=daily_cap,
                 **quota_extra,
                 **self._judge_payload(),
             )

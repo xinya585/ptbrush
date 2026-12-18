@@ -48,11 +48,7 @@ def fetch_qb_status():
 # 刷流
 @catch_error
 def brush():
-    add_torrent_count = BrushService().brush()
-    if add_torrent_count > 0:
-        logger.info(f"1分钟后,开始拆包任务...")
-        sleep(60)
-        QBTorrentService().torrent_thinned()
+    BrushService().brush()
     
 
 # 给 qB 里缺站点标签的种子补标签（仪表盘做种数/做种量按标签核对）
@@ -68,11 +64,6 @@ def clean_long_time_no_activate_torrents():
 
 # 清理即将过期种子
 
-
-# 对大包种子进行瘦身
-@catch_error
-def torrent_thinned():
-    QBTorrentService().torrent_thinned()
 
 # 定期检查刷流种子：到期清理 + 无活跃清理 + 条件删种 + 动态删种（周期由 check_interval 控制）
 @catch_error

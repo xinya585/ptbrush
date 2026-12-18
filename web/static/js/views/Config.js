@@ -9,7 +9,6 @@ function emptyForm() {
         brush: {
             // 表单初始值；真正生效的值以 /api/config 返回为准
             min_disk_space: { value: 100, unit: 'GiB' },
-            torrent_max_size: { value: 0, unit: 'GiB' },
             // 站点体积配额（GiB）：0 表示不限制
             site_quota: 0,
             max_downloading_torrents: 5,
@@ -37,9 +36,7 @@ function emptyForm() {
             // 多站点轮值：默认关闭，保持老配置「全部站点一起抓、按全局评分挑种」的行为
             site_rotate_fetch: false,
             site_rotate_download: false,
-            // 刷流参数：分享率控制、删种条件、选种增强、检查周期
-            site_ratio_control: false,
-            site_ratio_target: 2,
+            // 刷流参数：删种条件、选种增强、检查周期
             seed_time: 12,
             hr_seed_time: 72,
             seed_ratio: 1,
@@ -96,9 +93,6 @@ function stripPayload(form) {
     return {
         brush: {
             min_disk_space: { value: form.brush.min_disk_space.value, unit: form.brush.min_disk_space.unit },
-            // 大包瘦身已下线：固定发 0，后端把 0 当作「不瘦身」，
-            // 留着这个键只是为了防止后端 Pydantic 默认值（10GiB）把瘦身重新打开
-            torrent_max_size: { value: 0, unit: 'GiB' },
             site_quota: Number(form.brush.site_quota) || 0,
             max_downloading_torrents: form.brush.max_downloading_torrents,
             download_speed_min: Number(form.brush.download_speed_min) || 0,
@@ -123,8 +117,6 @@ function stripPayload(form) {
             site_rotate_fetch: !!form.brush.site_rotate_fetch,
             site_rotate_download: !!form.brush.site_rotate_download,
             // ---- 刷流新增项 ----
-            site_ratio_control: !!form.brush.site_ratio_control,
-            site_ratio_target: Number(form.brush.site_ratio_target) || 0,
             seed_time: Number(form.brush.seed_time) || 0,
             hr_seed_time: Number(form.brush.hr_seed_time) || 0,
             seed_ratio: Number(form.brush.seed_ratio) || 0,
@@ -535,19 +527,19 @@ export default defineComponent({
                             <el-form-item label="种子体积范围（GiB）">
                                 <el-input v-model="form.brush.size" clearable placeholder="例如 100 或 10-80" />
                                 <div class="field-help">
-                                    <strong style="color:#f56c6c;font-weight:700;">单值表示上限：填 <code>100</code> 表示只下 100 GiB 以内的，再大的包不会被加入。</strong>区间表示两端都卡：<code>10-80</code> 表示只下 10 GiB 到 80 GiB 之间。留空不限制。这是选种门槛：整包体积不在范围内就不会被加入。太大的包会长时间占着并发位、还会把盘塞满。
+                                    <strong style="color:#f56c6c;font-weight:700;">单值表示上限：填 <code>100</code> 表示只下 100 GiB 以内的，再大的包不会被加入。</strong>区间表示两端都卡：<code>10-80</code> 表示只下 10 GiB 到 80 GiB 之间（两个数写反了会自动对调）。留空不限制。这是选种门槛：整包体积不在范围内就不会被加入。太大的包会长时间占着并发位、还会把盘塞满。
                                 </div>
                             </el-form-item>
                             <el-form-item label="做种人数范围">
                                 <el-input v-model="form.brush.seeder" clearable placeholder="例如 30 或 10-50" />
                                 <div class="field-help">
-                                    <strong style="color:#f56c6c;font-weight:700;">单值表示上限：填 <code>30</code> 表示做种人数超过 30 就不下（人太多抢不到上传）。</strong>区间表示两端都卡：<code>10-50</code>。留空不限制。
+                                    <strong style="color:#f56c6c;font-weight:700;">单值表示上限：填 <code>30</code> 表示做种人数超过 30 就不下（人太多抢不到上传）。</strong>区间表示两端都卡：<code>10-50</code>（两个数写反了会自动对调）。留空不限制。
                                 </div>
                             </el-form-item>
                             <el-form-item label="发布时间范围（分钟）">
                                 <el-input v-model="form.brush.pubtime" clearable placeholder="例如 60 或 10-120" />
                                 <div class="field-help">
-                                    <strong style="color:#f56c6c;font-weight:700;">单值表示上限：填 <code>60</code> 表示只下 60 分钟内发布的。</strong>区间表示两端都卡：<code>10-120</code>。留空不限制。
+                                    <strong style="color:#f56c6c;font-weight:700;">单值表示上限：填 <code>60</code> 表示只下 60 分钟内发布的。</strong>区间表示两端都卡：<code>10-120</code>（两个数写反了会自动对调）。留空不限制。
                                 </div>
                             </el-form-item>
                         </div>

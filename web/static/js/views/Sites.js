@@ -74,6 +74,10 @@ function emptySite() {
         limit_seconds: 0,
         limit_interval: 0,
         limit_count: 0,
+        // 每日加种配额：本站每 24 小时最多加几个种，0 = 不启用（由用户自己填）
+        daily_add_limit: 0,
+        // 只用来展示「近 24 小时已加几个」，不参与保存
+        daily_add_used: 0,
     };
 }
 
@@ -375,6 +379,9 @@ export default defineComponent({
                 user_agent: site.user_agent || '',
                 // 没绑过、或存的别名已不存在（改名/删除）时，落到第一个别名
                 downloader: aliases.length ? (aliases.includes(bound) ? bound : aliases[0]) : bound,
+                // 每日加种配额与「近 24 小时已加」都要按数字处理，旧接口没回传时落到 0
+                daily_add_limit: Math.max(0, Number(site.daily_add_limit) || 0),
+                daily_add_used: Math.max(0, Number(site.daily_add_used) || 0),
             };
             apiTab.value = site.has_api_key && !site.has_cookie ? 'api' : 'cookie';
             limitPanel.value = !!(site.limit_seconds || site.limit_interval || site.limit_count);
@@ -478,6 +485,8 @@ export default defineComponent({
                 limit_seconds: Number(d.limit_seconds) || 0,
                 limit_interval: Number(d.limit_interval) || 0,
                 limit_count: Number(d.limit_count) || 0,
+                // 每日加种配额：0 = 不启用，正数由用户自己填
+                daily_add_limit: Math.max(0, Number(d.daily_add_limit) || 0),
                 headers: (d.headers || []).map(h => ({ key: h.key, value: h.value || '' })),
                 options: {
                     rss_url: rssUrl,
@@ -1279,6 +1288,8 @@ export default defineComponent({
                         打开后本站的抓种、账号刷新与下载都走「系统设置 → 代理」里的全局代理；没配置全局代理时保持直连。
                     </div>
 
+                    <div class="st-duo">
+                    <div class="st-duo-col">
                     <div class="st-limit-head">
                         <el-switch v-model="limitPanel" />
                         <span class="st-limit-head-text">限制站点访问频率</span>
@@ -1304,7 +1315,7 @@ export default defineComponent({
                                         class="st-limit-input" />
                                 </div>
                             </div>
-                                <div class="st-limit-hint">限流控制的单位周期时长</div>
+                                <div class="st-limit-hint">限流的时间单位</div>
                             </div>
                             <div class="st-limit-col">
                             <div class="st-limit-card">
@@ -1324,7 +1335,7 @@ export default defineComponent({
                                         class="st-limit-input" />
                                 </div>
                             </div>
-                                <div class="st-limit-hint">单位周期内允许的访问次数</div>
+                                <div class="st-limit-hint">周期内允许的次数</div>
                             </div>
                             <div class="st-limit-col">
                             <div class="st-limit-card">
@@ -1345,12 +1356,54 @@ export default defineComponent({
                                         class="st-limit-input" />
                                 </div>
                             </div>
-                                <div class="st-limit-hint">每次访问需要间隔的最小时间</div>
+                                <div class="st-limit-hint">每次访问的最小间隔</div>
                             </div>
                         </div>
                         <div class="st-limit-foot">
                             三项都填 0 表示不限制。抓种、下载种子、刷新账号数据共用这一份额度；站点回 429 时会自动整站冷却，不影响其它站点。
                         </div>
+                    </div>
+                    </div>
+                    <div class="st-duo-col">
+                    <div class="st-limit-head">
+                        <el-switch
+                            :model-value="draft.daily_add_limit > 0"
+                            @update:model-value="v => draft.daily_add_limit = v ? (draft.daily_add_limit > 0 ? draft.daily_add_limit : 1) : 0" />
+                        <span class="st-limit-head-text">每日加种配额</span>
+                        <span class="st-daily-badge" v-if="draft.daily_add_limit > 0">
+                            近 24 小时已加 {{ draft.daily_add_used }} / {{ draft.daily_add_limit }}
+                        </span>
+                    </div>
+
+                    <div v-if="draft.daily_add_limit > 0" class="st-limit">
+                        <div class="st-limit-cards">
+                            <div class="st-limit-col">
+                                <div class="st-limit-card">
+                                    <span class="st-limit-tag">每天最多加几个种</span>
+                                    <div class="st-limit-body">
+                                        <span class="st-limit-ico">
+                                            <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round">
+                                                <path d="M4 7h11M4 12h11M4 17h7" />
+                                                <path d="M18.5 9.5v8M15 14l3.5 3.5L22 14" />
+                                            </svg>
+                                        </span>
+                                        <el-input-number
+                                            v-model="draft.daily_add_limit"
+                                            :min="1"
+                                            :max="100"
+                                            :controls="false"
+                                            class="st-limit-input" />
+                                    </div>
+                                </div>
+                                <div class="st-limit-hint">数字由你自己填，例如 1 = 每天只加 1 个</div>
+                            </div>
+                        </div>
+                        <div class="st-limit-foot">
+                            按「滚动 24 小时」计算：本站近 24 小时加满这个数后，后续轮次整站跳过 —— 不再占下载位、不再查详情页。
+                            和左边的访问频率是两回事：那三项限制「请求次数」，这一项限制「每天进下载器的种子数」。不想要就把开关关掉。
+                        </div>
+                    </div>
+                    </div>
                     </div>
 
                     <div class="st-section st-section-tight">

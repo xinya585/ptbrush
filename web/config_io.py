@@ -128,8 +128,9 @@ def merge_with_mask(old: Dict[str, Any], new: Dict[str, Any]) -> Dict[str, Any]:
 
         if is_masked(site.get("cookie", "")):
             site["cookie"] = old_site.get("cookie", "")
-        # 站点级 API Key 同属敏感字段
-        if is_masked(site.get("api_key", "") or ""):
+        # 站点级 API Key 同属敏感字段。老站点本来没有这个键时不要凭空写上空的 api_key，
+        # 免得每保存一次配置就多出一行 `api_key = ""`（纯脏数据，翻 diff 时很吵）
+        if is_masked(site.get("api_key", "") or "") and "api_key" in old_site:
             site["api_key"] = old_site.get("api_key", "")
 
         # 适配器参数：UI 只改 rss_url 这类少数字段，手工写进 toml 的 pages/request_interval
