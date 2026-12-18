@@ -13,4 +13,9 @@ RUN find /app -mindepth 1 -maxdepth 1 ! -name data -exec rm -rf {} +
 
 COPY ./ /app
 
+# 启动脚本本身也要跟着源码走：基础镜像里的 /docker-entrypoint.sh 是旧版（PUID/PGID 改不动会
+# 直接退出，容器反复重启），只改 /app 是盖不到它的。
+COPY docker-entrypoint.sh /docker-entrypoint.sh
+RUN chmod +x /docker-entrypoint.sh
+
 WORKDIR /app
