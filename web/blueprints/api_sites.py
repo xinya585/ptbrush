@@ -17,6 +17,8 @@
   POST   /api/sites/test                测试未保存的站点配置
 """
 import base64
+import json
+import threading
 import time
 from datetime import datetime, timedelta
 
@@ -437,6 +439,11 @@ def sites_update():
     old_key = str(payload.pop("old_domain", "") or payload.get("domain", "") or "")
     if not old_key:
         return _bad_request("缺少 old_domain，无法定位要更新的站点")
+    old_name = ""
+    for item in list_sites_raw():
+        if _raw_domain(item) == old_key or str(item.get("name") or "") == old_key:
+            old_name = str(item.get("name") or "")
+            break
     try:
         site = upsert_site(payload, old_domain=old_key)
     except SiteStoreError as e:
@@ -444,9 +451,102 @@ def sites_update():
     except Exception as e:
         logger.exception("更新站点失败")
         return _bad_request(f"更新站点失败：{e}", 500)
+    new_name = str(site.get("name") or "")
+    if old_name and new_name and old_name != new_name:
+        _migrate_site_name(old_name, new_name)
     logger.info(f"更新站点：{site.get('name')}（{site.get('domain') or site.get('base_url')}）")
     refreshed = _refresh_one(site.get("domain") or site.get("name"))
-    return jsonify({"ok": True, "site": refreshed or site})
+    return jsonify({"ok": True, "site": refreshed or site, "renamed": bool(old_name and new_name and old_name != new_name)})
+
+
+def _migrate_site_name(old_name: str, new_name: str) -> None:
+    """站点改名后把各处按「站点名」存的引用一起迁走。
+
+    站点名是统计、配额、加种流水、删种记录、失败退避、RSS 轮次分组的键；
+    只改 config.toml 的话，改名后的站近 24h 加种数、体积占用、删种历史全部归零，
+    旧名字还会留在仪表盘上变成一条查不到配置的孤儿记录。
+    """
+    if not old_name or not new_name or old_name == new_name:
+        return
+    # 1) 配置：参与刷流的站点列表
+    try:
+        raw = read_raw()
+        brush = dict(raw.get("brush") or {})
+        targets = [str(t) for t in (brush.get("target_sites") or [])]
+        if old_name in targets:
+            brush["target_sites"] = [new_name if t == old_name else t for t in targets]
+            raw["brush"] = brush
+            atomic_write(raw)
+            logger.info(f"站点改名迁移：参与刷流列表 {old_name} → {new_name}")
+    except Exception as e:  # noqa: BLE001
+        logger.warning(f"站点改名迁移「参与刷流列表」失败（跳过）: {e}")
+
+    # 2) 运行库：所有按站点名分组的表
+    try:
+        from db import (
+            BrushAddLog,
+            BrushDelRecord,
+            BrushFailRecord,
+            SeedMeta,
+            Torrent,
+            TorrentDayDl,
+        )
+        for model in (Torrent, SeedMeta, BrushAddLog, TorrentDayDl, BrushDelRecord, BrushFailRecord):
+            try:
+                moved = model.update(site=new_name).where(model.site == old_name).execute()
+                if moved:
+                    logger.info(f"站点改名迁移：{model.__name__} {moved} 行 {old_name} → {new_name}")
+            except Exception as e:  # noqa: BLE001
+                logger.warning(f"站点改名迁移 {model.__name__} 失败（跳过）: {e}")
+    except Exception as e:  # noqa: BLE001
+        logger.warning(f"站点改名迁移运行库失败（跳过）: {e}")
+
+    # 3) RSS 轮次记录以站点名为键，不迁会让该站 RSS 锁失效一轮
+    try:
+        from tasks.services import _load_rss_round, _rss_round_file
+
+        rounds = _load_rss_round()
+        if old_name in rounds:
+            rounds[new_name] = rounds.pop(old_name)
+            _rss_round_file().write_text(json.dumps(rounds, ensure_ascii=False), encoding="utf-8")
+            logger.info(f"站点改名迁移：RSS 轮次记录 {old_name} → {new_name}")
+    except Exception as e:  # noqa: BLE001
+        logger.warning(f"站点改名迁移 RSS 轮次失败（跳过）: {e}")
+
+    # 4) qB 站点标签：放后台做，别让一次改名卡住接口；失败只影响标签显示
+    threading.Thread(
+        target=_retag_site_async, args=(old_name, new_name), name="site-retag", daemon=True
+    ).start()
+
+
+def _retag_site_async(old_name: str, new_name: str) -> None:
+    """把 qB 里旧站点标签换成新站点标签（新标签也要加，否则仪表盘按标签统计会漏）。"""
+    try:
+        from qbittorrent import QBittorrent
+
+        cfg = PTBrushConfig()
+        category = getattr(cfg.brush, "qb_category", "ptbrush")
+        for dl in cfg.downloader_list():
+            try:
+                qb = QBittorrent(
+                    dl.url, dl.username, dl.password, dl.auth_type,
+                    dl.api_key, dl.save_path, category,
+                )
+                infos = qb.qb.torrents_info(category=category) or []
+                hashes = [
+                    str(i.get("hash"))
+                    for i in infos
+                    if old_name in [t.strip() for t in str(i.get("tags") or "").split(",")]
+                ]
+                if not hashes:
+                    continue
+                qb.qb.torrents_add_tags(tags=new_name, torrent_hashes=hashes)
+                qb.qb.torrents_remove_tags(tags=old_name, torrent_hashes=hashes)
+                logger.info(f"站点改名迁移：{len(hashes)} 颗种子标签 {old_name} → {new_name}")
+            except Exception as e:  # noqa: BLE001
+                logger.warning(f"迁移下载器标签失败（{dl.url}，跳过）: {e}")
+    except Exception as e:  # noqa: BLE001
+        logger.warning(f"站点改名迁移下载器标签失败（跳过）: {e}")
 
 
 def _sync_references(domain: str, name: str) -> None:
@@ -571,6 +671,11 @@ def sites_probe():
         return _bad_request(str(e))
 
     brush = PTBrushConfig().brush
+    # 先按站点自己的策略算好「会不会被拦」，再去改 options 做全量抓取。
+    # 否则模拟结果会按全局促销/免费时长判，和真正刷流时（站点 options 优先）对不上。
+    from tasks.services import site_filter_policy
+    site_promos, site_exclude_hr, site_min_free_hours = site_filter_policy(site, brush)
+
     options = dict(site.options or {})
     try:
         options["request_interval"] = min(float(options.get("request_interval") or 3), 1.0)
@@ -586,10 +691,10 @@ def sites_probe():
     if (site.type or "").lower() in ("mteam", "peergo", "rss"):
         mode = (site.type or "").lower()
 
-    allowed = {str(p).lower() for p in (brush.promotions or ["free", "free_2x"])} or {"free", "free_2x"}
-    exclude_hr = bool(brush.exclude_hr)
+    allowed = {str(p).lower() for p in site_promos} or {"free", "free_2x"}
+    exclude_hr = bool(site_exclude_hr)
     try:
-        min_free_hours = float(brush.min_free_hours or 0)
+        min_free_hours = float(site_min_free_hours or 0)
     except (TypeError, ValueError):
         min_free_hours = 0.0
     now = datetime.now()

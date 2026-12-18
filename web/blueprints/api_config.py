@@ -495,6 +495,10 @@ def update_downloaders():
         legacy = old.get("downloader") if isinstance(old.get("downloader"), dict) else None
         pool = old_items + ([legacy] if legacy else [])
 
+        # 别名改名迁移：同一地址的下载器换了别名时，站点里绑定的旧别名要跟着改，
+        # 否则 _qb_for_site 找不到别名会静默退回主下载器——种子落到错误的盘、配额也按另一台算。
+        alias_moves = _alias_moves(pool, items)
+
         for dl in items:
             # 按别名优先、其次按地址找历史值：留空则沿用原来的密码 / API Key
             prev = next((o for o in pool if (o.get("alias") or "").strip() == dl["alias"]), None)
@@ -534,6 +538,28 @@ def update_downloaders():
         merged.pop("downloader", None)
         if rules_text is not None:
             merged["tracker_map"] = {"rules": rules_text}
+
+        # 站点绑定的下载器别名跟着改名走；绑定到已删除别名的给出提示（否则会静默退回主下载器）
+        site_warnings: list = []
+        new_aliases = {dl["alias"] for dl in items}
+        sites_raw = [s for s in (merged.get("sites") or []) if isinstance(s, dict)]
+        for s in sites_raw:
+            cur = str(s.get("downloader") or "").strip()
+            if not cur:
+                continue
+            if cur in alias_moves:
+                s["downloader"] = alias_moves[cur]
+                site_warnings.append(
+                    f"站点「{s.get('name') or s.get('domain') or ''}」的下载器绑定已随别名迁移：{cur} → {alias_moves[cur]}"
+                )
+            elif cur not in new_aliases:
+                site_warnings.append(
+                    f"站点「{s.get('name') or s.get('domain') or ''}」绑定的下载器「{cur}」已不存在，该站会退回主下载器"
+                )
+        if alias_moves:
+            logger.info("下载器别名迁移：" + "、".join(f"{k} → {v}" for k, v in alias_moves.items()))
+        for w in site_warnings:
+            logger.warning(w)
         PTBrushConfig.model_validate(merged)
         atomic_write(merged)
         logger.info(
@@ -555,10 +581,27 @@ def update_downloaders():
                 "tracker_map": (cfg_after.tracker_map.rules if cfg_after.tracker_map else "") or "",
                 # 映射域名在站点管理里不存在时，这些规则不会生效，前端提示用户
                 "tracker_map_missing": rules_missing,
+                "warnings": site_warnings,
             }
         )
     except Exception as e:
         return jsonify({"error": f"保存下载器配置失败：{e}"}), 500
+
+
+def _alias_moves(pool: list, items: list) -> dict:
+    """旧别名 → 新别名：同一地址的下载器改了名。
+
+    只按地址对应，别按顺序猜：用户可能同时改地址和别名，那种情况无法自动判断，
+    宁可不动（站点会退回主下载器并给出提示），也不要绑错盘。
+    """
+    moves: dict = {}
+    for dl in items:
+        for o in pool:
+            o_alias = str(o.get("alias") or "").strip()
+            o_url = str(o.get("url") or "").strip().rstrip("/")
+            if o_alias and o_alias != dl["alias"] and o_url and o_url == dl["url"]:
+                moves.setdefault(o_alias, dl["alias"])
+    return moves
 
 
 def _sync_site_tags_async() -> None:

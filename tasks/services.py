@@ -304,6 +304,33 @@ def _sites_pool_cond(config, names: List[str]):
     return cond
 
 
+def site_filter_policy(site, brush_cfg):
+    """站点实际生效的选种策略：(促销白名单, 排除 H&R, 免费剩余小时)。
+
+    站点 options 里写了就用站点的，没写才跟随刷流全局设置。选种、促销复核、
+    模拟抓取的「是否会被拦」都用这一份，避免三处各算一套得出不同结论。
+    """
+    opts = getattr(site, "options", None) or {}
+    try:
+        promotions = opts.get("promotions") or list(getattr(brush_cfg, "promotions", None) or [])
+    except Exception:
+        promotions = list(getattr(brush_cfg, "promotions", None) or [])
+    promotions = [str(p) for p in (promotions or []) if str(p).strip()]
+
+    exclude_hr = opts.get("exclude_hr", getattr(brush_cfg, "exclude_hr", True))
+    if exclude_hr is None:
+        exclude_hr = getattr(brush_cfg, "exclude_hr", True)
+
+    min_free = opts.get("min_free_hours", getattr(brush_cfg, "min_free_hours", 0))
+    if min_free is None:
+        min_free = getattr(brush_cfg, "min_free_hours", 0)
+    try:
+        min_free = float(min_free or 0)
+    except (TypeError, ValueError):
+        min_free = float(getattr(brush_cfg, "min_free_hours", 0) or 0)
+    return promotions, bool(exclude_hr), min_free
+
+
 # ---------------- 站点每日加种配额：抓种闸与加种闸共用同一套口径 ----------------
 # 刻意用「滚动 24 小时」而不是自然日：容器时区经常是 UTC，按 00:00 切会整体偏 8 小时，
 # 用户早上看到的「今天已用」其实是昨天的账。滚动窗口没有时区歧义。
@@ -1411,6 +1438,15 @@ class QBTorrentService():
                 qb_torrents.append(t)
                 hash_owner[t.hash] = qb
 
+        # (站点, 种子ID) → infohash：1.2 之后加种不再把「站点.ID」拼进种子名，
+        # 只按名字匹配会把所有种子都判成「QB 中已不存在」，顺手把采样记录全删掉。
+        meta_hash: Dict[tuple, str] = {}
+        try:
+            for row in SeedMeta.select(SeedMeta.site, SeedMeta.torrent_id, SeedMeta.hash):
+                meta_hash[(str(row.site or ""), str(row.torrent_id or ""))] = str(row.hash or "")
+        except Exception as e:  # noqa: BLE001
+            logger.warning(f"读取种子 hash 映射失败，无上传清理退回按站点/ID 匹配: {e}")
+
         # 统计出所有正在刷流以及历史刷流的种子ID
         brush_torrents = BrushTorrent.select().group_by(BrushTorrent.torrent)
         torrents = set([brush_torrent.torrent for brush_torrent in brush_torrents])
@@ -1424,10 +1460,26 @@ class QBTorrentService():
             if not brush_torrent_records:
                 continue
 
-            # 查询对应的qb中的种子
-            target_qb_torrent = [i for i in qb_torrents if f"{torrent.site}.{torrent.torrent_id}" in i.name]
+            # 查询对应的 qB 中的种子：hash 映射最准，其次 (站点, 种子ID)，最后才是老的「名字里带 站点.ID」
+            key = (str(torrent.site or ""), str(torrent.torrent_id or ""))
+            mapped_hash = meta_hash.get(key, "")
+            target_qb_torrent = [i for i in qb_torrents if mapped_hash and i.hash == mapped_hash]
+            if not target_qb_torrent and key[0] and key[1]:
+                target_qb_torrent = [
+                    i for i in qb_torrents
+                    if str(i.site or "") == key[0] and str(i.torrent_id or "") == key[1]
+                ]
+            if not target_qb_torrent and key[0] and key[1]:
+                legacy_name = f"{key[0]}.{key[1]}"
+                target_qb_torrent = [i for i in qb_torrents if legacy_name in str(i.name or "")]
             if not target_qb_torrent:
-                # qb中已经删除了此种子，则删除记录
+                # 名字保持站点原名后，还能按「标题完全相同」兜一层，避免把没识别的老种当已删除
+                target_qb_torrent = [
+                    i for i in qb_torrents
+                    if str(i.name or "").split("__meta.")[0] == str(torrent.name or "")
+                ]
+            if not target_qb_torrent:
+                # 确认不在下载器里了：采样记录没有保留意义
                 logger.info(f"种子 {torrent.name} 在QB中已不存在，清理相关记录")
                 BrushTorrent.delete().where(BrushTorrent.torrent == torrent).execute()
                 continue
@@ -1560,14 +1612,20 @@ class QBTorrentService():
         """
         cfg = self._config.brush
         allowed = list(cfg.promotions or [])
-        if not allowed:
+        sites_cfg = list(self._config.sites or [])
+        if not allowed and not any((getattr(s, "options", None) or {}).get("promotions") for s in sites_cfg):
+            # 全局和站点都没配白名单：没有「允许的促销」这个概念，不做复核也不删种
             return 0
         # 勾了「不限制」= 什么促销都接受，就没有「不再免费」这个概念，只刷新标记、绝不删种
         allow_all = "all" in allowed
-        site_map = {str(getattr(s, "name", "") or ""): s for s in (self._config.sites or [])}
+        site_map = {str(getattr(s, "name", "") or ""): s for s in sites_cfg}
         clients = {}
         keep = self._keep_tokens()
         count = 0
+        # 每站的促销白名单：站点自己配了就用站点的（和选种/加种前复核同一份策略），
+        # 不能拿全局白名单去判——站点配了「2X 也下」的话，全局没勾 2X 会把刚加进来的种误删。
+        site_promos: Dict[str, list] = {}
+        site_allow_all: Dict[str, bool] = {}
         for qb in self._qbs:
             for torrent in qb.torrents:
                 if torrent.completed:
@@ -1578,6 +1636,15 @@ class QBTorrentService():
                 site = site_map.get(str(getattr(torrent, "site", "") or ""))
                 if site is None or not getattr(torrent, "torrent_id", None):
                     continue
+                if site.name not in site_promos:
+                    promos = self._promo_allowed_of(site)
+                    site_promos[site.name] = promos
+                    site_allow_all[site.name] = "all" in promos
+                allowed_site = site_promos[site.name]
+                if not allowed_site and not allow_all:
+                    # 该站没有可用白名单：判不了「是否仍免费」，按不动处理
+                    continue
+                keep_this_site = allow_all or site_allow_all[site.name]
                 client = clients.get(site.name)
                 if client is None:
                     try:
@@ -1596,8 +1663,11 @@ class QBTorrentService():
                 if promo is None:
                     # 详情页没取到（网络/解析问题），不下结论，避免误删
                     continue
-                self._set_day_promo(torrent.hash, torrent.site, allow_all or promo in allowed)
-                if allow_all or promo in allowed:
+                self._set_day_promo(
+                    torrent.hash, torrent.site,
+                    keep_this_site or promo in allowed_site,
+                )
+                if keep_this_site or promo in allowed_site:
                     continue
                 # 其余情况（none / half_down / 2x 等）都视为不再免费
                 logger.info(
@@ -2281,16 +2351,10 @@ class BrushService():
                 )
             return []
 
-        # 每个站点各自的策略
+        # 每个站点各自的策略（站点 options 优先，没写跟随全局）
         policies: dict = {}
         for site in self._config.sites or []:
-            opts = site.options or {}
-            promotions = opts.get("promotions") or cfg.promotions
-            exclude_hr = opts.get("exclude_hr", cfg.exclude_hr)
-            if exclude_hr is None:
-                exclude_hr = cfg.exclude_hr
-            min_free_hours = opts.get("min_free_hours", cfg.min_free_hours)
-            policies[site.name] = (promotions, bool(exclude_hr), float(min_free_hours))
+            policies[site.name] = site_filter_policy(site, cfg)
 
         # 没有配置的站点用全局策略
         fallback = (cfg.promotions, bool(cfg.exclude_hr), float(cfg.min_free_hours))
@@ -2306,6 +2370,8 @@ class BrushService():
         free_by_site = self._free_space_by_site(free_map)
         free_bytes = int(self.qb_free_space_size or 0)
         min_free_bytes = int(getattr(cfg, "min_disk_space", 0) or 0)
+        # 站点绑定的下载器自己已经跑满：只跳过这个站，不整轮停
+        speed_blocked = self._speed_blocked_sites()
 
         # 站点每日加种配额：进候选池前先把每个站「今天还剩几个名额」算出来。
         # 名额为 0 的站点整站在本轮跳过 —— 不去请求详情页、不占下载位、也不参与轮值，
@@ -2339,6 +2405,10 @@ class BrushService():
             # 失败退避：上一轮加种失败过的候选，短期内不再重试，避免反复烧站点下载额度
             if self._in_backoff(row.site, row.torrent_id):
                 return False, "失败退避中"
+            # 该站绑定的下载器已经跑满：先不加，等它腾出带宽
+            if str(row.site) in speed_blocked:
+                logger.debug(f"站点下载器速度已达闸门: {row.site} {speed_blocked[str(row.site)]}")
+                return False, "下载器速度已达闸门"
             # 选种增强：包含/排除正则、体积区间、做种人数区间、发布时间区间
             ok, why = self._pass_extra_filters(row)
             if not ok:
@@ -2513,10 +2583,7 @@ class BrushService():
 
     def _promo_allowed_of(self, site: SiteModel) -> list:
         """站点自己配了促销勾选就用站点的，没配就跟随全局刷流设置。"""
-        cfg = self._config.brush
-        opts = site.options or {}
-        promos = opts.get("promotions") or cfg.promotions
-        return [str(p) for p in (promos or []) if str(p).strip()]
+        return site_filter_policy(site, self._config.brush)[0]
 
     def _sync_db_promotion(self, torrent: Torrent, promo: str) -> None:
         """详情页判定和库里存的不一致时，以详情页为准把库里的旧值改掉。"""
@@ -3062,39 +3129,90 @@ class BrushService():
         except Exception as e:
             logger.warning(f"写刷流诊断报告失败（不影响刷流）: {e}")
 
-    def _speed_gate(self) -> str:
-        """下载器全局速度闸：返回拦截原因，空串表示放行。
-
-        判定的是 qB 当前的实时下行/上行，不是单种速度：线已经跑满时再加新种，
-        只会把带宽摊薄到老种上，两边都进不了做种。
-        """
+    def _speed_limits(self) -> tuple:
+        """(下行闸门, 上行闸门)，单位 MiB/s；两个都是 0 表示关闭。"""
         try:
             max_dl = float(getattr(self._config.brush, "max_global_dl_speed", 0) or 0)
             max_up = float(getattr(self._config.brush, "max_global_up_speed", 0) or 0)
         except (TypeError, ValueError):
-            return ""
+            return 0.0, 0.0
+        return max(max_dl, 0.0), max(max_up, 0.0)
+
+    def _speed_statuses(self) -> Dict[int, tuple]:
+        """{id(下载器): (下行 MiB/s, 上行 MiB/s)}，每个下载器只读一次。
+
+        站点可以各绑自己的下载器，所以速度闸不能只看主下载器：
+        A 站绑的盘已经跑满、B 站绑的盘还很空时，应该只挡 A 站。
+        """
+        out: Dict[int, tuple] = {}
+        for qb in self._qbs or []:
+            try:
+                status = qb.status
+            except Exception as e:  # noqa: BLE001
+                logger.debug(f"读取下载器全局速度失败（按未知处理）: {e}")
+                continue
+            dl = float(getattr(status, "dlspeed", 0) or 0) / 1024 / 1024
+            up = float(getattr(status, "upspeed", 0) or 0) / 1024 / 1024
+            out[id(qb)] = (dl, up)
+        return out
+
+    def _speed_gate(self, statuses: Optional[Dict[int, tuple]] = None) -> str:
+        """下载器全局速度闸：返回拦截原因，空串表示放行。
+
+        判定的是 qB 当前的实时下行/上行，不是单种速度：线已经跑满时再加新种，
+        只会把带宽摊薄到老种上，两边都进不了做种。
+
+        多个下载器时，只有「全部下载器都到了闸门」才整轮停；
+        只有部分下载器跑满的情况，由 _speed_blocked_sites() 按站点各自拦。
+        """
+        max_dl, max_up = self._speed_limits()
         if max_dl <= 0 and max_up <= 0:
             return ""
-        if not self._qb:
+        if statuses is None:
+            statuses = self._speed_statuses()
+        if not statuses:
             return ""
-        try:
-            status = self._qb.status
-        except Exception as e:  # noqa: BLE001
-            logger.warning(f"读取下载器全局速度失败，速度闸放行: {e}")
-            return ""
-        dl = float(getattr(status, "dlspeed", 0) or 0) / 1024 / 1024
-        up = float(getattr(status, "upspeed", 0) or 0) / 1024 / 1024
-        if max_dl > 0 and dl >= max_dl:
-            return f"下载速度 {dl:.1f} MiB/s 已达闸门 {max_dl:g} MiB/s，本轮不加种"
-        if max_up > 0 and up >= max_up:
-            return f"上传速度 {up:.1f} MiB/s 已达闸门 {max_up:g} MiB/s，本轮不加种"
-        return ""
+        hits = []
+        for dl, up in statuses.values():
+            # 每台下载器只要有一个方向到闸门就算「这台跑满」；有一台没满就整轮继续
+            hit_dl = max_dl > 0 and dl >= max_dl
+            hit_up = max_up > 0 and up >= max_up
+            if not hit_dl and not hit_up:
+                return ""
+            if hit_dl:
+                hits.append(("下载", dl, max_dl))
+            if hit_up:
+                hits.append(("上传", up, max_up))
+        kind, value, limit = max(hits, key=lambda x: (x[1] / x[2]) if x[2] else 0)
+        return f"{kind}速度 {value:.1f} MiB/s 已达闸门 {limit:g} MiB/s，本轮不加种"
+
+    def _speed_blocked_sites(self, statuses: Optional[Dict[int, tuple]] = None) -> Dict[str, str]:
+        """{站点名: 拦截原因}：该站绑定的下载器自己已经跑满的情况。"""
+        max_dl, max_up = self._speed_limits()
+        if max_dl <= 0 and max_up <= 0:
+            return {}
+        if statuses is None:
+            statuses = self._speed_statuses()
+        if not statuses:
+            return {}
+        out: Dict[str, str] = {}
+        for site in self._config.sites or []:
+            qb = self._qb_for_site(site)
+            stat = statuses.get(id(qb)) if qb is not None else None
+            if not stat:
+                continue
+            dl, up = stat
+            if max_dl > 0 and dl >= max_dl:
+                out[site.name] = f"下载器下载速度 {dl:.1f} MiB/s 已达闸门 {max_dl:g} MiB/s"
+            elif max_up > 0 and up >= max_up:
+                out[site.name] = f"下载器上传速度 {up:.1f} MiB/s 已达闸门 {max_up:g} MiB/s"
+        return out
 
     def _hourly_add_usage(self) -> tuple:
         """最近一小时刷流加了多少个种子，返回 (已用, 上限)；上限 0 表示关闭。
 
-        只算刷流加的种（torrent.brushed=1）：手动「同步 qB 种子」补记的 seedmeta
-        不算数，否则同步一次就能把这一小时的上限吃满、后面全被挡住。
+        以加种流水（只增表）为口径：手动「同步 qB 种子」不写流水，不会把这一小时
+        的上限瞬间吃满；删种也不退名额，删了再加绕不过闸门。
         """
         try:
             limit = int(getattr(self._config.brush, "max_add_per_hour", 0) or 0)
@@ -3122,7 +3240,7 @@ class BrushService():
         return site_daily_limits(self._config)
 
     def _daily_add_used(self, names: Optional[List[str]] = None) -> Dict[str, int]:
-        """近 24 小时每个站点加种成功了几颗，口径与每小时闸一致（以 seedmeta 为准）。"""
+        """近 24 小时每个站点加种成功了几颗，口径与每小时闸一致（只增流水 BrushAddLog）。"""
         return site_daily_used(names, self.DAILY_WINDOW)
 
     @staticmethod
@@ -3193,7 +3311,9 @@ class BrushService():
 
         # 下载器速度闸：当前下行/上行已经贴近线速时不再加种，
         # 否则新种会和老种抢带宽，两边都下不快（盒子被限速、家宽跑满时最常见）。
-        gate = self._speed_gate()
+        # 多下载器时这里只判「全都跑满」，部分跑满的下载器由选种时按站点各自拦。
+        speed_statuses = self._speed_statuses()
+        gate = self._speed_gate(speed_statuses)
         if gate:
             logger.info(gate)
             self.last_stats = {"candidates": 0, "filtered": 0, "added": 0, "reasons": {}}
@@ -3341,16 +3461,21 @@ def purge_old_records(days_keep_samples: int = 7, days_keep_daydl: int = 30,
     连带每周 VACUUM 都要整库重写一遍。这里改成按周期独立跑，跟删种开关无关。
 
     - brushtorrent：种子状态采样，只留最近 7 天（仪表盘趋势图够用）
+    - qbstatus：下载器状态采样（每 15 秒一条），只留最近 7 天，界面只读最新一条
     - torrentdaydl：每日下载流水，只留最近 30 天
     - torrent：免费期已过 3 天、且从来没进过下载器的候选，选种时只会被判「免费时间不足」，
       属于纯噪音，删掉；brushed=1 的行是刷过流的记录，一律不动
     - brushdelrecord：仪表盘「删种记录」，只留最近 30 天（手动清空按钮仍然在）。
       这张表纯展示用，删掉旧记录不影响 qB 里的种子、统计和加种计数
     - brushaddlog：加种流水，只留最近 7 天（配额只看 24 小时 / 1 小时，留 7 天足够排障）
+    - brushfailrecord：加种失败退避记录，超过 30 天已经不可能还在退避窗口里
 
     保留天数传 0 或负数表示「这条不清理」，避免手误传 0 变成「全删」。
     """
-    out = {"brushtorrent": 0, "torrentdaydl": 0, "torrent": 0, "brushdelrecord": 0, "brushaddlog": 0}
+    out = {
+        "brushtorrent": 0, "qbstatus": 0, "torrentdaydl": 0, "torrent": 0,
+        "brushdelrecord": 0, "brushaddlog": 0, "brushfailrecord": 0,
+    }
     now = datetime.now()
     try:
         if days_keep_samples > 0:
@@ -3359,6 +3484,13 @@ def purge_old_records(days_keep_samples: int = 7, days_keep_daydl: int = 30,
             ).execute()
     except Exception as e:  # noqa: BLE001
         logger.warning(f"清理 brushtorrent 历史失败（跳过）: {e}")
+    try:
+        if days_keep_samples > 0:
+            out["qbstatus"] = QBStatus.delete().where(
+                QBStatus.created_time < (now - timedelta(days=days_keep_samples))
+            ).execute()
+    except Exception as e:  # noqa: BLE001
+        logger.warning(f"清理 qbstatus 历史失败（跳过）: {e}")
     try:
         if days_keep_daydl > 0:
             cutoff_day = (now - timedelta(days=days_keep_daydl)).strftime("%Y-%m-%d")
@@ -3389,12 +3521,20 @@ def purge_old_records(days_keep_samples: int = 7, days_keep_daydl: int = 30,
         ).execute()
     except Exception as e:  # noqa: BLE001
         logger.warning(f"清理加种流水历史失败（跳过）: {e}")
+    try:
+        if days_keep_delrec > 0:
+            out["brushfailrecord"] = BrushFailRecord.delete().where(
+                BrushFailRecord.created_time < (now - timedelta(days=days_keep_delrec))
+            ).execute()
+    except Exception as e:  # noqa: BLE001
+        logger.warning(f"清理加种失败记录历史失败（跳过）: {e}")
     total = sum(out.values())
     if total:
         logger.info(
-            f"历史数据清理完成：采样 {out['brushtorrent']} 条、当日流水 {out['torrentdaydl']} 条、"
-            f"过期未用候选 {out['torrent']} 条、删种记录 {out['brushdelrecord']} 条、"
-            f"加种流水 {out['brushaddlog']} 条，共 {total} 条"
+            f"历史数据清理完成：采样 {out['brushtorrent']} 条、下载器状态 {out['qbstatus']} 条、"
+            f"当日流水 {out['torrentdaydl']} 条、过期未用候选 {out['torrent']} 条、"
+            f"删种记录 {out['brushdelrecord']} 条、加种流水 {out['brushaddlog']} 条、"
+            f"失败记录 {out['brushfailrecord']} 条，共 {total} 条"
         )
     return out
 

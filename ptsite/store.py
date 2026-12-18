@@ -235,14 +235,31 @@ def has_icon(domain: str) -> bool:
 
 
 def cleanup(days: int = 90) -> int:
-    """清掉过老的快照，避免表无限膨胀；每站最近一条永远保留。"""
+    """清掉过老的快照，避免表无限膨胀；每站最近一条永远保留。
+
+    1.4.8 之前这里直接按日期删，把「90 天没刷新过的站」唯一一条快照也删了，
+    站点页会整块变空——所以删除时要排除每站最新那条。
+    """
     if days <= 0:
         return 0
     from datetime import timedelta
 
+    from peewee import fn
+
     keep_after = (datetime.now() - timedelta(days=days)).strftime("%Y-%m-%d")
     try:
-        return SiteUserData.delete().where(SiteUserData.updated_day < keep_after).execute()
+        newest_per_site = (
+            SiteUserData.select(fn.MAX(SiteUserData.id))
+            .group_by(SiteUserData.domain)
+        )
+        return (
+            SiteUserData.delete()
+            .where(
+                (SiteUserData.updated_day < keep_after)
+                & (SiteUserData.id.not_in(newest_per_site))
+            )
+            .execute()
+        )
     except Exception as e:
         logger.warning(f"清理站点历史快照失败：{e}")
         return 0
