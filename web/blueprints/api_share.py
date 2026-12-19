@@ -45,11 +45,12 @@ SHARE_API = (os.environ.get("PTBRUSH_SHARE_API") or "https://share.133132131.xyz
 TIMEOUT = 12
 MINE_LIMIT = 30
 
-# 允许出现在分享包里的键：套餐分组 + 合并分组成员 + 站点体积配额
+# 允许出现在分享包里的键：套餐分组 + 合并分组成员
+# （站点体积配额已经在 GROUPS 里了，不要再单独 append，否则重复）
 SHARED_KEYS: List[str] = [key for key, _ in GROUPS if key not in MERGED_KEYS]
 for _members in MERGED_KEYS.values():
     SHARED_KEYS.extend(_members)
-SHARED_KEYS.append("site_quota")
+SHARED_KEYS = list(dict.fromkeys(SHARED_KEYS))
 SHARED_KEY_SET = set(SHARED_KEYS)
 
 
@@ -119,6 +120,8 @@ def _check_share_values(picked: Dict[str, Any]) -> None:
         ("min_free_hours", "免费剩余不足", 0, 720),
         ("max_downloading_torrents", "下载位", 0, 100),
         ("max_no_activate_time", "无活跃时间", 0, 10080),
+        # 默认站点体积配额（GiB）：站点侧同样是 0 ~ 1000000
+        ("site_quota", "默认站点体积配额", 0, 1000000),
     ]
     for key, label, low, high in simple:
         if key not in picked:
@@ -244,7 +247,11 @@ def _clean_site(raw: Any) -> str:
 
 
 def _with_quota_row(result: Dict[str, Any], brush: Dict[str, Any], config: PTBrushConfig) -> Dict[str, Any]:
-    """站点体积配额不在套餐分组里（内置套餐不含它），单独补一行预览，免得悄悄改了。"""
+    """站点体积配额在预览里补一行，免得悄悄改了。
+
+    1.4.11 起 site_quota 进了 GROUPS，preview_preset 已经会算这一行，
+    这里只在结果里没有它的时候补（apply_preset 返回的是统计值，没有 items）。
+    """
     if "site_quota" not in brush:
         return result
     try:
@@ -255,8 +262,9 @@ def _with_quota_row(result: Dict[str, Any], brush: Dict[str, Any], config: PTBru
     if abs(current - target) < 1e-9:
         return result
     fmt = lambda v: "不限制" if v <= 0 else "%g GiB" % v
-    # apply_preset 返回的是「应用结果」，只有 changed/total，没有逐项 items
     if isinstance(result.get("items"), list):
+        if any(str(i.get("key") or "") == "site_quota" for i in result["items"]):
+            return result
         result["items"].append(
             {"key": "site_quota", "label": "默认站点体积配额", "current": fmt(current), "target": fmt(target)}
         )

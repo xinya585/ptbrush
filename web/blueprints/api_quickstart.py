@@ -142,10 +142,13 @@ def api_custom_preset_import(slot):
     if not isinstance(raw, dict):
         return jsonify({"error": "文件里没有刷流参数"}), 400
     allowed = set(snapshot_current_brush().keys())
-    missing = sorted(allowed - set(raw.keys()))
+    # 默认站点体积配额是后加的键：老套餐文件没有它也要能导入，缺省按 0（不限制）
+    required = allowed - {"site_quota"}
+    missing = sorted(required - set(raw.keys()))
     if missing:
         return jsonify({"error": f"文件缺少 {len(missing)} 项刷流参数，无法导入"}), 400
-    brush = {key: raw[key] for key in allowed}
+    brush = {key: raw[key] for key in allowed if key in raw}
+    brush.setdefault("site_quota", 0)
     try:
         BrushConfig.model_validate(brush)
     except Exception as exc:  # noqa: BLE001

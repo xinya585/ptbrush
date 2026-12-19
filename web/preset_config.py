@@ -20,6 +20,8 @@ GROUPS: List[Tuple[str, str]] = [
     ("promotions", "促销范围"),
     ("exclude_hr", "排除 H&R"),
     ("min_free_hours", "免费剩余不足"),
+    # 默认站点体积配额：站点配置里没单独设上限的站按它算，0 = 不限制
+    ("site_quota", "默认站点体积配额"),
     ("size", "种子体积范围"),
     ("seeder", "做种人数范围"),
     ("pubtime", "发布时间范围"),
@@ -64,6 +66,7 @@ _NUMBER_KEYS = {
     "max_no_activate_time", "free_end_delete_minutes", "seed_time",
     "hr_seed_time", "seed_ratio", "brush_interval", "check_interval",
     "add_timeout_hours", "fetch_max_sleep_minutes", "max_add_per_hour",
+    "site_quota",
 }
 _SPEED_KEYS = {"download_speed_min", "slow_delete_speed", "slow_up_delete_speed"}
 _BOOL_KEYS = {"exclude_hr", "slow_up_delete_enabled"}
@@ -116,6 +119,8 @@ def _fmt_value(key: str, value: Any) -> str:
         return _fmt_bool(value)
     if key == "min_free_hours":
         return "不限制" if int(value or 0) <= 0 else f"{_num(value)} 小时"
+    if key == "site_quota":
+        return "不限制" if float(value or 0) <= 0 else f"{_num(value)} GiB"
     if key == "size":
         return f"{value} GiB" if str(value or "").strip() else "不限制"
     if key == "seeder":
@@ -222,6 +227,7 @@ def _current_raw(config: PTBrushConfig) -> Dict[str, Any]:
         "promotions": list(b.promotions or []),
         "exclude_hr": bool(b.exclude_hr),
         "min_free_hours": int(b.min_free_hours or 0),
+        "site_quota": float(b.site_quota or 0),
         "size": b.size or "",
         "seeder": b.seeder or "",
         "pubtime": b.pubtime or "",
