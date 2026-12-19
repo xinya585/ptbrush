@@ -1602,6 +1602,10 @@ class QBTorrentService():
         except Exception as e:  # noqa: BLE001
             logger.warning(f"记录当日促销状态失败: {e}")
 
+    def _promo_allowed_of(self, site: SiteModel) -> list:
+        """站点自己配了促销勾选就用站点的，没配就跟随全局刷流设置。"""
+        return site_filter_policy(site, self._config.brush)[0]
+
     def verify_free_status(self) -> int:
         """
         促销复核：在下的种子每轮向站点详情页确认是否仍然免费。
