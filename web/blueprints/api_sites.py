@@ -31,6 +31,7 @@ from ptsite import store as site_store_db
 from ptsite.profile import clear_cache, fetch_site_icon, fetch_site_profile, fetch_sites_overview, human_bytes
 from web.auth import login_required
 from web.config_io import atomic_write, read_raw
+from web.config_serializer import mask
 
 from web.site_store import (
     SiteStoreError,
@@ -149,13 +150,16 @@ def _site_payload(site, snapshot=None, statistic=None) -> dict:
         "site_used_gb": _site_used_gb().get(site.name),
         # 近 24 小时本站已加种数（和刷流闸同一张 seedmeta 表，口径一致）
         "daily_add_used": int(daily_used.get(site.name, 0)),
-        # 内网自用，凭据直接明文回显，方便核对和复制
-        "cookie": site.cookie or "",
-        "api_key": site.api_key or "",
-        "token": getattr(site, "token", "") or "",
-        "headers": secret_headers,
+        # 凭据不在列表接口里回显：列表接口会被日志、截图、浏览器缓存带走，
+        # 公网映射时等于把整站 Cookie 摊在明面上。这里只报「有没有」，
+        # 明文走 GET /api/sites/<key>/secret，编辑框打开时才按需取一次。
+        "cookie": "",
+        "api_key": "",
+        "token": "",
+        "headers": [{"key": h["key"], "value": mask(h["value"])} for h in secret_headers],
         "has_cookie": bool(site.cookie),
         "has_api_key": bool(site.api_key),
+        "has_token": bool(getattr(site, "token", "") or ""),
         # ---- 运行数据（来自 SQLite，按 domain 关联）----
         "username": snap.get("username", ""),
         "user_level": snap.get("user_level", ""),
@@ -614,6 +618,38 @@ def sites_refresh(key: str):
         return _bad_request("刷新失败", 500)
     logger.info(f"已刷新站点：{data['name']}（{data['status']}｜{data.get('message') or '正常'}）")
     return jsonify({"ok": True, "site": data})
+
+
+@api_sites_bp.route("/api/sites/<path:key>/secret", methods=["GET"])
+@login_required
+def sites_secret(key: str):
+    """按需回显单个站点的明文凭据。
+
+    列表接口只回「有没有设置」，明文放在这里单独取：编辑框打开时取一次，
+    页面其它地方（卡片、日志、截图、浏览器缓存）都看不到 Cookie。
+    """
+    site = _find_site(key)
+    if site is None:
+        return _bad_request(f"没有找到站点：{key}", 404)
+    headers = []
+    for h in site.headers or []:
+        hkey = getattr(h, "key", "") or (h.get("key") if isinstance(h, dict) else "")
+        if not hkey:
+            continue
+        hval = getattr(h, "value", "") or (h.get("value") if isinstance(h, dict) else "") or ""
+        headers.append({"key": hkey, "value": hval})
+    logger.info(f"查看站点凭据：{site.name}")
+    resp = jsonify({
+        "ok": True,
+        "name": site.name,
+        "cookie": site.cookie or "",
+        "api_key": getattr(site, "api_key", "") or "",
+        "token": getattr(site, "token", "") or "",
+        "headers": headers,
+    })
+    # 明文凭据不进浏览器缓存、不落代理日志
+    resp.headers["Cache-Control"] = "no-store"
+    return resp
 
 
 @api_sites_bp.route("/api/sites/test", methods=["POST"])

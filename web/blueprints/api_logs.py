@@ -77,6 +77,25 @@ def _int_arg(name: str, default: int, low: int, high: int) -> int:
     return max(low, min(high, value))
 
 
+def _read_or_fallback(path: Path):
+    """读日志内容；如果选中的轮转文件刚好被磁盘清理删掉，退到还在的最新一份。
+
+    每日 03:40 的清理任务会删三天前的轮转日志，理论上正好点在用户翻旧日志的那一瞬间，
+    直接 open 会抛 FileNotFoundError 变成 500，这里兜一层，最差返回空内容也不报错。
+    """
+    try:
+        return path, _tail_text(path)
+    except OSError:
+        for p in _log_files():
+            if p == path:
+                continue
+            try:
+                return p, _tail_text(p)
+            except OSError:
+                continue
+    return None, ""
+
+
 @api_logs_bp.route("/api/logs", methods=["GET"])
 @login_required
 def get_logs():
@@ -94,7 +113,15 @@ def get_logs():
     level = (request.args.get("level") or "").strip().upper()
     keyword = (request.args.get("q") or "").strip().lower()
 
-    text = _tail_text(path)
+    path, text = _read_or_fallback(path)
+    if path is None:
+        return jsonify({
+            "rows": [],
+            "count": 0,
+            "file": "",
+            "files": [{"name": p.name} for p in _log_files()],
+            "message": "这个日志刚被磁盘清理删掉，换一份再看",
+        })
     all_rows = []
     for line in text.splitlines():
         if not line.strip():

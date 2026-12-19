@@ -717,7 +717,7 @@ export default defineComponent({
                     <div class="brush-deletions-head">
                         <span>删种记录 · 最近 {{ deletions.length }} 条</span>
                         <div style="display:flex;align-items:center;gap:12px;">
-                            <span class="brush-deletions-tip">删除时种子和已下载的文件一起清掉</span>
+                            <span class="brush-deletions-tip">删除时种子和已下载的文件一起清掉；记录保留 30 天，每天 03:20 / 15:20 自动清理</span>
                             <el-button size="small" plain :loading="clearDelLoading" @click="clearDeletions">清空记录</el-button>
                         </div>
                     </div>

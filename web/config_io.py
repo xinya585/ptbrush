@@ -92,6 +92,12 @@ def merge_with_mask(old: Dict[str, Any], new: Dict[str, Any]) -> Dict[str, Any]:
 
     # sites[i].cookie 和 headers[j].value
     new_sites = list(merged.get("sites") or [])
+    # 刷流配置页只提交刷流字段时可能完全不带 sites（或带空数组）。
+    # 站点增删改走独立的「站点配置」接口，这里空列表绝不能当成「删除全部站点」，
+    # 否则一次只改刷流参数的保存就会把 [[sites]] 整段抹掉。
+    if not new_sites:
+        merged["sites"] = list(old.get("sites") or [])
+        new_sites = list(merged["sites"])
     merged_sites = []
     for i, site in enumerate(new_sites):
         site = dict(site)
@@ -138,7 +144,17 @@ def merge_with_mask(old: Dict[str, Any], new: Dict[str, Any]) -> Dict[str, Any]:
         old_options = dict(old_site.get("options") or {})
         new_options = dict(site.get("options") or {})
         merged_options = dict(old_options)
-        merged_options.update({k: v for k, v in new_options.items() if v not in (None, "")})
+        for k, v in new_options.items():
+            if v is None or v == "":
+                # rss_url 是界面上的输入框：用户把它清空，意思就是「这站不再用 RSS」，
+                # 必须真的删掉这个键。以前空值统一忽略，清空后再保存又会被老值写回来，
+                # 站点列表里看不出区别、实际仍在按 RSS 抓种。
+                if k == "rss_url":
+                    merged_options.pop(k, None)
+                # 其余适配器参数（pages / request_interval / user_agent …）留空表示「界面上没填」，
+                # 不能拿空值把手工写在 toml 里的值抹掉
+                continue
+            merged_options[k] = v
         site["options"] = merged_options
 
         new_headers = []

@@ -101,6 +101,9 @@ class RssSpider(BaseSiteSpider):
     # ---------------- 抓取 ---------------------------
 
     def free_torrents(self) -> Generator[Torrent, Torrent, Torrent]:
+        # 只有真的拉到并解析成功至少一份 RSS，才允许调用方覆盖轮次记录；
+        # 全部请求/解析失败时保持 False，避免「一次网络抖动」把上一轮候选清空。
+        self.rss_round_ok = False
         for url in self.rss_urls:
             logger.info(f"[{self.site_name}] 拉取 RSS：{url}")
             try:
@@ -116,6 +119,7 @@ class RssSpider(BaseSiteSpider):
 
             items = [node for node in root.iter() if node.tag.split("}")[-1].lower() == "item"]
             logger.info(f"[{self.site_name}] RSS 共 {len(items)} 条")
+            self.rss_round_ok = True
             for item in items:
                 try:
                     torrent = self._parse_item(item)

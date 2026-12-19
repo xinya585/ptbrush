@@ -256,6 +256,23 @@ class TorrentFetch:
         )
 
     @property
+    def rss_round_ok(self) -> bool:
+        """本轮 RSS 是否真的拿到了列表（仅 RSS 站点有意义）。
+
+        限流、解析失败、全部请求失败时适配器会把它置 False：调用方必须保留
+        上一轮的条目，不能拿空结果覆盖，否则一次抖动就会让该站一整个周期没有候选。
+        非 RSS 适配器没有这个属性，默认 True。
+        """
+        return bool(getattr(self._spider, "rss_round_ok", True))
+
+    def set_skip_detail_ids(self, ids) -> None:
+        """告诉适配器哪些种子已经刷过，不必再读详情页（只为省站点请求量）。"""
+        try:
+            self._spider.skip_detail_ids = {str(i) for i in (ids or []) if str(i).strip()}
+        except Exception:  # noqa: BLE001
+            pass
+
+    @property
     def free_torrents(self) -> Generator[Any, Any, Any]:
         """
         逐条产出种子。

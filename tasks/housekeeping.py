@@ -1,0 +1,172 @@
+#!/usr/bin/env python
+# -*- encoding: utf-8 -*-
+"""磁盘自清理：运行日志 / 海报缓存 / 备份包 / 站点库快照，外加 WAL 检查点。
+
+这些都挂在 data 目录下，而且天生"只增不减"，只是长胖的速度差很多：
+日志约 60MB/天（10MB 一滚，实测 4 小时一个），备份包约 25MB/次，海报缓存几十 KB/次，
+站点库快照 10KB 级。分开各占一个调度槽没意义，统一放进每天 03:40 的一个任务里，
+跑完汇总成一行日志，既能兜住 loguru 自己的 retention，也不依赖某个业务任务有没有在跑。
+
+阈值是按容器里的实测体积估的（db 111MB、日志单个 9.6MB、海报 62 个文件 2.4MB）：
+- 日志 3 天            ≈ 18 个文件 / 170MB，够覆盖一个周末的排障窗口
+- 海报缓存 30 天 / 200MB 上限，正常永远碰不到上限，只是防它哪天被刷爆
+- 备份包 14 天 / 至少留 1 份，和 api_backup.KEEP_BACKUPS 一起把上限卡在 ~125MB
+- 站点库快照留最近 10 份，纯属别让目录无限长
+- WAL 超过 32MB 就截断（实测涨到过 40MB），省下这块虚占
+"""
+import time
+from datetime import datetime
+from pathlib import Path
+from typing import Dict
+
+from loguru import logger
+
+from db import database
+from paths import data_dir
+
+# 日志：跟 main.py 里 loguru 的 retention 保持一致，这里只是兜底（日志不再轮转时也能清）
+LOG_KEEP_DAYS = 3
+# 海报缓存（cache/poster/*.img）：30 天没被再访问过就删，另设总量上限
+POSTER_KEEP_DAYS = 30
+POSTER_MAX_MB = 200
+# 备份包（backups/*.zip）：14 天过期，但至少留最新一份，避免用户一份备份都没有
+BACKUP_KEEP_DAYS = 14
+BACKUP_MIN_KEEP = 1
+# 站点库快照（predessert/snapshots/*.json）：留最近 10 份
+SNAPSHOT_KEEP = 10
+# SQLite WAL：超过这个体积就做一次 TRUNCATE 检查点
+WAL_TRIGGER_MB = 32
+
+
+def _mb(size: int) -> float:
+    return round(size / 1024 / 1024, 1)
+
+
+def _older_than(path: Path, days: int) -> bool:
+    try:
+        return (time.time() - path.stat().st_mtime) > days * 86400
+    except OSError:
+        return False
+
+
+def _unlink(path: Path) -> int:
+    """删一个文件，返回释放的字节数；失败只记日志不抛，别让一个坏文件挡住整轮清理。"""
+    try:
+        size = path.stat().st_size
+        path.unlink()
+        return size
+    except OSError as e:
+        logger.warning(f"清理 {path.name} 失败: {e}")
+        return 0
+
+
+def purge_logs(keep_days: int = LOG_KEEP_DAYS) -> Dict[str, float]:
+    """清掉过期的轮转日志；正在写的 ptbrush.log 永远不动。"""
+    freed, count = 0, 0
+    for p in data_dir().glob("ptbrush*.log*"):
+        if p.name == "ptbrush.log" or not p.is_file():
+            continue
+        if _older_than(p, keep_days):
+            size = _unlink(p)
+            if size:
+                freed += size
+                count += 1
+    return {"files": count, "mb": _mb(freed)}
+
+
+def purge_poster_cache(keep_days: int = POSTER_KEEP_DAYS, max_mb: int = POSTER_MAX_MB) -> Dict[str, float]:
+    """海报缓存：先按 30 天过期，再按总量上限淘汰最旧的。"""
+    folder = data_dir() / "cache" / "poster"
+    if not folder.exists():
+        return {"files": 0, "mb": 0.0}
+    files = [p for p in folder.glob("*.img") if p.is_file()]
+    freed, count = 0, 0
+    alive = []
+    for p in files:
+        if _older_than(p, keep_days):
+            size = _unlink(p)
+            if size:
+                freed += size
+                count += 1
+        else:
+            alive.append(p)
+
+    total = sum(p.stat().st_size for p in alive if p.exists())
+    if total > max_mb * 1024 * 1024:
+        alive.sort(key=lambda p: p.stat().st_mtime)
+        for p in alive:
+            if total <= max_mb * 1024 * 1024:
+                break
+            size = _unlink(p)
+            total -= size
+            if size:
+                freed += size
+                count += 1
+    return {"files": count, "mb": _mb(freed)}
+
+
+def purge_backups(keep_days: int = BACKUP_KEEP_DAYS, min_keep: int = BACKUP_MIN_KEEP) -> Dict[str, float]:
+    """备份包：过期就删，但至少保留最新的一份。"""
+    folder = data_dir() / "backups"
+    if not folder.exists():
+        return {"files": 0, "mb": 0.0}
+    files = sorted((p for p in folder.glob("*.zip") if p.is_file()),
+                   key=lambda p: p.stat().st_mtime, reverse=True)
+    freed, count = 0, 0
+    for p in files[min_keep:]:
+        if _older_than(p, keep_days):
+            size = _unlink(p)
+            if size:
+                freed += size
+                count += 1
+    return {"files": count, "mb": _mb(freed)}
+
+
+def purge_snapshots(keep: int = SNAPSHOT_KEEP) -> Dict[str, float]:
+    """站点库快照只留最近 N 份（单份 10KB 级，属于防目录无限长）。"""
+    folder = data_dir() / "predessert" / "snapshots"
+    if not folder.exists():
+        return {"files": 0, "mb": 0.0}
+    files = sorted((p for p in folder.glob("*.json") if p.is_file()),
+                   key=lambda p: p.stat().st_mtime, reverse=True)
+    freed, count = 0, 0
+    for p in files[keep:]:
+        size = _unlink(p)
+        if size:
+            freed += size
+            count += 1
+    return {"files": count, "mb": _mb(freed)}
+
+
+def checkpoint_wal(trigger_mb: int = WAL_TRIGGER_MB) -> bool:
+    """WAL 涨过 32MB 就做一次 TRUNCATE 检查点，把文件收回去。"""
+    wal = data_dir() / "ptbrush.db-wal"
+    try:
+        if not wal.exists() or wal.stat().st_size < trigger_mb * 1024 * 1024:
+            return False
+        database.execute_sql("PRAGMA wal_checkpoint(TRUNCATE);")
+        return True
+    except Exception as e:  # noqa: BLE001
+        logger.warning(f"WAL 检查点失败（下次再试）: {e}")
+        return False
+
+
+def purge_stale_files() -> Dict[str, Dict[str, float]]:
+    """每日清理入口：日志 / 海报缓存 / 备份包 / 站点库快照 + WAL 检查点。"""
+    started = datetime.now()
+    result = {
+        "logs": purge_logs(),
+        "poster_cache": purge_poster_cache(),
+        "backups": purge_backups(),
+        "snapshots": purge_snapshots(),
+    }
+    wal_done = checkpoint_wal()
+    total_files = sum(v["files"] for v in result.values())
+    total_mb = round(sum(v["mb"] for v in result.values()), 1)
+    detail = " / ".join(f"{k} {v['files']}个{v['mb']}MB" for k, v in result.items() if v["files"])
+    logger.info(
+        f"磁盘清理完成（{started.strftime('%H:%M')}）：释放 {total_mb}MB（{total_files} 个文件）"
+        + (f"，{detail}" if detail else "，无过期文件")
+        + ("，WAL 已截断" if wal_done else "")
+    )
+    return result

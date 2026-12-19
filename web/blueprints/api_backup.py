@@ -43,7 +43,7 @@ api_backup_bp = Blueprint("api_backup", __name__)
 BACKUP_PREFIX = "ptbrush-backup"
 MAX_IMPORT_BYTES = 300 * 1024 * 1024     # 上传包上限
 MAX_UNPACK_BYTES = 800 * 1024 * 1024     # 解压后总大小上限
-KEEP_BACKUPS = 10                        # data/backups 里最多留几份
+KEEP_BACKUPS = 5                         # data/backups 里最多留几份（单份 25MB 上下，5 份约 125MB）
 
 
 def _db_path() -> Path:

@@ -1,92 +1,149 @@
-# 刷流配置
+# PTBrush 配置模板
+#
+# 这个文件只在「config.toml 不存在」时复制成 config.toml，用于首次安装。
+# 已有 config.toml 的用户升级时不会被覆盖；老配置里缺少的新字段会按程序默认值补齐，
+# 已经下线的历史键会被自动忽略。所以老用户不需要手动合并这份模板。
+#
+# 下面给的站点示例全部是注释，首次启动不会带着一个填了假 API Key 的站点。
+# 添加站点请在 Web 的「站点配置」里操作，或取消注释后自行填写。
+
+[web]
+# Web 登录密码。留空表示不要求登录（兼容旧版行为），建议安装后立即设置。
+password = ""
+# Flask session 签名 key。留空时程序启动会自动生成并写回 config.toml。
+secret_key = ""
+
+
 [brush]
-# 刷流任务工作时间范围设置
-# 格式说明:
-# - "1-4" 表示每天凌晨1点00分到4点59分工作
-# - "12-18" 表示每天12点00分到18点59分工作
-# - "20-23,0-6" 表示每天20点00分到23点59分以及0点00分到6点59分工作
-# 留空则表示24小时工作
-work_time = ""
-
-
-# 保留最小剩余磁盘空间，剩余空间小于此值时不会添加新的种子
-# 支持以下格式:
-# - 纯数字 (默认单位为B)
-# - "1KiB", "1MiB", "1GiB", "1TiB" 
-# 默认值为 100GiB
+# 保留的最小下载盘剩余空间。支持纯数字（字节）或 "100GiB" 这类写法。
 min_disk_space = "100GiB"
 
-# 位于下载状态的种子数上限，当qb中下载状态种子数大于此值时不会添加新的任务
+# 默认站点体积配额（GiB）：站点配置里没有单独设体积上限时用这个值；0 表示不限制。
+site_quota = 0
+
+# 同时处于下载状态的种子数上限。
 max_downloading_torrents = 5
 
-# 平均速度计算用的时间周期，默认即可，不推荐修改
-upload_cycle = 600  # 平均上传速度计算周期，单位秒，默认600秒即10分钟 
-download_cycle = 1200 # 平均下载速度计算周期，单位秒，默认1200秒即20分钟
+# 未完成种子下载速度低于该值（MiB/s）并持续 download_cycle 秒，就不占下载位；0 关闭。
+download_speed_min = 2.0
 
-# 单个种子的文件大小限制，支持以下格式:
-# - 纯数字 (默认单位为B)
-# - "1KiB", "1MiB", "1GiB", "1TiB"
-# 超过此限制后，会将种子中的部分文件设置为不下载(也就是对大包就行拆包)
-# 0 表示不拆分；一般不需要修改
+# 低速种子持续多少分钟就删；0 关闭。必须短于 download_cycle。
+slow_delete_minutes = 15
+slow_delete_speed = 1.0
 
-# 允许种子最大的连续无活跃(无下载也无上传)时间，超过此时间将会被删除，单位为:分钟，默认0（关闭）
-max_no_activate_time = 0
-
-# 低速上传删种（盒子专用）：独立开关，默认 false。关着时下面两个数字只是草稿。
+# 低速上传删种（盒子专用）。开关关闭时下面两个数字只是草稿。
 slow_up_delete_enabled = false
-# 低速上传持续多少分钟就删（盒子专用）：只判已经下载完成的种子，
-# 上传速度一直低于 slow_up_delete_speed（MB/s）并持续 slow_up_delete_minutes 分钟
-# 就删掉腾保种位。0 表示关闭；H&R 种子不参与这条。
 slow_up_delete_minutes = 0
 slow_up_delete_speed = 0.1
 
-# 只下载这些促销类型的种子（多选，至少选一个）:
-# free = 免费；free_2x = 2X免费；2x = 2X上传；half_down = 50%下载；all = 不限制
-# 默认只挑免费的，下载不计下载量
+# 低速不占位的判定窗口（秒）。建议取刷流间隔的整数倍。
+download_cycle = 1200
+
+# 连续无下载也无上传超过 N 分钟就删；0 关闭。
+max_no_activate_time = 0
+
+# 免费期结束前 N 分钟删除未下完的种子；0 关闭。
+free_end_delete_minutes = 20
+
+# 工作时间范围，例如 "1-4"、"20-23,0-6"；留空表示 24 小时工作。
+work_time = ""
+
+# 允许下载的促销类型：free / free_2x / 2x / half_down / all。
+# 默认只下免费和 2X 免费，下载不计流量。
 promotions = ["free", "free_2x"]
 
-# 是否排除带 H&R（Hit and Run）标记的种子，默认 true
+# 是否排除带 H&R 标记的种子。
 exclude_hr = true
 
-# 免费种子剩余免费时间不足多少小时就不下载，0 表示不限制
+# 免费剩余时间不足 N 小时就不下载；0 不限制。
 min_free_hours = 5
 
-# 多站点轮值（默认关闭，保持老行为）:
-# site_rotate_fetch = true：每个抓种周期只抓一个站，按站点顺序轮流
-# site_rotate_download = true：每一轮挑种按站点轮流分配下载位，避免高分站占满并发位
+# 刷流执行间隔（分钟），最小 5 分钟。
+brush_interval = 10
+
+# 参与刷流的站点（按域名）。留空表示所有已启用站点都参与；
+# target_none = true 表示一个都不刷。
+target_sites = []
+target_none = false
+
+# 多站点轮值。默认关闭，保持老配置行为不变。
 site_rotate_fetch = false
 site_rotate_download = false
 
+# 条件删种：0 表示关闭对应条件。
+seed_time = 12
+hr_seed_time = 72
+seed_ratio = 1.0
 
-# 下载器设置，仅支持 qBittorrent；可以配多个，用别名区分
-# 站点里的 downloader 字段填这里的别名，就表示该站点的种子推给这个下载器；
-# 站点不填（或填的别名不存在）时用第一个，也就是「主下载器」
+# 命中这些 qB 标签或分类的种子不参与任何自动删种，逗号分隔。
+keep_tags = ""
+
+# 条件删种时间窗，格式同 work_time；留空表示全天可删。
+delete_window = ""
+
+# 黑车：下载高、上传极低。默认关闭。
+black_car_enabled = false
+black_car_dl_speed = 5.0
+black_car_up_speed = 0.5
+black_car_minutes = 10
+
+# 慢车：下载和上传都低，纯占位。默认关闭。
+slow_car_enabled = false
+slow_car_dl_speed = 0.5
+slow_car_up_speed = 0.2
+slow_car_minutes = 5
+
+# 添加超时：加入下载器超过 N 小时仍未下完就删；0 关闭。
+add_timeout_hours = 0
+
+# 分享率口径：download = 上传/下载；size = 上传/种子体积。
+ratio_mode = "download"
+
+# 最长休眠：上次成功抓种超过 N 分钟就丢弃本轮种子，避免恢复后一次性涌入；0 关闭。
+fetch_max_sleep_minutes = 0
+
+# 每小时最多加 N 个种子；0 关闭。
+max_add_per_hour = 0
+
+# 新种加种后自动 reannounce，帮助更快抢到 peer。
+auto_reannounce = true
+reannounce_minutes = 5
+
+# 下载器全局速度闸：当前速度高于阈值就本轮不加种；0 关闭。
+max_global_dl_speed = 0
+max_global_up_speed = 0
+
+# 选种增强，留空不启用。size / seeder / pubtime 支持单值或 "10-80" 区间。
+include = ""
+exclude = ""
+size = "1-100"
+seeder = "20"
+pubtime = "60"
+
+# 加种失败后的退避时间（分钟）。
+fail_backoff_minutes = 1440
+
+# qBittorrent 分类名。
+qb_category = "ptbrush"
+
+# 删种与种子状态检查周期（分钟）。
+check_interval = 5
+
+
+# 下载器配置。可以配多个，站点里的 downloader 字段填 alias 来绑定。
 [[downloaders]]
-# 别名：站点绑定下载器时按它匹配，改了别名记得同步改站点
 alias = "默认"
 url = "http://127.0.0.1:8080"
-# 认证方式："password" 使用用户名密码；"api_key" 使用 qBittorrent v5.2.0+ 的 API Key
+# password = 用户名密码；api_key = qBittorrent v5.2.0+ 的 API Key。
 auth_type = "password"
 username = ""
 password = ""
-# qBittorrent API Key，与下方站点 x-api-key 不是同一个东西
 api_key = ""
-# 该下载器的默认保存路径（容器内绝对路径）。
-# 站点编辑里没单独填「保存路径」时，种子就落这个目录；留空则用 qB 分类路径（默认下载目录/_ptbrush）
+# 容器内保存路径；留空使用 qB 分类保存路径。
 save_path = "/downloads"
 
-# 第二个下载器示例（用不到可以整段删掉）
-# [[downloaders]]
-# alias = "备用qB"
-# url = "http://127.0.0.1:8081"
-# auth_type = "password"
-# username = "admin"
-# password = "xxxxxx"
-# save_path = "/downloads2"
 
-# 全局代理（可选）
-# 站点配置里打开「使用系统代理」后，该站点的抓种、账号刷新和下载都走这里。
-# type 支持 http / https / socks5 / socks5h（socks5h 表示 DNS 也交给代理解析）。
+# 全局代理（可选）。站点打开“使用代理”后才走这里。
 [proxy]
 enabled = false
 type = "http"
@@ -95,26 +152,38 @@ port = 7890
 username = ""
 password = ""
 
-# 更新与下载节点
-# 检查更新时，CF / 海外两个节点并发拉版本清单，自动用最快的那份；
-# 下载安装包走 download_node 选的节点，失败会自动换下一个节点继续。
-# download_node: cf = Cloudflare，ov = 海外节点
+
+# 更新节点：cf = Cloudflare，ov = 海外节点。
 [update]
 download_node = "cf"
 
-# Tracker 域名映射规则（可选，也可在 Web「下载器配置」页直接编辑保存）
-# 每行一条：tracker 域名 -> 映射域名，支持 -> / → / : / 空格 分隔；
-# 空行与 # 开头的行忽略；映射域名必须在站点管理里存在才生效。
-# 命中后 qB 里该 tracker 的种子会自动打上对应站点的站点标签。
+
+# Tracker 域名映射规则（可选）。
 # [tracker_map]
 # rules = """
-# tracker.52dic.vip -> dicmusic.com
+# tracker.example.com -> example.com
 # """
 
 
-# M-Team配置示例，请自行替换x-api-key参数
-[[sites]]
-name = "M-Team"
-[[sites.headers]]
-key = "x-api-key"
-value = "xxxxx"
+# ---------------- 站点示例（默认不启用，取消注释后填写） ----------------
+#
+# NexusPHP 站点：
+# [[sites]]
+# name = "示例站"
+# type = "nexusphp"
+# base_url = "https://pt.example.com/"
+# cookie = "从浏览器复制的 Cookie"
+#
+# M-Team：
+# [[sites]]
+# name = "M-Team"
+# type = "mteam"
+# base_url = "https://zp.m-team.io/"
+# api_key = "你的 x-api-key"
+#
+# RSS 站点：
+# [[sites]]
+# name = "RSS站"
+# type = "rss"
+# base_url = "https://pt.example.com/"
+# options = { rss_url = "https://pt.example.com/torrentrss.php?passkey=xxxxx" }

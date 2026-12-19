@@ -18,6 +18,8 @@ from tasks.services import (
     purge_old_records,
     vacuum_database as _vacuum_database,
 )
+from tasks.housekeeping import purge_stale_files as _purge_stale_files
+
 # 给所有任务加一个装饰器，进行错误捕获
 def catch_error(func):
     def wrapper():
@@ -79,13 +81,23 @@ def check_brush_torrents():
     # Tracker 报错 → 去站点核对是否被删种；站点确实删了才删本地种子和已下载文件。
     # 放在检查任务里跑：刷流轮次之外也会执行，报错的种不会一直占着下载位/做种位。
     service.clean_by_tracker_error()
-    # 历史表瘦身：和任何删种开关无关，按周期自己跑（以前挂在「无上传超时」下面，关着就永远不清）
+
+
+@catch_error
+def history_purge():
+    """历史表瘦身：独立调度，每天固定时段跑，不再跟着 5 分钟检查任务扫大表。"""
     purge_old_records()
 
 # 对数据库执行 VACUUM 瘦身（每 7 天一次，避免高频整库重写写废 SSD）
 @catch_error
 def vacuum_database():
     _vacuum_database()
+
+
+# 磁盘自清理：日志 / 海报缓存 / 备份包 / 站点库快照过期就删，WAL 涨大就截断
+@catch_error
+def disk_cleanup():
+    _purge_stale_files()
 
 
 # 刷新站点账号数据（用户名 / 上传下载量 / 分享率 / 做种数 / 图标）

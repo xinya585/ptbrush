@@ -9,12 +9,15 @@
 
 
 from datetime import datetime, timedelta
+import functools
 import json
+import os
 import threading
 import time
 import re
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Set
+from urllib.parse import urlsplit
 
 from paths import data_dir
 
@@ -57,6 +60,32 @@ _ROTATION_CURSOR: Dict[str, int] = {"fetch": 0, "download": 0}
 # 两轮会各自读同一份候选池、把同一颗种子往下载器里加两遍。
 # 拿不到锁就跳过这一轮，不排队——下一轮本来就是 5 分钟后。
 _BRUSH_LOCK = threading.Lock()
+
+# 清理类任务的「同时只跑一份」锁：刷流任务和检查任务周期相同，
+# 经常在同一秒一起触发，同一个清理函数会被两个线程各跑一遍
+# （白查一次 qB / 站点，慢速删种还可能对同一颗种重复删、重复记删种记录）。
+# 同一个清理函数拿不到锁就直接跳过——另一个线程正在做同一件事，结果一样。
+_CLEAN_LOCKS: Dict[str, threading.Lock] = {}
+
+
+def single_flight(name: str):
+    """同名清理函数串行化：已有线程在跑就跳过本次（返回 0）。"""
+    def deco(fn):
+        lock = _CLEAN_LOCKS.setdefault(name, threading.Lock())
+
+        @functools.wraps(fn)
+        def wrapper(*args, **kwargs):
+            if not lock.acquire(blocking=False):
+                logger.debug(f"{name} 正在另一次任务里执行，本次跳过")
+                return 0
+            try:
+                return fn(*args, **kwargs)
+            finally:
+                lock.release()
+
+        return wrapper
+
+    return deco
 
 
 def _rotation_start(kind: str, count: int) -> int:
@@ -114,8 +143,12 @@ def site_quota_bytes(cfg) -> int:
     """体积配额（字节）；0 表示不限制。
 
     cfg 既可以是站点配置（每站自己的上限），也可以是刷流配置（全局默认上限），
-    两边字段同名，取值方式一致。
+    两边字段同名，取值方式一致。直接传数字时按 GiB 处理——曾经有调用方顺手把
+    `brush.site_quota` 的数值传进来，结果被当成「没有上限」，配额静默失效。
     """
+    if isinstance(cfg, (int, float)) and not isinstance(cfg, bool):
+        quota_gb = max(0.0, float(cfg))
+        return int(quota_gb * 1024 ** 3) if quota_gb > 0 else 0
     try:
         quota_gb = float(getattr(cfg, "site_quota", 0) or 0)
     except (TypeError, ValueError):
@@ -260,6 +293,10 @@ def _rss_allowed_map(config) -> Dict[str, Set[str]]:
 
     用 SQL 过滤而不是先查 200 条再筛：RSS 站点每轮只有 20 条左右，
     旧种分数往往更高，先 limit 会把新种挤在池子外面，过滤完反而一条都不剩。
+
+    记住「空轮次」也是有效轮次：RSS 这轮确实没有任何符合促销的条目时，必须返回空集合
+    （选种结果为空），而不是像以前那样把该站当成「没有轮次」而放开限制 —— 放开后会从
+    候选库里翻出几周前的旧种，那些种子在站上早就没人做种、促销也过期了。
     """
     rounds = _load_rss_round()
     allowed: Dict[str, Set[str]] = {}
@@ -272,8 +309,6 @@ def _rss_allowed_map(config) -> Dict[str, Set[str]]:
         if not isinstance(rec, dict):
             continue
         ids = {str(x) for x in (rec.get("ids") or []) if str(x).strip()}
-        if not ids:
-            continue
         allowed[str(site.name)] = ids
         domain = str(getattr(site, "domain", "") or "").strip()
         if domain:
@@ -282,7 +317,10 @@ def _rss_allowed_map(config) -> Dict[str, Set[str]]:
 
 
 def _rss_ids_for(config, site_name: str) -> Optional[Set[str]]:
-    """该站点本轮允许选的 RSS 种子 id；None 表示不是 RSS 站点（或还没抓过，不过滤）。"""
+    """该站点本轮允许选的 RSS 种子 id；None 表示不是 RSS 站点（或还没抓过，不过滤）。
+
+    注意：空集合是有效返回值（这一轮 RSS 没有可下条目），和 None 的「没有限制」不是一回事。
+    """
     return _rss_allowed_map(config).get(str(site_name))
 
 
@@ -292,6 +330,10 @@ def _site_pool_cond(config, site_name: str):
     ids = _rss_ids_for(config, site_name)
     if ids is None:
         return cond
+    if not ids:
+        # 有轮次记录但这一轮 0 条：该站本轮没有候选，绝不能回退去翻旧库
+        # （id 是自增主键，不可能小于 0，这里只借它构造一个恒假条件）
+        return cond & (TorrentDB.id < 0)
     return cond & (TorrentDB.torrent_id.in_(sorted(ids)))
 
 
@@ -315,11 +357,15 @@ def site_filter_policy(site, brush_cfg):
         promotions = opts.get("promotions") or list(getattr(brush_cfg, "promotions", None) or [])
     except Exception:
         promotions = list(getattr(brush_cfg, "promotions", None) or [])
+    if isinstance(promotions, str):
+        # 手改 config.toml 时可能写成 "free,free_2x"；按分隔符拆开，别按字符迭代
+        promotions = [p for p in re.split(r"[,，\s]+", promotions) if p]
     promotions = [str(p) for p in (promotions or []) if str(p).strip()]
 
-    exclude_hr = opts.get("exclude_hr", getattr(brush_cfg, "exclude_hr", True))
-    if exclude_hr is None:
-        exclude_hr = getattr(brush_cfg, "exclude_hr", True)
+    exclude_hr = _opt_truthy(
+        opts.get("exclude_hr", getattr(brush_cfg, "exclude_hr", True)),
+        bool(getattr(brush_cfg, "exclude_hr", True)),
+    )
 
     min_free = opts.get("min_free_hours", getattr(brush_cfg, "min_free_hours", 0))
     if min_free is None:
@@ -570,6 +616,13 @@ class PtTorrentService():
         # 只影响「这一轮抓谁的种」，候选库里其它站的旧种子仍然可以参与下载位轮值。
         rotate_fetch = bool(getattr(brush, "site_rotate_fetch", False))
 
+        # 没有可抓站点时要说清楚原因，不能继续走到配额分支里被误报成「站点配额已满」。
+        if not sites:
+            msg = "没有可抓取的站点（未启用任何站点，或「参与刷流的站点」为空/未匹配到）"
+            logger.info(msg)
+            self._write_fetch_round(0, [], rotate_fetch, skipped=msg)
+            return
+
         # ---- 抓种前的站点配额闸门（体积 + 每日加种）----
         # 已经满额的站点，这一轮连抓种都不抓：抓回来也只会被加种阶段的配额挡掉，
         # 白占站点请求、白占候选库，还容易把「候选很多但加不进去」误解成配置有问题。
@@ -705,6 +758,9 @@ class PtTorrentService():
                     exclude_hr=brush.exclude_hr,
                     min_free_hours=brush.min_free_hours,
                 )
+                # 已经刷过的种子不会再被选中：告诉适配器别为它们再读详情页。
+                # 不这么做，RSS 站点每轮都要把整页 50 条详情重新核对一遍（约 3 秒一条）。
+                torrent_fetcher.set_skip_detail_ids(self._brushed_torrent_ids(site.name))
                 for torrent in torrent_fetcher.free_torrents:
                     logger.info(
                         f"从{site.name}抓取到种子: {torrent.name}, 促销: {torrent.promotion}, "
@@ -729,9 +785,20 @@ class PtTorrentService():
             if ok:
                 ok_sites.append(site.name)
             # 填了 RSS 的站点：记下本轮 RSS 条目，刷流选种只从这批里挑（cookie 只负责读详情）。
-            # 限流/抓失败时不动旧记录，沿用上一轮 RSS 条目，避免一限流就整站断种。
-            if ok and site_count > 0 and _site_uses_rss(site):
+            # 抓取成功但这一轮 RSS 为空，也要写空轮次：否则会一直沿用上一轮旧条目，
+            # 把已经下架/过期的 RSS 种子当成新候选重新加进来。
+            # 例外：RSS 被站点限流 / 解析失败 / 全部请求失败时，适配器会把 rss_round_ok 置 False，
+            # 这时必须保留上一轮记录 —— 一次网络抖动不该让该站这个周期一个候选都没有。
+            if not ok or not _site_uses_rss(site):
+                continue
+            if getattr(torrent_fetcher, "rss_round_ok", True):
                 self._write_rss_round(site, site_ids)
+            else:
+                site_rows[-1]["skipped"] = "RSS 被限流或没取到列表，保留上一轮条目"
+                logger.warning(
+                    f"站点{site.name} 本轮 RSS 没取到有效列表（限流/解析失败），"
+                    f"保留上一轮 {len(_load_rss_round().get(str(site.name), {}).get('ids') or [])} 条不覆盖"
+                )
         logger.info(f"抓取PT站点种子完成，本轮共抓取到{count}个种子")
         # 记下各站本次抓取时间（单站周期要用），并更新「上次成功抓种」时间（休眠闸门要用）。
         # 只有真的抓成功才更新 last_success：一直失败说明站点或网络有问题，不能算「醒着」。
@@ -771,6 +838,17 @@ class PtTorrentService():
     # 所以选种也必须锁在「最近一轮 RSS 条目」里，否则会从候选库里翻出几周前的旧种，
     # 那些种子在站上早已没人做种、促销也过期了。
 
+    def _brushed_torrent_ids(self, site_name: str) -> Set[str]:
+        """该站点已经刷过的种子 id（RSS 抓种时跳过它们的详情页，省站点请求）。"""
+        try:
+            rows = TorrentDB.select(TorrentDB.torrent_id).where(
+                (TorrentDB.site == str(site_name)) & (TorrentDB.brushed == True)  # noqa: E712
+            )
+            return {str(r.torrent_id) for r in rows if str(r.torrent_id or "").strip()}
+        except Exception as e:  # noqa: BLE001
+            logger.debug(f"读取已刷种子 id 失败（不影响抓种）: {e}")
+            return set()
+
     def _write_rss_round(self, site: Any, ids: List[str]) -> None:
         """记下某站最近一轮 RSS 的种子 id（按站点名存，同一站多份解析器也只有一份）。"""
         path = _rss_round_file()
@@ -787,7 +865,11 @@ class PtTorrentService():
             "ids": [str(i) for i in ids if str(i).strip()],
         }
         try:
-            path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+            # 原子替换：刷流线程会同时读这个文件，直接 write_text 会先截断再写，
+            # 撞上读的瞬间就会读到半份 JSON（被当成「没有轮次」而放开选种）。
+            tmp = path.with_suffix(".json.tmp")
+            tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+            os.replace(tmp, path)
             logger.info(f"RSS 轮次已记录：{site.name} 本轮 {len(ids)} 条，选种只在这批里挑")
         except Exception as e:  # noqa: BLE001
             logger.warning(f"写 RSS 轮次记录失败（不影响刷流）: {e}")
@@ -1115,6 +1197,7 @@ class QBTorrentService():
                 return float(getattr(torrent, "up_total_size", 0) or 0) / size
         return float(getattr(torrent, "ratio", 0) or 0)
 
+    @single_flight("clean_by_slow_speed")
     def clean_by_slow_speed(self):
         """
         低速下载持续 N 分钟就删（独立阈值，只按本规则的 slow_delete_speed 判断；只看下载侧，不涉及上传）
@@ -1206,6 +1289,7 @@ class QBTorrentService():
         logger.info(f"清理下不动的种子完成，本次删除种子数:{count}")
         return count
 
+    @single_flight("clean_by_slow_upload")
     def clean_by_slow_upload(self):
         """
         低速上传持续 N 分钟就删（盒子专用）
@@ -1737,6 +1821,7 @@ class QBTorrentService():
         logger.info(f"条件删种完成，本次共删除 {deleted} 个种子")
         return deleted
 
+    @single_flight("clean_by_car_rules")
     def clean_by_car_rules(self) -> int:
         """黑车 / 慢车：两条「下载+上传」组合规则。
 
@@ -1901,6 +1986,99 @@ class QBTorrentService():
         return "；".join(dict.fromkeys(msgs))[:200]
 
     @staticmethod
+    def _tracker_host(url: str) -> str:
+        try:
+            return str(urlsplit(str(url or "")).hostname or "").strip().lower()
+        except Exception:  # noqa: BLE001
+            return ""
+
+    def _tracker_matches_site(self, info: dict, site_cfg) -> bool:
+        """Tracker 域名是否对得上映射站点。
+
+        同名种子可能同时存在于多个站，单靠「名字 → 站点」兜底有误删风险：
+        A 站没有这颗种，不代表 B 站也没有。删之前要求至少有一个 tracker 域名
+        属于该站（含 tracker_map 自定义映射）；一个都对不上就只记日志、不动种子。
+        """
+        trackers = [t for t in (info.get("trackers") or []) if isinstance(t, dict)]
+        hosts = [self._tracker_host(t.get("url") or "") for t in trackers]
+        hosts = [h for h in hosts if h]
+        if not hosts:
+            # 拿不到 tracker 地址时无法交叉核对；此时仍以 SeedMeta/唯一名字映射为准
+            return True
+
+        domains = set()
+        for value in (getattr(site_cfg, "domain", ""), getattr(site_cfg, "base_url", "")):
+            raw = str(value or "").strip().lower()
+            if not raw:
+                continue
+            host = self._tracker_host(raw if "://" in raw else "http://" + raw)
+            if host:
+                domains.add(host[4:] if host.startswith("www.") else host)
+        if not domains:
+            return True
+
+        try:
+            rules = self._config.tracker_rules() or {}
+        except Exception:  # noqa: BLE001
+            rules = {}
+        normalized_rules = {
+            str(k or "").strip().lower(): str(v or "").strip().lower()
+            for k, v in rules.items()
+        }
+        for host in hosts:
+            for domain in domains:
+                if host == domain or host.endswith("." + domain) or domain in host:
+                    return True
+            mapped = normalized_rules.get(host, "")
+            if mapped and any(mapped == d or mapped.endswith("." + d) or d in mapped for d in domains):
+                return True
+        return False
+
+    @staticmethod
+    def _is_real_tracker(tr: dict) -> bool:
+        """过滤 qB 列表里的 DHT / PeX / LSD 伪 tracker，只留真正的 HTTP(S) tracker。"""
+        if not isinstance(tr, dict):
+            return False
+        url = str(tr.get("url") or "").strip()
+        if not url:
+            return False
+        try:
+            return bool(urlsplit(url).hostname)
+        except Exception:  # noqa: BLE001
+            return False
+
+    @classmethod
+    def _tracker_is_error(cls, tr: dict) -> bool:
+        """单个 tracker 是否明确处于报错状态。
+
+        - 命中「站点已删种 / 种子不存在」这类文案，算明确报错；
+        - qB 的 status=4（not working）算明确报错；
+        - status=0/1/2/3、没有 status、或只有含糊文案，都不算「已确认报错」，
+          保守按「还可能有救」处理。
+        """
+        msg = str(tr.get("msg") or tr.get("message") or "").strip()
+        if msg and FATAL_TRACKER_MSG_RE.search(msg):
+            return True
+        try:
+            status = int(tr.get("status"))
+        except (TypeError, ValueError):
+            status = None
+        return status == 4
+
+    @classmethod
+    def _all_trackers_errored(cls, info: dict) -> bool:
+        """是否这颗种子的「全部真实 tracker」都明确报错。
+
+        只要还有一个 tracker 正常、正在更新、未联系、被禁用或状态不明，就不能删：
+        同一颗种子可能同时挂着多个站的 tracker（转载/辅种），一个站删种不代表
+        另一个站也删了。忽略 DHT/PeX/LSD 伪 tracker，否则它们的状态会让判定永远不成立。
+        """
+        trackers = [t for t in (info.get("trackers") or []) if cls._is_real_tracker(t)]
+        if not trackers:
+            return False
+        return all(cls._tracker_is_error(t) for t in trackers)
+
+    @staticmethod
     def _attach_trackers(client, info: dict) -> List[dict]:
         """给种子补上 tracker 明细：老版本客户端一次拿不回来，只能按 hash 单查。"""
         if info.get("trackers"):
@@ -2006,6 +2184,9 @@ class QBTorrentService():
         后几种如果直接按报错删种，等于把还能做种的种子白白删掉。
 
         判定口径（保守优先）：
+        - 只有这颗种子的所有真实 tracker 都明确报错（status=4 或站点删种文案），
+          才继续去站点核对；任一 tracker 正常/未联系/禁用/状态不明都保留，
+          避免跨站辅种被一个站的 404 连带删掉；
         - 只有站点详情页明确说「种子不存在 / 已被删除」，或详情页 404，才算站点删种；
         - 取不到详情页、登录失效、2FA 拦截、限流冷却，一律不下结论，留着下一轮再看；
         - 同一颗种子 `ttl_hours` 内只核对一次，每轮最多核对 `cap` 颗，每颗之间歇 2 秒，
@@ -2049,9 +2230,17 @@ class QBTorrentService():
         try:
             names = [str(i.get("name") or "").split("__meta.")[0] for _, i, _ in pending]
             names = [n for n in names if n]
+            name_hits: Dict[str, Set[tuple]] = {}
             for chunk in [names[i:i + 200] for i in range(0, len(names), 200)]:
                 for row in TorrentDB.select().where(TorrentDB.name.in_(chunk)):
-                    by_name.setdefault(str(row.name), (str(row.site or ""), str(row.torrent_id or "")))
+                    key = str(row.name)
+                    name_hits.setdefault(key, set()).add((str(row.site or ""), str(row.torrent_id or "")))
+            # 同名种子在多个站都存在时不能按名字兜底：可能拿 A 站的 404 去删 B 站的种。
+            # 只有「名字唯一对应一个站点+种子ID」才允许作为映射。
+            for name, hits in name_hits.items():
+                hits = {h for h in hits if h[0] and h[1]}
+                if len(hits) == 1:
+                    by_name[name] = next(iter(hits))
         except Exception as e:  # noqa: BLE001
             logger.warning(f"按名字读取种子记录失败（Tracker 核对继续）: {e}")
 
@@ -2081,6 +2270,25 @@ class QBTorrentService():
             err = self._tracker_error_text(info)
             checked += 1
             _TRACKER_CHECK_AT[key] = now
+
+            # 必须先确认「全部真实 tracker 都报错」才允许进入站点核对：
+            # 只要还有 tracker 正常/未联系/禁用/状态不明，就保留种子，避免跨站辅种误删。
+            if not self._all_trackers_errored(info):
+                logger.info(
+                    f"Tracker 有报错，但并非全部 tracker 都报错，保留: {name}（{site} {tid}）"
+                    + (f"，原因: {err}" if err else "")
+                )
+                time.sleep(2)
+                continue
+
+            if not self._tracker_matches_site(info, site_cfg):
+                logger.warning(
+                    f"Tracker 报错但域名与映射站点对不上，先不动: {name}（映射 {site} {tid}）"
+                    f"｜{err or '无 tracker 文案'}"
+                )
+                time.sleep(2)
+                continue
+
             missing: Optional[bool] = None
             fetcher = None
             try:
@@ -2561,7 +2769,7 @@ class BrushService():
         changed = 0
         for r in rows:
             try:
-                new_score = brush_score(r.leechers, r.seeders, r.size, r.pub_time or r.created_time, r.promotion)
+                new_score = brush_score(r.leechers, r.seeders, r.size, r.pub_time, r.promotion)
             except Exception:
                 continue
             if r.score != new_score:
@@ -2657,9 +2865,15 @@ class BrushService():
             )
 
         for torrent in torrents:
+            # 站点级「排除 H&R」优先：抓种/选种都按站点 options 判断，加种这一道也必须同一口径，
+            # 否则站点明确允许 H&R，选出来的种子会在最后一步被全局开关悄悄丢掉。
+            site_config = self._get_site_config(torrent.site)
+            site_exclude_hr = bool(self._config.brush.exclude_hr)
+            if site_config is not None:
+                site_exclude_hr = bool(site_filter_policy(site_config, self._config.brush)[1])
             # 下载前再兜一道：配置可能刚刚被改过
-            if torrent.hit_and_run and self._config.brush.exclude_hr:
-                logger.info(f"跳过 H&R 种子（按排除H&R设置）: {torrent.name} (站点:{torrent.site})")
+            if torrent.hit_and_run and site_exclude_hr:
+                logger.info(f"跳过 H&R 种子（按站点/全局排除H&R设置）: {torrent.name} (站点:{torrent.site})")
                 self._set_brushed(torrent)
                 continue
 
@@ -2687,7 +2901,6 @@ class BrushService():
                     })
                     continue
 
-            site_config = self._get_site_config(torrent.site)
             if not site_config:
                 logger.error(f"获取站点{torrent.site}配置失败，跳过种子{torrent.name}")
                 continue
@@ -3053,7 +3266,7 @@ class BrushService():
 
         两套配额的口径都写在这里，和真正挡人的地方保持一致：
         - 体积：按 qB 站点标签统计，和加种前 `_split_by_quota` 同口径；
-        - 每日：按 seedmeta 近 24 小时的加种条数，和加种前 `_daily_add_limits` 同口径。
+        - 每日：按 BrushAddLog 近 24 小时的加种条数，和加种前 `_daily_add_limits` 同口径；
         哪一套没开（0）就照样报「已用」、上限记 0，界面上显示「未设上限」，
         方便先看清各站到底压了多少盘、加了几个种，再决定要不要设上限。
         """
@@ -3462,7 +3675,8 @@ def purge_old_records(days_keep_samples: int = 7, days_keep_daydl: int = 30,
 
     这几条以前都挂在「无上传超时」那个开关下面，开关是 0（出厂默认）时整段被跳过，
     于是 brushtorrent 采样表一路涨（实测 410 万行 / 库 397 MB），
-    连带每周 VACUUM 都要整库重写一遍。这里改成按周期独立跑，跟删种开关无关。
+    连带每周 VACUUM 都要整库重写一遍。这里改成独立调度，跟删种开关无关；
+    调度在 main.py 里固定为每天 03:20 / 15:20 各跑一次，不再跟着 5 分钟检查任务跑。
 
     - brushtorrent：种子状态采样，只留最近 7 天（仪表盘趋势图够用）
     - qbstatus：下载器状态采样（每 15 秒一条），只留最近 7 天，界面只读最新一条

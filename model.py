@@ -89,6 +89,8 @@ class Torrent(BaseModel):
         """抢上传评分（算法说明见上面的 brush_score）。"""
         return brush_score(
             self.leechers, self.seeders, self.size,
-            self.pub_time or self.created_time, self.promotion,
+            # 新鲜度只认站点发布时间：解析不到时按「新鲜度中性」处理，
+            # 不能用入库时间冒充，否则老种每次重新入库都会被当成刚发布。
+            self.pub_time, self.promotion,
         )
         

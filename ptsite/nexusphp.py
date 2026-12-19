@@ -601,6 +601,9 @@ class NexusPhpSpider(BaseSiteSpider):
         return dt
 
     def _rss_free_torrents(self) -> Generator[Torrent, Torrent, Torrent]:
+        # 本轮 RSS 是否真的拿到了列表：限流/解析失败时保持 False，
+        # 调用方据此「保留上一轮 RSS 条目」，不要拿空结果把上一轮记录冲掉。
+        self.rss_round_ok = False
         url = self._rss_url_with_rows()
         logger.info(f"[{self.site_name}] RSS 模式：拉取 {url}")
         resp = self.fetch(url)
@@ -617,11 +620,16 @@ class NexusPhpSpider(BaseSiteSpider):
             raise Exception(f"[{self.site_name}] RSS 解析失败：{e}；返回内容片段：{snippet}")
         items = [node for node in root.iter() if node.tag.split("}")[-1].lower() == "item"]
         logger.info(f"[{self.site_name}] RSS 共 {len(items)} 条")
+        # 拿到合法 XML 才算「这一轮 RSS 有效」：0 条也是一轮有效结果，
+        # 和限流/解析失败要区分开，前者该覆盖轮次，后者必须保留上一轮。
+        self.rss_round_ok = True
 
         emitted = 0
         checked = 0
         skipped_promo = 0
+        skipped_known = 0
         detail_failed = 0
+        skip_ids = getattr(self, "skip_detail_ids", None) or set()
         for item in items:
             if self.rss_max and emitted >= self.rss_max:
                 break
@@ -631,6 +639,11 @@ class NexusPhpSpider(BaseSiteSpider):
             enclosure = fields.get("enclosure", "")
             torrent_id = self._rss_id(enclosure, link, fields.get("guid", ""))
             if torrent_id is None or not title:
+                continue
+            # 已经刷过的条目不再读详情页：它们不可能再被选中，白白给站点加 1 次请求。
+            # 一轮 50 条里通常只有几条是新的，全部核对等于每 10 分钟给站点刷 50 个详情页。
+            if str(torrent_id) in skip_ids:
+                skipped_known += 1
                 continue
             if enclosure:
                 self._link_cache[str(torrent_id)] = enclosure
@@ -698,6 +711,7 @@ class NexusPhpSpider(BaseSiteSpider):
         logger.info(
             f"[{self.site_name}] RSS 模式完成：条目 {len(items)}，详情核对 {checked}，"
             f"促销不符 {skipped_promo}，产出 {emitted}"
+            + (f"，已刷过跳过 {skipped_known}" if skipped_known else "")
             + (f"，详情页没取到 {detail_failed}" if detail_failed else "")
         )
 

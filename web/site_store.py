@@ -64,6 +64,12 @@ def build_site(payload: Dict[str, Any], base: Optional[Dict[str, Any]] = None) -
         if k != "options" and not (k == "upload_limit" and v is None)
     })
 
+    # 明确提交「跟随默认」时，不能把老配置里的 site_quota 留在 merged 里：
+    # SiteModel 会把 "default" 归一成空串，_dump 看到空串 + 旧数字又会判成 custom。
+    incoming_mode = str(incoming.get("site_quota_mode") or "").strip().lower()
+    if "site_quota_mode" in incoming and incoming_mode in ("", "default"):
+        merged["site_quota"] = 0
+
     # 掩码 / 空值的敏感字段沿用原值
     for field in ("cookie", "api_key", "token"):
         value = merged.get(field, "")
@@ -72,11 +78,22 @@ def build_site(payload: Dict[str, Any], base: Optional[Dict[str, Any]] = None) -
 
     headers = merged.get("headers")
     if isinstance(headers, list):
-        merged["headers"] = [
-            {"key": (h or {}).get("key", ""), "value": (h or {}).get("value", "")}
-            for h in headers
-            if isinstance(h, dict) and (h.get("key") or "")
-        ]
+        base_headers = {}
+        for h in (base or {}).get("headers") or []:
+            if isinstance(h, dict) and h.get("key"):
+                base_headers[str(h["key"])] = str(h.get("value") or "")
+        cleaned = []
+        for h in headers:
+            if not isinstance(h, dict) or not (h.get("key") or ""):
+                continue
+            key = str(h["key"])
+            value = h.get("value") or ""
+            # 列表接口里的请求头只回 ***，原样提交上来时按 key 找回原值，
+            # 否则只改一个备注也会把 Authorization 之类改成字面量 ***
+            if is_masked(value):
+                value = base_headers.get(key, "")
+            cleaned.append({"key": key, "value": value})
+        merged["headers"] = cleaned
 
     # domain 由地址推导，别让前端传脏值
     if not merged.get("domain"):
@@ -84,14 +101,20 @@ def build_site(payload: Dict[str, Any], base: Optional[Dict[str, Any]] = None) -
 
     try:
         return SiteModel(**merged)
-    except Exception as e:
-        raise SiteStoreError(f"站点配置校验失败：{getattr(e, 'errors', lambda: e)() if hasattr(e, 'errors') else e}")
+    except Exception as exc:
+        # pydantic 的 ValidationError 带结构化 errors()，其它异常直接给原文
+        detail = exc.errors() if hasattr(exc, "errors") else exc
+        raise SiteStoreError(f"站点配置校验失败：{detail}") from exc
 
 
 def _dump(site: SiteModel) -> Dict[str, Any]:
     data = site.model_dump(exclude_none=True)
     data["headers"] = [{"key": h.get("key", ""), "value": h.get("value", "")} for h in data.get("headers") or []]
     options = {k: v for k, v in (data.get("options") or {}).items() if v is not None}
+    # RSS 地址被清空就整条删掉：留一个空串在 toml 里既难看，也容易被别处的
+    # 「空值不算改」逻辑又当成没改过
+    if not str(options.get("rss_url") or "").strip():
+        options.pop("rss_url", None)
     data["options"] = options
     # 空串的敏感字段不写进 toml，保持文件干净
     for field in ("cookie", "api_key", "token"):
@@ -104,7 +127,11 @@ def _dump(site: SiteModel) -> Dict[str, Any]:
         data.pop("save_path", None)
     # 站点体积配额三态：跟随默认（不写键）/ 自定义（写 site_quota）/ 本站不限（写 mode）
     mode = str(data.get("site_quota_mode") or "").strip().lower()
-    if mode == "unlimited":
+    if mode == "default":
+        # 明确选择「跟随默认」时，残留的旧数字不能把它又变回 custom
+        data.pop("site_quota_mode", None)
+        data.pop("site_quota", None)
+    elif mode == "unlimited":
         # 不限的站点留着数字只会在下次编辑时误导用户，直接不写
         data.pop("site_quota", None)
         data["site_quota_mode"] = "unlimited"

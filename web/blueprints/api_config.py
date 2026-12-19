@@ -226,8 +226,14 @@ def _payload_to_toml_dict(payload: ConfigPayload) -> dict:
         "exclude_hr": bool(b.exclude_hr),
         "min_free_hours": b.min_free_hours,
         "brush_interval": b.brush_interval,
-        # 统一存域名：站点改成中文名之后选择项依然有效（同时剔除已删除的站点）
-        "target_sites": normalize_target_sites(b.target_sites, sites_dict),
+        # 统一存域名：站点改成中文名之后选择项依然有效（同时剔除已删除的站点）。
+        # 本次没提交站点列表时不做剔除：站点由独立接口维护，不能因为一次只改刷流参数
+        # 就把「参与刷流的站点」整列清空。
+        "target_sites": (
+            normalize_target_sites(b.target_sites, sites_dict)
+            if sites_dict
+            else [str(t).strip() for t in (b.target_sites or []) if str(t).strip()]
+        ),
         "target_none": bool(getattr(b, "target_none", False)),
         "site_rotate_fetch": bool(getattr(b, "site_rotate_fetch", False)),
         "site_rotate_download": bool(getattr(b, "site_rotate_download", False)),
@@ -357,7 +363,7 @@ def update_config():
         raw_targets = []
         if payload.brush is not None:
             raw_targets = [str(t).strip() for t in (payload.brush.target_sites or []) if str(t).strip()]
-        pool = payload.sites if payload.sites is not None else (cfg_obj.sites or [])
+        pool = payload.sites or (cfg_obj.sites or [])
         known = {site_key(x) for x in (pool or [])}
         unknown = [k for k in raw_targets if k not in known]
         if unknown:
@@ -834,7 +840,11 @@ def brush_idle():
 
     from tasks.services import QBTorrentService
 
-    hours = float(request.args.get("hours", 1) or 1)
+    try:
+        hours = float(request.args.get("hours", 1) or 1)
+    except (TypeError, ValueError):
+        hours = 1.0
+    hours = max(0.0, min(hours, 240.0))
     deadline = datetime.now() + timedelta(hours=hours)
     svc = QBTorrentService()
     hr_keys = set()
@@ -842,6 +852,8 @@ def brush_idle():
         hr_keys = svc._hit_and_run_keys()
     except Exception:
         pass
+    # 保护名单里的种子不参与任何删种（包括这个手动清理面板）：列出来容易被误清
+    keep = svc._keep_tokens()
 
     items = []
     for qb in svc._qbs:
@@ -851,6 +863,8 @@ def brush_idle():
             if int(t.up_total_size or 0) > 0:
                 continue
             if (t.site, str(t.torrent_id)) in hr_keys:
+                continue
+            if QBTorrentService._is_protected(t, keep):
                 continue
             items.append({
                 "hash": t.hash,
@@ -879,7 +893,8 @@ def brush_idle_clean():
         return jsonify({"message": "没有要删除的种子", "deleted": 0}), 400
 
     svc = QBTorrentService()
-    deleted, failed = 0, []
+    keep = svc._keep_tokens()
+    deleted, failed, skipped = 0, [], []
     for qb in svc._qbs:
         matched = [h for h in hashes if h]
         try:
@@ -889,9 +904,19 @@ def brush_idle_clean():
         hit = [h for h in matched if h in before]
         if not hit:
             continue
+        # 保护名单优先：就算前端把它混进来也不删
+        protected = [h for h in hit if QBTorrentService._is_protected(before[h], keep)]
+        if protected:
+            skipped.extend(protected)
+            hit = [h for h in hit if h not in protected]
+        if not hit:
+            continue
         try:
             qb.reannounce(hit)
-            qb.delete_torrents(hit)
+            # delete_torrents 会反查确认，返回 False 说明种子还在，不能算删掉
+            if not qb.delete_torrents(hit):
+                failed.extend(hit)
+                continue
             deleted += len(hit)
             logger.info(f"手动清理空转种 {len(hit)} 个: {hit}")
             # 手动删的也进「删种记录」，原因写清楚是手动清的、当时什么状态
@@ -916,7 +941,15 @@ def brush_idle_clean():
             logger.exception(f"手动清理空转种失败: {e}")
             failed.extend(hit)
 
-    return jsonify({"deleted": deleted, "failed": failed, "message": f"已删除 {deleted} 个空转种"})
+    out = {"deleted": deleted, "failed": failed}
+    msg = f"已删除 {deleted} 个空转种"
+    if failed:
+        msg += f"，{len(failed)} 个没删掉（qB 里还在）"
+    if skipped:
+        out["skipped_protected"] = skipped
+        msg += f"，{len(skipped)} 个在保护名单里已跳过"
+    out["message"] = msg
+    return jsonify(out)
 
 
 @api_config_bp.route("/api/brush/report", methods=["GET"])

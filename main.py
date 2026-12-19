@@ -89,8 +89,10 @@ if ARGS.check_update:
 DEFAULT_PORT = 44445
 
 # 设置不打印 debug 级别的日志，最小级别为 INFO
+# 保留 3 天：刷流日志每小时都在写，10MB 一滚，10 天能堆到 500MB 以上；
+# 排障真正用得上的就是最近一两天，留着旧日志只是白占 NAS 盘。
 logger.remove()  # 移除默认的 handler
-logger.add(data_dir() / "ptbrush.log", rotation="10 MB", retention="10 days", level="INFO")
+logger.add(data_dir() / "ptbrush.log", rotation="10 MB", retention="3 days", level="INFO")
 if is_frozen():
     # 便携版没有 docker logs，控制台留一份镜像，方便看启动情况
     logger.add(sys.stderr, level="INFO", format="{time:HH:mm:ss} | {level: <8} | {message}")
@@ -242,6 +244,19 @@ def main():
     )
     logger.info(f"CookieCloud 自动同步检查周期: {cookiecloud_interval} 分钟")
     
+    # 历史表清理：每天 03:20 / 15:20 各一次。
+    # 以前挂在 5 分钟的检查任务里，等于每 5 分钟扫一遍大表；独立成定时任务后
+    # 既保证 7/30 天保留策略照常生效，也不会把删种检查拖慢。
+    scheduler.add_job(
+        tasks.history_purge,
+        "cron",
+        hour="3,15",
+        minute=20,
+        id="history_purge",
+        replace_existing=True,
+        misfire_grace_time=3600,
+    )
+
     # 每15秒记录一次QB状态
     scheduler.add_job(
         tasks.fetch_qb_status, 
@@ -276,6 +291,20 @@ def main():
         next_run_time=datetime.now() + timedelta(seconds=60),
         id="qb_site_tags",
         replace_existing=True
+    )
+
+    # 磁盘自清理：每天 03:40 一次，清过期日志 / 海报缓存 / 备份包 / 站点库快照，顺便截断 WAL。
+    # 日志靠 loguru 自己的 retention 也能滚掉，但那只在"写满 10MB 触发轮转"时生效；
+    # 这里再兜一层，日志停写、任务被关掉的时候也不会一直占盘。启动 3 分钟后先跑一次。
+    scheduler.add_job(
+        tasks.disk_cleanup,
+        "cron",
+        hour=3,
+        minute=40,
+        id="disk_cleanup",
+        replace_existing=True,
+        misfire_grace_time=3600,
+        next_run_time=datetime.now() + timedelta(seconds=180),
     )
 
     # 每 7 天对数据库执行一次 VACUUM 瘦身（从 clean_long_time_no_activate_torrents 拆出，

@@ -414,6 +414,10 @@ export default defineComponent({
             }
             limitPanel.value = draft.value.limit_mode === 'custom';
             modal.value = true;
+            // 存过凭据才有必要取明文；新站/没存过就保持空，直接填就行
+            if (site.has_cookie || site.has_api_key || site.has_token) {
+                loadSecret(site);
+            }
         }
 
         function openNew() {
@@ -475,9 +479,39 @@ export default defineComponent({
                 .split('/')[0];
         }
 
-        function secretPlaceholder(value, fallback) {
-            // 现在 Cookie / API Key / Token 都明文回显，占位符只做提示
+        function secretPlaceholder(value, fallback, saved) {
+            // 明文不再随列表接口下发：有存过就提示点「查看」加载，没存过才是粘贴提示
+            if (!((value || '').trim()) && saved) return '已保存；点「查看」加载明文后再改';
             return fallback;
+        }
+
+        // 凭据按需取：列表接口只给「有没有」，编辑框打开（或点「查看」）时才拿明文
+        const secretBusy = ref(false);
+        const secretError = ref('');
+
+        async function loadSecret(site, force) {
+            const key = (site && (site.domain || site.name)) || '';
+            if (!key || !draft.value) return;
+            secretBusy.value = true;
+            secretError.value = '';
+            try {
+                const res = await api.get(`/api/sites/${encodeURIComponent(key)}/secret`);
+                const d = draft.value;
+                if (!d) return;
+                // 打开弹窗是后台悄悄加载：用户已经开始输入时不要覆盖；
+                // 点「查看」是显式要看，按服务端值刷一遍
+                if (force || !(d.cookie || '').trim()) d.cookie = (res && res.cookie) || '';
+                if (force || !(d.api_key || '').trim()) d.api_key = (res && res.api_key) || '';
+                if (force || !(d.token || '').trim()) d.token = (res && res.token) || '';
+                if (Array.isArray(res && res.headers)) {
+                    const loaded = res.headers.map(h => ({ key: (h && h.key) || '', value: (h && h.value) || '' }));
+                    if (force || !(d.headers || []).length) d.headers = loaded;
+                }
+            } catch (e) {
+                secretError.value = e.message || '凭据加载失败，可以点「查看」重试';
+            } finally {
+                secretBusy.value = false;
+            }
         }
 
         function resolveType(d) {
@@ -923,7 +957,8 @@ export default defineComponent({
             libReport, libLoading, libText, libChanged, loadLib, syncLib,
             browse, statusMeta, statusTitle, upText, downText, ratioText, seedingText,
             initialOf, iconBroken, barStyle, domainOf, humanBytes,
-            headerValue, setHeaderValue, secretPlaceholder, saveDraft, testDraft, removeSite,
+            headerValue, setHeaderValue, secretPlaceholder, secretBusy, secretError, loadSecret,
+            saveDraft, testDraft, removeSite,
             downloaders, shortHost, savePathPlaceholder,
             bulkDeleting, removeInvalid, removeAll,
             noticeOpen, noticeAck, openNotice, ackNotice, limitText,
@@ -1297,13 +1332,22 @@ export default defineComponent({
                     <el-tabs v-model="apiTab" class="st-tabs">
                         <el-tab-pane label="COOKIE" name="cookie">
                             <div class="st-field">
-                                <div class="st-label">站点 Cookie</div>
+                                <div class="st-label">
+                                    站点 Cookie
+                                    <el-button
+                                        v-if="draft.has_cookie"
+                                        link
+                                        size="small"
+                                        :loading="secretBusy"
+                                        @click="loadSecret(draft, true)">查看</el-button>
+                                </div>
                                 <el-input
                                     v-model="draft.cookie"
                                     type="textarea"
                                     :rows="5"
-                                    :placeholder="secretPlaceholder(draft.cookie, '粘贴浏览器里该站点的整条 Cookie')" />
+                                    :placeholder="secretPlaceholder(draft.cookie, '粘贴浏览器里该站点的整条 Cookie', draft.has_cookie)" />
                                 <div class="st-help">F12 → 网络 → 任意请求 → 请求头里的整条 Cookie；留空保存即沿用旧值。</div>
+                                <div v-if="secretError" class="st-help" style="color:#e6a23c;">{{ secretError }}</div>
                             </div>
                         </el-tab-pane>
                         <el-tab-pane label="API" name="api">
@@ -1319,12 +1363,20 @@ export default defineComponent({
                             </div>
                             <div class="st-grid">
                                 <div class="st-field">
-                                    <div class="st-label">API Key</div>
-                                    <el-input v-model="draft.api_key" :placeholder="secretPlaceholder(draft.api_key, '例如 M-Team 的 x-api-key')" />
+                                    <div class="st-label">
+                                        API Key
+                                        <el-button v-if="draft.has_api_key" link size="small"
+                                                   :loading="secretBusy" @click="loadSecret(draft, true)">查看</el-button>
+                                    </div>
+                                    <el-input v-model="draft.api_key" :placeholder="secretPlaceholder(draft.api_key, '例如 M-Team 的 x-api-key', draft.has_api_key)" />
                                 </div>
                                 <div class="st-field">
-                                    <div class="st-label">备用令牌 Token</div>
-                                    <el-input v-model="draft.token" :placeholder="secretPlaceholder(draft.token, '一般留空')" />
+                                    <div class="st-label">
+                                        备用令牌 Token
+                                        <el-button v-if="draft.has_token" link size="small"
+                                                   :loading="secretBusy" @click="loadSecret(draft, true)">查看</el-button>
+                                    </div>
+                                    <el-input v-model="draft.token" :placeholder="secretPlaceholder(draft.token, '一般留空', draft.has_token)" />
                                     <div class="st-help">有 API Key 时优先用 API Key。M-Team 只填 API Key 只能读账号名，要读上传/下载量必须填 Cookie。</div>
                                 </div>
                             </div>
@@ -1785,4 +1837,5 @@ export default defineComponent({
         </div>
     `,
 });
+
 
