@@ -8,6 +8,7 @@
 '''
 
 import argparse
+import functools
 import os
 import sys
 import threading
@@ -106,8 +107,9 @@ def check_work_time(brush_config:BrushConfig):
     return True
 
 def run_if_work_time(func):
-    """只在工作时间内运行的装饰器"""
+    """只在工作时间内运行的装饰器。保留原函数名，任务屏/日志要靠它认任务。"""
 
+    @functools.wraps(func)
     def wrapper():
         config = PTBrushConfig()
         if check_work_time(config.brush):

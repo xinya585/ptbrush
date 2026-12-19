@@ -1,5 +1,6 @@
 import { createRouter, createWebHistory } from 'vue-router';
 import Dashboard from './views/Dashboard.js';
+import Screen from './views/Screen.js';
 import Sites from './views/Sites.js';
 import Downloader from './views/Downloader.js';
 import Config from './views/Config.js';
@@ -15,6 +16,7 @@ export const router = createRouter({
     routes: [
         { path: '/', redirect: '/dashboard' },
         { path: '/dashboard', component: Dashboard, meta: { title: '仪表盘' } },
+        { path: '/screen', component: Screen, meta: { title: '任务屏' } },
         { path: '/sites', component: Sites, meta: { title: '站点配置' } },
         { path: '/downloader', component: Downloader, meta: { title: '下载器配置' } },
         { path: '/brush', component: Config, meta: { title: '刷流配置' } },

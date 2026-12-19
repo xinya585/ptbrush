@@ -195,6 +195,7 @@ export default defineComponent({
                     active-text-color="#67c23a"
                     router>
                     <el-menu-item index="/dashboard">仪表盘</el-menu-item>
+                    <el-menu-item index="/screen">任务屏</el-menu-item>
                     <el-menu-item index="/sites">站点配置</el-menu-item>
                     <el-menu-item index="/downloader">下载器配置</el-menu-item>
                     <el-menu-item index="/brush">刷流配置</el-menu-item>
@@ -288,6 +289,7 @@ export default defineComponent({
                     router
                     @select="menuOpen = false">
                     <el-menu-item index="/dashboard">仪表盘</el-menu-item>
+                    <el-menu-item index="/screen">任务屏</el-menu-item>
                     <el-menu-item index="/sites">站点配置</el-menu-item>
                     <el-menu-item index="/downloader">下载器配置</el-menu-item>
                     <el-menu-item index="/brush">刷流配置</el-menu-item>

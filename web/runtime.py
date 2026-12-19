@@ -4,6 +4,8 @@
 不用重启容器让新配置生效。
 """
 
+from datetime import datetime
+
 _scheduler = None
 
 BRUSH_JOB_ID = "brush_job"
@@ -17,6 +19,59 @@ def set_scheduler(scheduler):
     """由 main.py 在创建调度器后调用一次。"""
     global _scheduler
     _scheduler = scheduler
+
+
+def job_snapshot():
+    """只读快照：每个定时任务的下次触发时间与周期，给「任务屏」用。
+
+    调度器跑在 main 线程，这里只遍历 get_jobs()（APScheduler 内部自带锁），
+    Web 线程每秒读一次也不会挡住任务执行。返回 None 表示当前进程没有注册调度器
+    （PTBRUSH_WEB_ONLY=1 的预览容器、或单独起 web 服务跑测试），调用方据此区分
+    「只开网页」和「任务异常全停」。
+    """
+    scheduler = _scheduler
+    if scheduler is None:
+        return None
+    now = datetime.now()
+    jobs = []
+    try:
+        raw_jobs = scheduler.get_jobs()
+    except Exception:
+        return None
+    for job in raw_jobs:
+        trigger = getattr(job, "trigger", None)
+        next_run = getattr(job, "next_run_time", None)
+        interval = getattr(trigger, "interval", None)
+        try:
+            next_ts = next_run.timestamp() if next_run else None
+        except Exception:
+            next_ts = None
+        # cron 的各字段一并带出去：屏幕上要显示「每天 03:20」这种时刻表，
+        # 靠 str(trigger) 反解析不如直接读 CronTrigger.fields
+        cron = None
+        fields = getattr(trigger, "fields", None)
+        if fields:
+            cron = {}
+            for field in fields:
+                name = getattr(field, "name", "")
+                if name in ("second", "minute", "hour", "day", "day_of_week"):
+                    try:
+                        cron[name] = str(field)
+                    except Exception:
+                        pass
+        jobs.append(
+            {
+                "id": job.id,
+                # 没写 id 的 job 拿到的是随机 uuid，只能靠函数名认；
+                # tasks 里的装饰器已经用 functools.wraps 保住原名
+                "func_name": getattr(getattr(job, "func", None), "__name__", ""),
+                "next_run": next_ts,
+                "interval": interval.total_seconds() if interval else None,
+                "cron": cron,
+                "trigger": str(trigger) if trigger is not None else "",
+            }
+        )
+    return {"now": now.timestamp(), "jobs": jobs}
 
 
 

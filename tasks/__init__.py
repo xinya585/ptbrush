@@ -8,6 +8,7 @@
 '''
 
 # here put the import lib
+import functools
 from time import sleep
 from loguru import logger
 from tasks.services import (
@@ -22,6 +23,9 @@ from tasks.housekeeping import purge_stale_files as _purge_stale_files
 
 # 给所有任务加一个装饰器，进行错误捕获
 def catch_error(func):
+    # functools.wraps 必须留着：调度器建 job 时没写 id 的会用随机 id，
+    # 「任务屏」靠 job.func.__name__ 认任务，装饰器把名字吃掉就全变成 wrapper 了
+    @functools.wraps(func)
     def wrapper():
         try:
             func()
