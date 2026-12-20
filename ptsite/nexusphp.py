@@ -123,6 +123,14 @@ TORRENT_MISSING_RE = re.compile(
     r"the\s+torrent\s+you\s+requested\s+could\s+not\s+be\s+found)",
     re.I,
 )
+# 种子被站点冻结（还没删）的措辞：页面还在、下载链接没了，qB 的 tracker 回 "Torrent frozen"。
+# 这种不能当「站点删种」删本地文件，但也不能一直当成「判断不了」。
+TORRENT_FROZEN_RE = re.compile(
+    r"(种子已被冻结|种子被冻结|种子已凍結|種子已被凍結|種子被凍結|"
+    r"该种子已被冻结|該種子已被凍結|\[冻结\]|\[凍結\]|禁止下载|禁止下載|"
+    r"torrent\s+(?:has\s+been\s+)?frozen|frozen\s+torrent)",
+    re.I,
+)
 # 登录页/2FA 页的典型标记：出现这些说明「没登录或没验证」，不是种子被删
 _LOGIN_WALL_RE = re.compile(r"takelogin\.php|take2fa\.php|login\.php\?", re.I)
 TAG_ANY_RE = re.compile(r"<[^>]+>")
@@ -1049,12 +1057,15 @@ class NexusPhpSpider(BaseSiteSpider):
     def _detail_url(self, torrent_id: int) -> str:
         return urljoin(self.base_url + "/", "details.php?id={}&hit=1".format(int(torrent_id)))
 
-    def torrent_missing(self, torrent_id) -> Optional[bool]:
-        """站点上这颗种子还在不在：True=已删/不存在，False=还在，None=判断不了。
+    def torrent_state(self, torrent_id) -> Optional[str]:
+        """站点上这颗种子是什么状态：missing / exists / frozen，判断不了回 None。
 
         Tracker 报错的种子要靠这个结论才敢删本地文件，所以只认明确信号：
-        - HTTP 404/410；
-        - 详情页出现「种子不存在 / 已被删除」这类措辞；
+        - HTTP 404/410 → missing；
+        - 详情页出现「种子不存在 / 已被删除」这类措辞 → missing；
+        - 详情页是正常种子页、但有「种子已被冻结 / Torrent frozen」措辞、且没有下载链接
+          → frozen（站点没删，只是禁了下发；不能当删种处理）；
+        - 详情页正常、页内有本种下载链接 → exists；
         登录页、2FA 页、限流页、空页面、既没下载链接也没有本种标题的页面，一律返回 None。
         """
         try:
@@ -1069,7 +1080,7 @@ class NexusPhpSpider(BaseSiteSpider):
             return None
         code = int(getattr(resp, "status_code", 200) or 200)
         if code in (404, 410):
-            return True
+            return "missing"
         page = resp.text or ""
         if not page.strip():
             return None
@@ -1077,16 +1088,26 @@ class NexusPhpSpider(BaseSiteSpider):
         # 直接用原始 HTML 匹配容易误判成删种，进而把本地种子连文件一起删掉。
         plain = _SCRIPT_STYLE_RE.sub(" ", page)
         if TORRENT_MISSING_RE.search(plain):
-            return True
+            return "missing"
         # 登录失效 / 2FA / 限流：页面里没有种子信息，不能当成「被删」
         if _LOGIN_WALL_RE.search(page) and len(page) < 40000:
             return None
-        # 正常详情页：页内有本种的下载链接（或至少本种详情页链接 + h1 标题）
+        # 正常详情页：页内有本种的下载链接就是还在
         if re.search(r"download\.php\?id={}\b".format(tid), page):
-            return False
+            return "exists"
+        # 页面在但下载链接被拿掉：站点冻结种子时会显示「[冻结] / 你被禁止下载」
+        if "<h1" in page and TORRENT_FROZEN_RE.search(plain):
+            return "frozen"
         if "<h1" in page and re.search(r"details\.php\?id={}\b".format(tid), page):
-            return False
+            return "exists"
         return None
+
+    def torrent_missing(self, torrent_id) -> Optional[bool]:
+        """兼容旧接口：True=已删/不存在，False=还在（含冻结），None=判断不了。"""
+        state = self.torrent_state(torrent_id)
+        if state is None:
+            return None
+        return state == "missing"
 
     def _hr_from_detail(self, torrent_id: int) -> tuple:
         """查详情页的 `H&R: Nday`，返回 (是否 H&R, 要求做种小时数)。

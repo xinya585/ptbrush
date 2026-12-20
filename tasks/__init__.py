@@ -82,9 +82,14 @@ def check_brush_torrents():
     # 是为了让「检查周期」这段说明成立：轮不到刷流（不在工作时间）时也能按周期清理
     service.clean_by_slow_speed()
     service.check_all()
-    # Tracker 报错 → 去站点核对是否被删种；站点确实删了才删本地种子和已下载文件。
-    # 放在检查任务里跑：刷流轮次之外也会执行，报错的种不会一直占着下载位/做种位。
-    service.clean_by_tracker_error()
+
+
+# Tracker 状态扫描：qB 里 tracker 报错的种，去站点核对是否被删，站点确实删了才删本地种子和文件。
+# 单独挂一个任务（而不是塞进「删种与体检」）：核对要逐颗访问站点详情页、每颗歇 2 秒，
+# 和 5 分钟一轮的删种检查混在一起会把检查任务拖长，屏幕上也看不出这活儿在干什么。
+@catch_error
+def tracker_check():
+    QBTorrentService().clean_by_tracker_error()
 
 
 @catch_error

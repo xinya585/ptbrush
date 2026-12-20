@@ -288,6 +288,12 @@ export default defineComponent({
                         </div>
                     </template>
                 </div>
+
+                <div class="scr-chin">
+                    <span class="scr-chin-led"></span>
+                    <span class="scr-chin-logo">PTBrush</span>
+                    <span class="scr-chin-sub">TASK MONITOR</span>
+                </div>
             </div>
         </div>
     `,

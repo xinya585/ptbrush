@@ -4996,72 +4996,127 @@ body {
 }
 
 /* ===== 任务屏（后台任务倒计时） ===== */
-/* 科幻 HUD：近黑深空底 + 青蓝网格 + 霓虹描边，颜色跟着「最近到点的任务」走 */
+/* 科幻 HUD：近黑深空底 + 冷光绿/蓝/紫三系霓虹，颜色跟着「最近到点的任务」走 */
 .scr-page {
-    --scr-mint: #00f5c4;
-    --scr-sky: #3aa0ff;
-    --scr-violet: #9b5cff;
-    --scr-amber: #ffa62b;
-    --scr-rose: #ff3d7f;
-    --scr-cyan: #22e1ff;
+    --scr-mint: #35f0b8;
+    --scr-cyan: #1fd8ff;
+    --scr-sky: #4f8dff;
+    --scr-ice: #a6d8ff;
+    --scr-violet: #a97bff;
+    --scr-indigo: #d06bff;
+    /* 到点/临界的警示色：冷白偏青，靠闪烁和辉光拉开层次，不用暖色 */
+    --scr-alert: #e6f9ff;
 }
 
+/* 机身：一整块显示器外壳。上/左右窄边框，底下留一条下巴放产品名 */
 .scr-bezel {
     --scr-a: var(--scr-cyan);
     --scr-b: #8af3ff;
     position: relative;
-    padding: 12px;
-    border-radius: 18px;
-    background: linear-gradient(165deg, #0d1622 0%, #070c14 46%, #04070d 100%);
+    padding: 14px 16px 0;
+    border-radius: 22px;
+    background:
+        repeating-linear-gradient(90deg, rgba(255, 255, 255, .022) 0 1px, transparent 1px 3px),
+        linear-gradient(180deg, rgba(196, 228, 246, .17) 0%, rgba(120, 160, 190, 0) 13%),
+        linear-gradient(176deg, #2b333e 0%, #1a212a 9%, #10151c 44%, #090c11 76%, #06080c 100%);
     box-shadow:
-        0 0 0 1px rgba(34, 225, 255, .16),
-        0 0 46px rgba(34, 225, 255, .10),
-        0 30px 70px rgba(0, 0, 0, .62),
-        inset 0 1px 0 rgba(255, 255, 255, .07),
-        inset 0 -1px 0 rgba(0, 0, 0, .8);
+        0 0 0 1px rgba(150, 205, 235, .18),
+        inset 0 1px 0 rgba(235, 250, 255, .18),
+        inset 0 -2px 4px rgba(0, 0, 0, .9),
+        0 26px 60px rgba(0, 0, 0, .62),
+        0 0 70px rgba(34, 225, 255, .07);
 }
 
-/* 机身四角的短刻线，像仪器面板的定位角 */
+/* 四角的固定螺丝 */
 .scr-bezel::before {
     content: "";
     position: absolute;
-    inset: 6px;
-    border-radius: 12px;
+    inset: 4px;
+    border-radius: 19px;
     pointer-events: none;
     background:
-        linear-gradient(var(--scr-a), var(--scr-a)) 0 0 / 16px 1px no-repeat,
-        linear-gradient(var(--scr-a), var(--scr-a)) 0 0 / 1px 16px no-repeat,
-        linear-gradient(var(--scr-a), var(--scr-a)) 100% 0 / 16px 1px no-repeat,
-        linear-gradient(var(--scr-a), var(--scr-a)) 100% 0 / 1px 16px no-repeat,
-        linear-gradient(var(--scr-a), var(--scr-a)) 0 100% / 16px 1px no-repeat,
-        linear-gradient(var(--scr-a), var(--scr-a)) 0 100% / 1px 16px no-repeat,
-        linear-gradient(var(--scr-a), var(--scr-a)) 100% 100% / 16px 1px no-repeat,
-        linear-gradient(var(--scr-a), var(--scr-a)) 100% 100% / 1px 16px no-repeat;
-    opacity: .5;
+        radial-gradient(circle, rgba(232, 247, 255, .34) 0 1.2px, rgba(0, 0, 0, .62) 1.3px 2.8px, transparent 2.8px) 9px 9px / 14px 14px no-repeat,
+        radial-gradient(circle, rgba(232, 247, 255, .34) 0 1.2px, rgba(0, 0, 0, .62) 1.3px 2.8px, transparent 2.8px) calc(100% - 9px) 9px / 14px 14px no-repeat,
+        radial-gradient(circle, rgba(232, 247, 255, .28) 0 1.2px, rgba(0, 0, 0, .62) 1.3px 2.8px, transparent 2.8px) 9px calc(100% - 9px) / 14px 14px no-repeat,
+        radial-gradient(circle, rgba(232, 247, 255, .28) 0 1.2px, rgba(0, 0, 0, .62) 1.3px 2.8px, transparent 2.8px) calc(100% - 9px) calc(100% - 9px) / 14px 14px no-repeat;
+    opacity: .85;
 }
 
-.scr-bezel.tone-mint { --scr-a: var(--scr-mint); --scr-b: #6bffe0; }
-.scr-bezel.tone-sky { --scr-a: var(--scr-sky); --scr-b: #8fd0ff; }
-.scr-bezel.tone-violet { --scr-a: var(--scr-violet); --scr-b: #c9a6ff; }
-.scr-bezel.tone-amber { --scr-a: var(--scr-amber); --scr-b: #ffd07a; }
-.scr-bezel.tone-rose { --scr-a: var(--scr-rose); --scr-b: #ff8fb0; }
+/* 外壳内侧一圈高光，塑料/金属的厚度感 */
+.scr-bezel::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    border-radius: 22px;
+    pointer-events: none;
+    box-shadow:
+        inset 0 0 0 1px rgba(255, 255, 255, .05),
+        inset 0 24px 44px -34px rgba(190, 235, 255, .40);
+}
+
+/* 下巴：产品名 + 型号 + 电源灯，像真显示器一样 */
+.scr-chin {
+    position: relative;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 10px;
+    height: 40px;
+    border-radius: 0 0 20px 20px;
+}
+.scr-chin-logo {
+    font-family: "Inter", "Segoe UI", "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
+    font-size: 20px;
+    font-weight: 800;
+    letter-spacing: .10em;
+    text-indent: .10em;
+    color: #e9f4fd;
+    text-shadow: 0 1px 0 rgba(0, 0, 0, .85), 0 0 18px rgba(140, 210, 255, .22);
+}
+.scr-chin-sub {
+    font-size: 9px;
+    letter-spacing: .30em;
+    color: rgba(150, 190, 215, .42);
+}
+.scr-chin-led {
+    position: absolute;
+    left: 22px;
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: var(--scr-a);
+    box-shadow: 0 0 8px var(--scr-a), 0 0 18px var(--scr-a);
+    animation: scr-pulse 2.4s ease-in-out infinite;
+}
+
+.scr-bezel.tone-mint { --scr-a: var(--scr-mint); --scr-b: #7dffd8; }
 .scr-bezel.tone-cyan { --scr-a: var(--scr-cyan); --scr-b: #8af3ff; }
+.scr-bezel.tone-sky { --scr-a: var(--scr-sky); --scr-b: #a8caff; }
+.scr-bezel.tone-ice { --scr-a: var(--scr-ice); --scr-b: #d8f0ff; }
+.scr-bezel.tone-violet { --scr-a: var(--scr-violet); --scr-b: #cdb0ff; }
+.scr-bezel.tone-indigo { --scr-a: var(--scr-indigo); --scr-b: #ecb6ff; }
 
 .scr-panel {
     position: relative;
     overflow: hidden;
-    border-radius: 12px;
-    padding: 16px 20px 14px;
+    border-radius: 9px;
+    padding: 15px 20px 13px;
     min-height: 460px;
-    color: #ddf3ff;
+    color: #dff5ff;
+    border: 1px solid rgba(0, 0, 0, .95);
     background:
-        linear-gradient(rgba(34, 225, 255, .055) 1px, transparent 1px) 0 0 / 100% 34px,
-        linear-gradient(90deg, rgba(34, 225, 255, .055) 1px, transparent 1px) 0 0 / 34px 100%,
-        radial-gradient(85% 65% at 12% 0%, rgba(34, 225, 255, .18), transparent 60%),
-        radial-gradient(75% 65% at 92% 6%, rgba(155, 92, 255, .20), transparent 62%),
-        radial-gradient(95% 85% at 70% 112%, rgba(0, 245, 196, .10), transparent 66%),
-        linear-gradient(170deg, #05080f 0%, #070d1a 46%, #04060e 100%);
-    box-shadow: inset 0 0 70px rgba(0, 0, 0, .7), inset 0 0 0 1px rgba(34, 225, 255, .14);
+        linear-gradient(rgba(34, 225, 255, .05) 1px, transparent 1px) 0 0 / 100% 30px,
+        linear-gradient(90deg, rgba(34, 225, 255, .05) 1px, transparent 1px) 0 0 / 30px 100%,
+        repeating-linear-gradient(60deg, rgba(34, 225, 255, .022) 0 2px, transparent 2px 30px),
+        radial-gradient(80% 62% at 6% -8%, rgba(34, 225, 255, .21), transparent 62%),
+        radial-gradient(70% 62% at 98% 0%, rgba(155, 92, 255, .22), transparent 64%),
+        radial-gradient(92% 82% at 72% 114%, rgba(0, 245, 196, .10), transparent 66%),
+        linear-gradient(172deg, #04070d 0%, #060b15 48%, #03050a 100%);
+    box-shadow:
+        inset 0 0 0 1px rgba(120, 210, 240, .15),
+        inset 0 1px 0 rgba(196, 246, 255, .24),
+        inset 0 0 90px rgba(0, 0, 0, .85),
+        inset 0 0 34px rgba(34, 225, 255, .06);
 }
 
 /* 面板四角的 HUD 定位角 */
@@ -5087,6 +5142,7 @@ body {
    字号、间距都用 vh/vw 换算，1080p / 2K / 4K 上都是一屏铺满，不会缩在左上角。 */
 .scr-bezel:fullscreen {
     display: flex;
+    flex-direction: column;
     width: 100vw;
     height: 100vh;
     overflow: hidden;
@@ -5097,6 +5153,13 @@ body {
     outline: none;
 }
 .scr-bezel:fullscreen::before { inset: 12px; }
+.scr-bezel:fullscreen::after { border-radius: 0; }
+
+/* 全屏时下巴跟着放大，仍然是一台显示器，不占太多高度 */
+.scr-bezel:fullscreen .scr-chin { height: clamp(20px, 3.2vh, 58px); flex: none; border-radius: 0; }
+.scr-bezel:fullscreen .scr-chin-logo { font-size: clamp(11px, 2vh, 34px); }
+.scr-bezel:fullscreen .scr-chin-sub { font-size: clamp(7px, .95vh, 14px); }
+.scr-bezel:fullscreen .scr-chin-led { left: clamp(16px, 1.6vw, 40px); width: clamp(5px, .8vh, 11px); height: clamp(5px, .8vh, 11px); }
 
 .scr-bezel:fullscreen .scr-panel {
     flex: 1;
@@ -5249,7 +5312,7 @@ body {
     box-shadow: 0 0 12px rgba(34, 225, 255, .35), inset 0 0 10px rgba(34, 225, 255, .12);
     clip-path: polygon(6px 0, 100% 0, 100% calc(100% - 6px), calc(100% - 6px) 100%, 0 100%, 0 6px);
 }
-.scr-live.is-overdue { color: var(--scr-amber); background: rgba(255, 166, 43, .10); box-shadow: 0 0 12px rgba(255, 166, 43, .4), inset 0 0 10px rgba(255, 166, 43, .14); }
+.scr-live.is-overdue { color: var(--scr-alert); background: rgba(190, 240, 255, .10); box-shadow: 0 0 12px rgba(190, 240, 255, .40), inset 0 0 10px rgba(190, 240, 255, .14); }
 
 .scr-hero {
     position: relative;
@@ -5258,6 +5321,17 @@ body {
     align-items: flex-end;
     gap: 26px;
     padding: 20px 4px 16px;
+}
+/* 主角区背后一条斜切的发光带，读数像是贴在仪表上 */
+.scr-hero::before {
+    content: "";
+    position: absolute;
+    inset: 4px -10px 2px -10px;
+    pointer-events: none;
+    border-left: 2px solid var(--scr-a);
+    background: linear-gradient(90deg, rgba(34, 225, 255, .09), rgba(34, 225, 255, .015) 46%, rgba(155, 92, 255, .07));
+    clip-path: polygon(0 0, 100% 0, calc(100% - 20px) 100%, 0 100%);
+    opacity: .8;
 }
 .scr-hero-left { min-width: 0; flex: 1; }
 .scr-hero-tag { font-size: 11px; letter-spacing: .22em; color: rgba(120, 215, 245, .72); }
@@ -5283,8 +5357,8 @@ body {
     text-shadow: 0 0 16px var(--scr-a), 0 0 46px rgba(34, 225, 255, .45);
     transition: color .2s ease;
 }
-.scr-hero-count.is-soon { color: var(--scr-amber); text-shadow: 0 0 16px rgba(255, 166, 43, .85), 0 0 44px rgba(255, 166, 43, .4); }
-.scr-hero-count.is-due { font-size: 38px; color: var(--scr-amber); animation: scr-blink 1.1s ease-in-out infinite; }
+.scr-hero-count.is-soon { color: var(--scr-alert); text-shadow: 0 0 18px rgba(210, 245, 255, .90), 0 0 52px rgba(160, 200, 255, .55); }
+.scr-hero-count.is-due { font-size: 38px; color: var(--scr-alert); animation: scr-blink 1.1s ease-in-out infinite; }
 @keyframes scr-blink { 0%, 100% { opacity: 1; } 50% { opacity: .35; } }
 
 /* HUD 刻度条：用重复渐变做出分段指示 */
@@ -5321,12 +5395,26 @@ body {
 .scr-card {
     --card-a: var(--scr-cyan);
     position: relative;
-    padding: 11px 13px 10px 15px;
-    border-radius: 8px;
+    padding: 11px 13px 10px 16px;
+    border-radius: 2px;
     overflow: hidden;
-    background: linear-gradient(150deg, rgba(16, 36, 60, .78), rgba(6, 13, 24, .72));
-    border: 1px solid rgba(34, 225, 255, .18);
-    box-shadow: inset 0 1px 0 rgba(180, 245, 255, .07), 0 8px 20px rgba(0, 0, 0, .34);
+    background:
+        linear-gradient(150deg, rgba(20, 44, 72, .82), rgba(5, 11, 20, .80));
+    border: 1px solid rgba(34, 225, 255, .16);
+    /* 切掉右上、左下两个角，像仪表读数板 */
+    clip-path: polygon(0 0, calc(100% - 12px) 0, 100% 12px, 100% 100%, 12px 100%, 0 calc(100% - 12px));
+}
+/* 右上切角补一道高光边 */
+.scr-card::after {
+    content: "";
+    position: absolute;
+    top: 0;
+    right: 0;
+    width: 17px;
+    height: 17px;
+    pointer-events: none;
+    background: linear-gradient(225deg, var(--card-a) 0 1.5px, transparent 1.5px);
+    opacity: .55;
 }
 /* 左侧发光竖条：区分任务分组色 */
 .scr-card::before {
@@ -5341,18 +5429,18 @@ body {
     box-shadow: 0 0 10px var(--card-a);
 }
 .scr-card.tone-mint { --card-a: var(--scr-mint); }
-.scr-card.tone-sky { --card-a: var(--scr-sky); }
-.scr-card.tone-violet { --card-a: var(--scr-violet); }
-.scr-card.tone-amber { --card-a: var(--scr-amber); }
-.scr-card.tone-rose { --card-a: var(--scr-rose); }
 .scr-card.tone-cyan { --card-a: var(--scr-cyan); }
-.scr-card.is-soon { border-color: rgba(255, 166, 43, .55); box-shadow: inset 0 1px 0 rgba(255, 215, 160, .08), 0 0 18px rgba(255, 166, 43, .14), 0 8px 20px rgba(0, 0, 0, .34); }
+.scr-card.tone-sky { --card-a: var(--scr-sky); }
+.scr-card.tone-ice { --card-a: var(--scr-ice); }
+.scr-card.tone-violet { --card-a: var(--scr-violet); }
+.scr-card.tone-indigo { --card-a: var(--scr-indigo); }
+.scr-card.is-soon { border-color: rgba(200, 242, 255, .55); box-shadow: inset 0 1px 0 rgba(220, 248, 255, .08), 0 0 18px rgba(170, 220, 255, .16), 0 8px 20px rgba(0, 0, 0, .34); }
 .scr-card.is-due {
-    border-color: rgba(255, 166, 43, .85);
+    border-color: rgba(214, 246, 255, .85);
     background: linear-gradient(150deg, rgba(12, 22, 38, .92), rgba(5, 10, 18, .90));
-    box-shadow: inset 0 1px 0 rgba(255, 215, 160, .10), 0 0 22px rgba(255, 166, 43, .18), 0 8px 20px rgba(0, 0, 0, .34);
+    box-shadow: inset 0 1px 0 rgba(224, 250, 255, .12), 0 0 26px rgba(170, 225, 255, .22), 0 8px 20px rgba(0, 0, 0, .34);
 }
-.scr-card.is-due::before { background: var(--scr-amber); box-shadow: 0 0 10px var(--scr-amber); }
+.scr-card.is-due::before { background: var(--scr-alert); box-shadow: 0 0 12px var(--scr-alert); }
 
 .scr-card-head { display: flex; align-items: center; gap: 8px; }
 .scr-card-name {
@@ -5383,7 +5471,7 @@ body {
     color: var(--card-a);
     text-shadow: 0 0 14px currentColor;
 }
-.scr-card.is-due .scr-card-count { color: #ffcf7d; animation: scr-blink 1.1s ease-in-out infinite; }
+.scr-card.is-due .scr-card-count { color: var(--scr-alert); animation: scr-blink 1.1s ease-in-out infinite; }
 .scr-card-bar {
     margin-top: 8px;
     height: 4px;
@@ -5414,7 +5502,7 @@ body {
     letter-spacing: .04em;
     color: rgba(150, 200, 230, .55);
 }
-.scr-foot-warn { color: var(--scr-amber); }
+.scr-foot-warn { color: var(--scr-alert); }
 
 .scr-empty { position: relative; z-index: 1; padding: 70px 10px; text-align: center; }
 .scr-empty-title { font-size: 19px; font-weight: 600; color: #e6f9ff; }

@@ -15,8 +15,25 @@
 5. 都没有 -> 报错并列出可用类型
 """
 from typing import Any, Dict, Generator, List, Optional
+import re
 
 from ptsite.base import BaseSiteSpider, build_cookie_jar, strip_tags, to_int  # noqa: F401
+
+# 视频/音频扩展名：qB 里单文件种子的 name 会带扩展名，站点标题一般不带，
+# 按名字精确比对前先剥掉，否则永远匹配不上。
+_MEDIA_EXT_RE = re.compile(
+    r"\.(mkv|mp4|avi|ts|m2ts|wmv|mov|flv|rmvb|iso|mpg|mpeg|m4v|webm|mp3|flac|wav|ape|m4a|aac|ogg|dts)$",
+    re.I,
+)
+
+
+def _strip_media_ext(name: str) -> str:
+    return _MEDIA_EXT_RE.sub("", (name or "").strip())
+
+
+def _norm_title(name: str) -> str:
+    """比对用归一化：去掉扩展名、折叠空白、忽略大小写。"""
+    return re.sub(r"\s+", " ", _strip_media_ext(name)).strip().lower()
 
 TYPE_ALIASES = {
     "mteam": "mteam",
@@ -213,6 +230,45 @@ class TorrentFetch:
         if fn is None:
             return None
         return fn(torrent_id)
+
+    def torrent_state(self, torrent_id) -> Optional[str]:
+        """透传：站点上这颗种子是 missing / exists / frozen，判断不了回 None。"""
+        fn = getattr(self._spider, "torrent_state", None)
+        if fn is None:
+            return None
+        try:
+            return fn(torrent_id)
+        except Exception as e:  # noqa: BLE001
+            from loguru import logger
+
+            logger.warning(f"[{self.site_name}] 核对种子 {torrent_id} 状态时出错，按「不动」处理: {e}")
+            return None
+
+    def find_torrent_id(self, name: str) -> str:
+        """按种子名在站内搜出种子 ID（映射缺失时的兜底）。
+
+        只认「去掉扩展名后完全同名」的结果：名字只相近的种子可能是另一个版本，
+        拿它的详情页去核对会得出错误结论。搜不到返回空串。
+        """
+        keyword = _strip_media_ext(str(name or "")).strip()
+        if not keyword:
+            return ""
+        try:
+            hits = self.search(keyword, limit=30) or []
+        except Exception as e:  # noqa: BLE001
+            from loguru import logger
+
+            logger.info(f"[{self.site_name}] 按名字搜种子失败（不作结论）：{e}")
+            return ""
+        want = _norm_title(keyword)
+        for hit in hits:
+            if not isinstance(hit, dict):
+                continue
+            if _norm_title(_strip_media_ext(str(hit.get("name") or ""))) == want:
+                tid = str(hit.get("id") or "").strip()
+                if tid.isdigit():
+                    return tid
+        return ""
 
     def torrent_missing(self, torrent_id) -> Optional[bool]:
         """透传：站点上这颗种子还在不在（True=已删，False=还在，None=判断不了）。

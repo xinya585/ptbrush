@@ -116,6 +116,14 @@ FATAL_TRACKER_MSG_RE = re.compile(
     re.I,
 )
 
+# 站点把种子冻结了（没删）的 tracker 文案：qB 会把它归到「Tracker 错误」，
+# 但站点上种子还在，按约定不能删本地文件，只提示。
+FROZEN_TRACKER_MSG_RE = re.compile(r"(torrent\s+frozen|frozen\s+torrent|种子.{0,4}冻结|種子.{0,4}凍結)", re.I)
+
+# qB 的 tracker status：0 禁用 / 1 未联系 / 2 正常 / 3 更新中 / 4 不工作 / 5 出错。
+# 4 和 5 都算「明确报错」——只认 4 会把 qB 5.x 标成 5 的报错整批漏掉。
+TRACKER_ERROR_STATUS = (4, 5)
+
 
 class _DelSnapshot:
     """把 qB 的种子信息包成「删种记录」需要的形状。
@@ -2052,18 +2060,21 @@ class QBTorrentService():
         """单个 tracker 是否明确处于报错状态。
 
         - 命中「站点已删种 / 种子不存在」这类文案，算明确报错；
-        - qB 的 status=4（not working）算明确报错；
+        - 命中「种子被冻结」文案，也算报错（qB 把它归在 Tracker 错误里）；
+        - qB 的 status=4（not working）或 status=5（error）算明确报错；
         - status=0/1/2/3、没有 status、或只有含糊文案，都不算「已确认报错」，
           保守按「还可能有救」处理。
         """
         msg = str(tr.get("msg") or tr.get("message") or "").strip()
         if msg and FATAL_TRACKER_MSG_RE.search(msg):
             return True
+        if msg and FROZEN_TRACKER_MSG_RE.search(msg):
+            return True
         try:
             status = int(tr.get("status"))
         except (TypeError, ValueError):
             status = None
-        return status == 4
+        return status in TRACKER_ERROR_STATUS
 
     @classmethod
     def _all_trackers_errored(cls, info: dict) -> bool:
@@ -2094,12 +2105,17 @@ class QBTorrentService():
         info["trackers"] = trs
         return trs
 
-    def _scan_tracker_msgs(self, qb, all_infos: List[dict], limit: int = 200) -> List[dict]:
-        """在 tracker 状态消息里找「站点那边已经没有这颗种子」的种。
+    def _scan_tracker_msgs(self, qb, all_infos: List[dict], limit: int = 400) -> List[dict]:
+        """挑出「有 tracker 在报错」的种子，作为核对候选。
 
-        老版本 qB 不会把这类种标成 error，只能看 tracker 回的话（Unregistered torrent /
-        torrent not found 之类）。整库逐颗查太贵，所以每次只扫 window 颗，游标存在类上，
-        下一轮接着往后扫，转完一圈从头再来。
+        不能只认「Unregistered torrent」这类已删种文案：qB 把「Torrent frozen」
+        「unexpected end of file」这些也算 Tracker 错误，老版本更是只在 tracker 状态
+        消息里体现，没有任何过滤菜单。所以候选口径统一为：
+        任一真实 HTTP(S) tracker 的 status >= 4，或带非空状态消息。
+        候选不等于删除，后面仍要「全部 tracker 都报错 + 站点核对」才动手。
+
+        整库逐颗查 tracker 太贵，默认一次取 400 颗（qB 5.x 的 info 能直接带 trackers），
+        超过时按游标轮转着把库过一遍。
         """
         if not all_infos:
             return []
@@ -2111,15 +2127,10 @@ class QBTorrentService():
         _TRACKER_SCAN_CURSOR[key] = (start + limit) % total
         hits: List[dict] = []
         for info in window:
-            trs = self._attach_trackers(qb.qb, info)
+            trs = [t for t in self._attach_trackers(qb.qb, info) if self._is_real_tracker(t)]
             if not trs:
                 continue
-            text = " ".join(
-                str(t.get("msg") or t.get("message") or "") for t in trs if isinstance(t, dict)
-            )
-            if not text.strip():
-                continue
-            if FATAL_TRACKER_MSG_RE.search(text):
+            if any(self._tracker_is_error(t) for t in trs):
                 hits.append(info)
         return hits
 
@@ -2175,6 +2186,58 @@ class QBTorrentService():
                 rows.append(info)
                 seen.add(h)
         return rows
+
+    def _site_by_tracker_info(self, info: dict, sites: dict):
+        """映射缺失时，按这颗种子挂的 tracker 域名反查站点配置。
+
+        规则和「补站点标签」的 tracker 兜底一致：自定义「Tracker 域名映射规则」优先，
+        其次按 tracker 主机名与站点 domain 的后缀匹配（tracker.totheglory.im → totheglory.im）。
+        """
+        hosts = [
+            self._tracker_host(t.get("url") or "")
+            for t in (info.get("trackers") or [])
+            if isinstance(t, dict)
+        ]
+        hosts = [h for h in hosts if h]
+        if not hosts:
+            return None
+        try:
+            rules = parse_tracker_map(
+                (self._config.tracker_map.rules if self._config.tracker_map else "") or ""
+            )
+        except Exception as e:  # noqa: BLE001
+            logger.warning(f"解析自定义 tracker 映射规则失败: {e}")
+            rules = {}
+        all_sites = list(self._config.sites or [])
+        for host in hosts:
+            custom = resolve_tracker_site(host, rules, all_sites) if rules else ""
+            if custom and custom in sites:
+                return sites[custom]
+            for name, cfg in sites.items():
+                dom = _norm_domain(getattr(cfg, "domain", "") or "")
+                if dom and (host == dom or host.endswith("." + dom)):
+                    return cfg
+        return None
+
+    @staticmethod
+    def _find_site_tid(site_cfg, name: str) -> str:
+        """按种子名在站内搜出种子 ID（只认去掉扩展名后完全同名）。"""
+        fetcher = None
+        try:
+            fetcher = TorrentFetch(site_cfg)
+            fn = getattr(fetcher, "find_torrent_id", None)
+            if fn is None:
+                return ""
+            return str(fn(name) or "")
+        except Exception as e:  # noqa: BLE001
+            logger.info(f"按名字在站点搜种子失败（{getattr(site_cfg, 'name', '')}）: {e}")
+            return ""
+        finally:
+            if fetcher is not None:
+                try:
+                    fetcher.close()
+                except Exception:  # noqa: BLE001
+                    pass
 
     def clean_by_tracker_error(self, cap: int = 12, ttl_hours: float = 6.0) -> int:
         """qB 里 Tracker 报错的种子，去站点核对：站点已经删种就本地也删（含已下载文件）。
@@ -2245,7 +2308,7 @@ class QBTorrentService():
             logger.warning(f"按名字读取种子记录失败（Tracker 核对继续）: {e}")
 
         now = time.time()
-        checked = deleted = 0
+        checked = deleted = kept = skipped = 0
         # 保护名单（标签/分类）对这颗种同样生效：文档承诺「命中保护名单不参与任何自动删种」，
         # 站点删种也算自动删种的一种——用户显式标了留着，就不在这里替他删。
         keep = self._keep_tokens()
@@ -2256,18 +2319,43 @@ class QBTorrentService():
             if keep and self._is_protected(info, keep):
                 continue
             name = str(info.get("name") or "").split("__meta.")[0]
+            err = self._tracker_error_text(info)
+
             site, tid = hash_map.get(h) or by_name.get(name) or ("", "")
-            if not site or not tid:
+            site_cfg = sites.get(site) if site else None
+            if site_cfg is None or not tid:
+                # 映射缺失（老种子、或库里记录被历史清理删掉）：先按 tracker 域名认站点，
+                # 再按名字在站内精确搜种子 ID；两样都拿不到就只报备、不动手。
+                guess = site_cfg or self._site_by_tracker_info(info, sites)
+                if guess is not None:
+                    site = str(getattr(guess, "name", "") or site)
+                    site_cfg = guess
+                    if not tid:
+                        tid = self._find_site_tid(guess, name)
+            missing_by_tracker = False
+            if site_cfg is not None and not tid:
+                # 站点认出来了，但站内按名字搜不到这颗种子：
+                # tracker 又明确回「未注册 / 不存在」时，按站点已删种处理；
+                # 其它模糊报错只报备，不动手。
+                if FATAL_TRACKER_MSG_RE.search(err or ""):
+                    missing_by_tracker = True
+                    logger.warning(
+                        f"站点内按名字搜不到该种子，tracker 又报未注册，按站点删种处理: {name}"
+                        f"（{site}）｜{err}"
+                    )
+            if site_cfg is None or (not tid and not missing_by_tracker):
+                logger.info(
+                    f"Tracker 报错但找不到站点/种子 ID，无法去站点核对（保留）: {name}"
+                    + (f"，原因: {err}" if err else "")
+                )
+                skipped += 1
                 continue
-            site_cfg = sites.get(site)
-            if site_cfg is None:
-                continue
-            key = f"{site}:{tid}"
+
+            key = f"{site}:{tid or name}"
             last = _TRACKER_CHECK_AT.get(key)
             if last and now - last < ttl_hours * 3600:
                 continue
 
-            err = self._tracker_error_text(info)
             checked += 1
             _TRACKER_CHECK_AT[key] = now
 
@@ -2278,6 +2366,7 @@ class QBTorrentService():
                     f"Tracker 有报错，但并非全部 tracker 都报错，保留: {name}（{site} {tid}）"
                     + (f"，原因: {err}" if err else "")
                 )
+                kept += 1
                 time.sleep(2)
                 continue
 
@@ -2286,26 +2375,43 @@ class QBTorrentService():
                     f"Tracker 报错但域名与映射站点对不上，先不动: {name}（映射 {site} {tid}）"
                     f"｜{err or '无 tracker 文案'}"
                 )
+                kept += 1
                 time.sleep(2)
                 continue
 
-            missing: Optional[bool] = None
+            state: Optional[str] = "missing" if missing_by_tracker else None
             fetcher = None
-            try:
-                fetcher = TorrentFetch(site_cfg)
-                missing = fetcher.torrent_missing(tid)
-            except Exception as e:  # noqa: BLE001
-                logger.warning(f"Tracker 报错核对失败（按「不动」处理）{site} {tid}: {e}")
-                missing = None
-            finally:
-                if fetcher is not None:
-                    try:
-                        fetcher.close()
-                    except Exception:  # noqa: BLE001
-                        pass
+            if not missing_by_tracker:
+                try:
+                    fetcher = TorrentFetch(site_cfg)
+                    fn = getattr(fetcher, "torrent_state", None)
+                    if fn is not None:
+                        state = fn(tid)
+                    if state is None:
+                        # 兼容没有 torrent_state 的适配器：退回布尔判断
+                        missing = fetcher.torrent_missing(tid)
+                        state = "missing" if missing is True else ("exists" if missing is False else None)
+                except Exception as e:  # noqa: BLE001
+                    logger.warning(f"Tracker 报错核对失败（按「不动」处理）{site} {tid}: {e}")
+                    state = None
+                finally:
+                    if fetcher is not None:
+                        try:
+                            fetcher.close()
+                        except Exception:  # noqa: BLE001
+                            pass
 
-            if missing is not True:
-                if missing is False:
+            if state == "frozen":
+                logger.warning(
+                    f"站点把种子冻结了（没删），按「站点未删种」保留: {name}（{site} {tid}）"
+                    + (f"，原因: {err}" if err else "")
+                )
+                kept += 1
+                time.sleep(2)
+                continue
+
+            if state != "missing":
+                if state == "exists":
                     logger.info(
                         f"Tracker 报错但站点上种子还在，保留继续做种: {name}（{site} {tid}）"
                         + (f"，原因: {err}" if err else "")
@@ -2315,10 +2421,14 @@ class QBTorrentService():
                         f"Tracker 报错，站点状态核对不了，先不动: {name}（{site} {tid}）"
                         + (f"，原因: {err}" if err else "")
                     )
+                kept += 1
                 time.sleep(2)
                 continue
 
-            detail = (f"站点已删除该种子（{site} {tid}）" + (f"，Tracker 报错: {err}" if err else ""))
+            detail = (
+                ("站点内搜不到该种子（tracker 报未注册）" if missing_by_tracker else f"站点已删除该种子（{site} {tid}）")
+                + (f"，Tracker 报错: {err}" if err else "")
+            )
             logger.warning(f"站点已删种，本地一并删除（含已下载文件）: {name} | {detail}")
             try:
                 ok = qb.delete_torrents([h])
@@ -2334,8 +2444,12 @@ class QBTorrentService():
                 )
                 deleted += 1
             time.sleep(2)
-        if checked:
-            logger.info(f"Tracker 报错核对完成：核对 {checked} 颗，确认站点删种并清理 {deleted} 颗")
+        if pending:
+            logger.info(
+                f"Tracker 报错核对：候选 {len(pending)} 颗，核对 {checked} 颗，"
+                f"确认站点删种并清理 {deleted} 颗，保留 {kept} 颗，"
+                f"缺站点映射跳过 {skipped} 颗"
+            )
         # 清掉过期的核对记录，别让字典无限长
         for k in [k for k, v in _TRACKER_CHECK_AT.items() if now - v > 7 * 86400]:
             _TRACKER_CHECK_AT.pop(k, None)

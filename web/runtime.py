@@ -11,6 +11,8 @@ _scheduler = None
 BRUSH_JOB_ID = "brush_job"
 # 删种与状态检查的独立任务（周期由 [brush].check_interval 控制，与刷流周期分开）
 CHECK_JOB_ID = "brush_check_job"
+# Tracker 状态扫描（固定 10 分钟，起点错开 90 秒，避开 5 分钟一轮的删种检查）
+TRACKER_JOB_ID = "tracker_check_job"
 # CookieCloud 自动同步（周期由 [cookiecloud].sync_interval 控制）
 COOKIECLOUD_JOB_ID = "cookiecloud_sync_job"
 

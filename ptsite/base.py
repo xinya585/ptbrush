@@ -301,6 +301,14 @@ class BaseSiteSpider(ABC):
             pass
 
     # ---------------- 种子存在性核对 ---------------------------
+    def torrent_state(self, torrent_id) -> Optional[str]:
+        """站点上这颗种子的状态：missing / exists / frozen，判断不了回 None。
+
+        默认实现返回 None（不下结论）。只有能稳定解析详情页的适配器（NexusPHP）才实现，
+        别的站宁可「不动」，也不要因为解析失败误删种子。
+        """
+        return None
+
     def torrent_missing(self, torrent_id) -> Optional[bool]:
         """站点上这颗种子还在不在：True=已删除/不存在，False=还在，None=判断不了。
 

@@ -71,7 +71,13 @@ import tasks as tasks
 from config.config import BrushConfig, PTBrushConfig
 from version import get_version
 from web.server import start_web_server_thread
-from web.runtime import set_scheduler, BRUSH_JOB_ID, CHECK_JOB_ID, COOKIECLOUD_JOB_ID
+from web.runtime import (
+    set_scheduler,
+    BRUSH_JOB_ID,
+    CHECK_JOB_ID,
+    TRACKER_JOB_ID,
+    COOKIECLOUD_JOB_ID,
+)
 from db import migrate_database
 
 if ARGS.version:
@@ -228,6 +234,22 @@ def main():
         replace_existing=True
     )
     logger.info(f"删种与状态检查周期: {check_interval} 分钟")
+
+    # Tracker 状态扫描：固定 10 分钟一轮。
+    # 为什么不跟着 check_interval：核对要逐颗访问站点详情页（每颗歇 2 秒、每轮最多 12 颗），
+    # 5 分钟一轮既没必要也容易和「站点抓种 / 删种检查」抢站点；
+    # 10 分钟足够让报错的种在一刻钟内被发现，又不至于频繁打站点。
+    # 起点延后 90 秒：错开 5 分钟整点那一批任务（刷流、删种、速率采样都在整点上）。
+    tracker_interval = 10
+    scheduler.add_job(
+        tasks.tracker_check,
+        "interval",
+        minutes=tracker_interval,
+        id=TRACKER_JOB_ID,
+        next_run_time=datetime.now() + timedelta(seconds=90),
+        replace_existing=True
+    )
+    logger.info(f"Tracker 状态扫描周期: {tracker_interval} 分钟（起点错开 90 秒）")
 
     # CookieCloud 自动同步：每 sync_interval 分钟检查一次，按勾选的触发条件决定要不要写回站点。
     # 开关关着也照样注册任务（任务内部自己判断），这样 Web 端打开开关不用重启容器。
