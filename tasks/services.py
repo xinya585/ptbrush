@@ -1225,7 +1225,6 @@ class QBTorrentService():
             threshold_mbps = 0.0
         if minutes <= 0 or threshold_mbps <= 0:
             return 0
-        threshold = threshold_mbps * 1024 * 1024
         window = minutes * 60
         hr_keys = self._hit_and_run_keys()
         keep = self._keep_tokens()
@@ -2309,6 +2308,7 @@ class QBTorrentService():
 
         now = time.time()
         checked = deleted = kept = skipped = 0
+        protected = ttl_skipped = 0
         # 保护名单（标签/分类）对这颗种同样生效：文档承诺「命中保护名单不参与任何自动删种」，
         # 站点删种也算自动删种的一种——用户显式标了留着，就不在这里替他删。
         keep = self._keep_tokens()
@@ -2317,6 +2317,10 @@ class QBTorrentService():
                 logger.info(f"本轮 Tracker 核对已达上限 {cap} 颗，剩下的下一轮继续")
                 break
             if keep and self._is_protected(info, keep):
+                protected += 1
+                logger.info(
+                    f"Tracker 报错但命中保护名单，按用户标记保留（不核对站点）: {info.get('name') or h}"
+                )
                 continue
             name = str(info.get("name") or "").split("__meta.")[0]
             err = self._tracker_error_text(info)
@@ -2354,6 +2358,7 @@ class QBTorrentService():
             key = f"{site}:{tid or name}"
             last = _TRACKER_CHECK_AT.get(key)
             if last and now - last < ttl_hours * 3600:
+                ttl_skipped += 1
                 continue
 
             checked += 1
@@ -2448,7 +2453,8 @@ class QBTorrentService():
             logger.info(
                 f"Tracker 报错核对：候选 {len(pending)} 颗，核对 {checked} 颗，"
                 f"确认站点删种并清理 {deleted} 颗，保留 {kept} 颗，"
-                f"缺站点映射跳过 {skipped} 颗"
+                f"缺站点映射跳过 {skipped} 颗，"
+                f"命中保护名单 {protected} 颗，{ttl_hours:g} 小时内已核对过跳过 {ttl_skipped} 颗"
             )
         # 清掉过期的核对记录，别让字典无限长
         for k in [k for k, v in _TRACKER_CHECK_AT.items() if now - v > 7 * 86400]:
@@ -2993,11 +2999,11 @@ class BrushService():
 
             # 站点体积配额：该站已有占用 + 这颗的体积 超过该站上限就跳过（体积未知的放行，
             # 交给下游的磁盘下限兜底，避免因为 RSS 行缺体积把整个站点堵死）
-            site_key = str(torrent.site or "")
-            cap = int(quota_limits.get(site_key, 0) or 0)
+            site_k = str(torrent.site or "")
+            cap = int(quota_limits.get(site_k, 0) or 0)
             if cap > 0:
                 cand_size = int(torrent.size or 0)
-                used = site_usage.get(site_key, 0)
+                used = site_usage.get(site_k, 0)
                 if self._quota_exceeded(cap, used, cand_size):
                     logger.info(
                         "站点体积配额已满，跳过种子: {} (站点:{}，已占 {:.2f}GiB + 本种 {:.2f}GiB > 上限 {:.1f}GiB)".format(
@@ -3215,7 +3221,9 @@ class BrushService():
                 .where(
                     (BrushFailRecord.site == site)
                     & (BrushFailRecord.torrent_id == str(torrent_id))
-                    & (BrushFailRecord.created_time >= cutoff)
+                    # 退避窗口按「最近一次失败」算：反复失败的候选每失败一次就重新计时，
+                    # created_time 只记首次出现，不能拿来判窗口。
+                    & (BrushFailRecord.updated_time >= cutoff)
                 )
                 .first()
             )
@@ -3230,7 +3238,10 @@ class BrushService():
                 site=site, torrent_id=str(torrent_id), defaults={"reason": reason[:200]}
             )
             row.reason = reason[:200]
-            row.created_time = datetime.now()
+            # created_time 只表示首次记录；最近一次失败写在 updated_time。
+            # 之前两者都改 created_time，导致库里出现 created 晚于 updated 的怪记录。
+            row.created_time = row.created_time or datetime.now()
+            row.updated_time = datetime.now()
             row.save()
         except Exception as e:
             logger.warning(f"记录加种失败退避失败（不影响主流程）: {e}")

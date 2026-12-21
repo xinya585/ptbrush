@@ -23,6 +23,9 @@ database = peewee.SqliteDatabase(
         'mmap_size': 268435456,
         'temp_store': 'memory',
         'wal_autocheckpoint': 10000,
+        # 多线程任务（刷流 / 抓种 / 删种）同时写时，默认 5 秒等锁会偶发
+        # "database is locked"；放宽到 10 秒让写操作排队而不是报错。
+        'busy_timeout': 10000,
     })
 
 

@@ -8,6 +8,7 @@ import QuickStart from './views/QuickStart.js';
 import Share from './views/Share.js';
 import Search from './views/Search.js';
 import Logs from './views/Logs.js';
+import Reference from './views/Reference.js';
 import Security from './views/Security.js';
 import Login from './views/Login.js';
 
@@ -24,10 +25,11 @@ export const router = createRouter({
         { path: '/share', component: Share, meta: { title: '参数广场' } },
         { path: '/share/site/:domain', component: Share, meta: { title: '参数广场' } },
         { path: '/search', component: Search, meta: { title: '搜片' } },
+        { path: '/reference', component: Reference, meta: { title: '参考数据' } },
         { path: '/logs', component: Logs, meta: { title: '日志' } },
         { path: '/security', component: Security, meta: { title: '系统设置' } },
-        // 详单已并进系统设置，旧书签统一跳到合并后的页面
-        { path: '/verified', redirect: '/security' },
+        // 详单已从系统设置迁到「参考数据」，旧书签统一跳过去
+        { path: '/verified', redirect: '/reference' },
         // 老链接和书签还指向 /config，统一落到刷流配置
         { path: '/config', redirect: '/brush' },
         { path: '/login', component: Login, meta: { title: '登录', public: true } },

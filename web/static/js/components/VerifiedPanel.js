@@ -1,7 +1,7 @@
 import { defineComponent } from 'vue';
 
 /**
- * 详单内容面板：嵌在「系统设置」页的「详单」页签里。
+ * 详单内容面板：嵌在「参考数据」页的「适配详单」页签里。
  *
  * 把「已实测适配」的站点摊开给用户看：站点、域名、列表页、实测到的免费 / 2X免费 数量、
  * 判定方式（列表 + 详情页双校验）。下面再说明覆盖有限，欢迎通过 GitHub Issue 反馈站点适配问题。
@@ -21,6 +21,7 @@ const SITES = [
     { name: '猫站', domain: 'pterclub.net', type: 'NexusPHP', list: 'torrents.php', free: 59, free2x: 1, note: '标准标记，含 2X免费' },
     { name: '皇后', domain: 'open.cd', type: 'NexusPHP', list: 'torrents.php', free: 9, free2x: 4, note: '音乐站，2X免费 与 免费 分开认' },
     { name: '观众', domain: 'audiences.me', type: 'NexusPHP', list: 'torrents.php', free: 78, free2x: 0, note: '无 spstate 筛选器，靠正文标记识别' },
+    { name: '海豚', domain: 'dicmusic.com', type: 'Gazelle', list: 'torrents.php?freetorrent=1', free: 3, free2x: 0, note: '音乐站，列表页带 freetorrent=1 直接只取免费种，按 tl_free 标记判剩余时间' },
     { name: '馒头', domain: 'zp.m-team.io', type: 'M-Team', list: 'api/search', free: 17, free2x: 0, note: '按 API discount 字段判定' },
     { name: '高清杜比', domain: 'uhddolby.com', type: 'NexusPHP', list: 'torrents.php', free: 73, free2x: 2, note: '标准标记，含 2X免费' },
     { name: '肉丝', domain: 'rousi.pro', type: 'PeerGo', list: 'api/v1/torrents', free: 2, free2x: 0, note: 'PeerGo 接口，按 promotion 字段判定；下载种子需 Cookie' },
@@ -59,8 +60,8 @@ export default defineComponent({
                     <p style="margin:0 0 8px;">
                         PTBrush 的促销识别按站点分别适配：先读列表页自己的促销标记（图标、class、文案各站不同），
                         种子真正下载后再回查详情页，确认促销是否仍然有效。能稳定识别
-                        <el-tag size="small" type="success" effect="plain">免费</el-tag>
-                        <el-tag size="small" type="success" effect="plain">2X免费</el-tag>
+                        <el-tag size="small" type="success" effect="plain" disable-transitions>免费</el-tag>
+                        <el-tag size="small" type="success" effect="plain" disable-transitions>2X免费</el-tag>
                         的站点才列入下表；2X上传、50%/30%下载和 1/3/14 日返还种不参与刷流。
                     </p>
                     <p style="margin:0 0 8px;">
@@ -106,7 +107,7 @@ export default defineComponent({
                     </el-table-column>
                     <el-table-column label="适配状态" width="95" align="center">
                         <template #default>
-                            <el-tag size="small" type="success" effect="plain">已适配</el-tag>
+                            <el-tag size="small" type="success" effect="plain" disable-transitions>已适配</el-tag>
                         </template>
                     </el-table-column>
                 </el-table>
@@ -117,7 +118,7 @@ export default defineComponent({
                                 <div class="verified-site-name">{{ row.name }}</div>
                                 <div class="verified-card-note">{{ row.note }}</div>
                             </div>
-                            <el-tag size="small" type="success" effect="plain">已适配</el-tag>
+                            <el-tag size="small" type="success" effect="plain" disable-transitions>已适配</el-tag>
                         </div>
                         <div class="verified-card-meta">
                             <span class="verified-domain">{{ maskDomain(row.domain) }}</span>

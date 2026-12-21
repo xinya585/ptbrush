@@ -200,6 +200,20 @@ def main():
     job_defaults = {"coalesce": True, "max_instances": 1}
     scheduler = BlockingScheduler(
         executors=executors, job_defaults=job_defaults)
+
+    def grid_start(period_minutes: int, offset_seconds: int = 0) -> datetime:
+        """下一次落在「整点网格 + 相位偏移」上的时间。
+
+        不用 now+interval：那样重启几次之后各任务的相位就随机了，
+        删种、抓种、刷流很容易又撞回同一秒抢 SQLite 写锁。
+        这里固定相位——刷流 :00、标签 :01、抓种 :02、删种 :03、Tracker :06。
+        """
+        now = datetime.now()
+        base = now.replace(hour=0, minute=0, second=0, microsecond=0) + timedelta(seconds=offset_seconds)
+        step = timedelta(minutes=max(1, int(period_minutes)))
+        if base <= now:
+            base += step * (int((now - base).total_seconds() // step.total_seconds()) + 1)
+        return base
         
     # 刷流任务：间隔可配置（默认 10 分钟，最小 5 分钟），受刷流任务工作时间设置
     brush_interval = 10
@@ -212,6 +226,7 @@ def main():
         "interval",
         minutes=brush_interval,
         id=BRUSH_JOB_ID,
+        next_run_time=grid_start(brush_interval, 0),
         replace_existing=True
     )
     # 注册到 runtime，Web 端保存配置后可以即时重设间隔，不必重启容器
@@ -231,6 +246,8 @@ def main():
         "interval",
         minutes=check_interval,
         id=CHECK_JOB_ID,
+        # 相位固定在整点后 3 分钟：刷流在 :00、抓种在 :02，三者不撞同一秒。
+        next_run_time=grid_start(check_interval, 180),
         replace_existing=True
     )
     logger.info(f"删种与状态检查周期: {check_interval} 分钟")
@@ -239,17 +256,19 @@ def main():
     # 为什么不跟着 check_interval：核对要逐颗访问站点详情页（每颗歇 2 秒、每轮最多 12 颗），
     # 5 分钟一轮既没必要也容易和「站点抓种 / 删种检查」抢站点；
     # 10 分钟足够让报错的种在一刻钟内被发现，又不至于频繁打站点。
-    # 起点延后 90 秒：错开 5 分钟整点那一批任务（刷流、删种、速率采样都在整点上）。
+    # 相位固定在整点后 4 分钟：刷流 :00、标签补齐 :01、抓种 :02、删种 :03。
+    # 10 分钟一跑的任务不能占用 :01/:03 这类奇数相位——5 分钟任务每 10 分钟就会
+    # 绕过一圈回到同一个相位，所以放在 :04，和它们永远错开。
     tracker_interval = 10
     scheduler.add_job(
         tasks.tracker_check,
         "interval",
         minutes=tracker_interval,
         id=TRACKER_JOB_ID,
-        next_run_time=datetime.now() + timedelta(seconds=90),
+        next_run_time=grid_start(tracker_interval, 240),
         replace_existing=True
     )
-    logger.info(f"Tracker 状态扫描周期: {tracker_interval} 分钟（起点错开 90 秒）")
+    logger.info(f"Tracker 状态扫描周期: {tracker_interval} 分钟（起点错开 4 分钟）")
 
     # CookieCloud 自动同步：每 sync_interval 分钟检查一次，按勾选的触发条件决定要不要写回站点。
     # 开关关着也照样注册任务（任务内部自己判断），这样 Web 端打开开关不用重启容器。
@@ -298,21 +317,25 @@ def main():
     # 每 10 分钟抓一次 PT 站的种子（候选库）。
     # 页面上的「刷流间隔」只管「多久从候选库里挑种加进下载器」，
     # 抓种太慢会让 5 分钟的挑种一直在啃 30 分钟前的旧数据。
+    # 相位固定在整点后 2 分钟：抓种写候选库、刷流读候选库并写加种流水，
+    # 两者同一秒开跑就会挤在同一个 SQLite 写锁上（抓种忙时刷流只能等锁）。
     scheduler.add_job(
         tasks.fetch_pt_torrents,
         "interval",
         minutes=10,
         id="fetch_pt_torrents",
+        next_run_time=grid_start(10, 120),
         replace_existing=True
     )
     
     # qB 站点标签补齐：老种子（早期加种没有标签）和手工加进分类的种子都要补，
     # 仪表盘「做种数/做种量」按标签核对口径统计，缺标签就会漏算。跟着 5 分钟数据刷新走。
+    # 相位放整点后 1 分钟，避开刷流（:00）和抓种（:02）。
     scheduler.add_job(
         tasks.sync_qb_site_tags,
         "interval",
         minutes=5,
-        next_run_time=datetime.now() + timedelta(seconds=60),
+        next_run_time=grid_start(5, 60),
         id="qb_site_tags",
         replace_existing=True
     )
@@ -332,20 +355,27 @@ def main():
     )
 
     # 每 7 天对数据库执行一次 VACUUM 瘦身（从 clean_long_time_no_activate_torrents 拆出，
-    # 原先每分钟一次会导致整库重写约 ~120MB，对 SSD 寿命冲击极大）
+    # 原先每分钟一次会导致整库重写约 ~120MB，对 SSD 寿命冲击极大）。
+    # 固定周日 04:40，别用 interval days=7：那种写法会在每次重启时立刻跑一遍 VACUUM，
+    # 重启频繁的机器等于每次都锁库十几秒。
     scheduler.add_job(
         tasks.vacuum_database,
-        "interval",
-        days=7
+        "cron",
+        day_of_week="sun",
+        hour=4,
+        minute=40,
+        id="vacuum_database",
+        replace_existing=True,
+        misfire_grace_time=3600,
     )
 
     # 每 6 小时刷新一次站点账号数据（用户名/上传下载量/分享率/做种数 + 图标缓存）。
-    # 启动 2 分钟后就先跑一次，新部署的容器不用干等 6 小时才有数据。
+    # 启动 5 分钟后就先跑一次（等 :02 的抓种跑完，别和它一起打站点），新部署的容器不用干等 6 小时。
     scheduler.add_job(
         tasks.refresh_site_data,
         "interval",
         hours=6,
-        next_run_time=datetime.now() + timedelta(seconds=120),
+        next_run_time=datetime.now() + timedelta(seconds=300),
         id="site_data_refresh",
         replace_existing=True
     )
@@ -356,7 +386,7 @@ def main():
         tasks.refresh_brush_sites,
         "interval",
         minutes=5,
-        next_run_time=datetime.now() + timedelta(seconds=60),
+        next_run_time=grid_start(5, 60),
         id="brush_site_refresh",
         replace_existing=True
     )

@@ -4,14 +4,14 @@
 不用重启容器让新配置生效。
 """
 
-from datetime import datetime
+from datetime import datetime, timedelta
 
 _scheduler = None
 
 BRUSH_JOB_ID = "brush_job"
 # 删种与状态检查的独立任务（周期由 [brush].check_interval 控制，与刷流周期分开）
 CHECK_JOB_ID = "brush_check_job"
-# Tracker 状态扫描（固定 10 分钟，起点错开 90 秒，避开 5 分钟一轮的删种检查）
+# Tracker 状态扫描（固定 10 分钟，相位在整点后 4 分钟，避开刷流/抓种/删种）
 TRACKER_JOB_ID = "tracker_check_job"
 # CookieCloud 自动同步（周期由 [cookiecloud].sync_interval 控制）
 COOKIECLOUD_JOB_ID = "cookiecloud_sync_job"
@@ -78,6 +78,25 @@ def job_snapshot():
 
 
 
+def _align_phase(scheduler, job_id: str, minutes: int, offset_seconds: int = 0) -> None:
+    """把任务的下次运行对齐到「整点网格 + 相位」，保存配置后不会把错峰打乱。
+
+    reschedule_job 会把 next_run_time 改成 now+interval，多保存几次配置，
+    刷流/删种/抓种就会重新撞回同一秒。这里按当天零点起算的网格重算下一次时间。
+    """
+    try:
+        now = datetime.now()
+        base = now.replace(hour=0, minute=0, second=0, microsecond=0) + timedelta(seconds=offset_seconds)
+        step = max(1, int(minutes)) * 60
+        if base <= now:
+            passed = (now - base).total_seconds()
+            base = base + timedelta(seconds=(int(passed // step) + 1) * step)
+        scheduler.modify_job(job_id, next_run_time=base)
+    except Exception:  # noqa: BLE001
+        # 对齐失败不影响任务本身（只是相位退化成 now+interval）
+        pass
+
+
 def reschedule_brush(minutes) -> bool:
     """把刷流任务改成每 minutes 分钟一次；返回是否真的改成功了。
 
@@ -93,6 +112,8 @@ def reschedule_brush(minutes) -> bool:
         return False
     try:
         scheduler.reschedule_job(BRUSH_JOB_ID, trigger="interval", minutes=minutes)
+        # 刷流占整点相位（:00），和抓种（:02）、删种检查（:03）错开
+        _align_phase(scheduler, BRUSH_JOB_ID, minutes, 0)
         return True
     except Exception:
         return False
@@ -109,6 +130,8 @@ def reschedule_check(minutes) -> bool:
         return False
     try:
         scheduler.reschedule_job(CHECK_JOB_ID, trigger="interval", minutes=minutes)
+        # 与 main.py 里的起点保持一致：整点后 3 分钟起跑
+        _align_phase(scheduler, CHECK_JOB_ID, minutes, 180)
         return True
     except Exception:
         return False

@@ -2611,6 +2611,56 @@ body {
     padding-right: 0;
 }
 
+/* 顶部导航收拢成两级：分组标题与普通项同高，展开面板沿用深色 */
+.app-header-inner .el-sub-menu__title {
+    padding: 0 10px 0 18px;
+}
+
+.app-header-inner .el-sub-menu__icon-arrow {
+    margin-left: 6px;
+    font-size: 11px;
+}
+
+.app-header-inner .el-sub-menu.is-active > .el-sub-menu__title,
+.app-header-inner .el-sub-menu.is-opened > .el-sub-menu__title {
+    color: #67c23a !important;
+    border-bottom-color: #67c23a;
+}
+
+.app-nav-pop {
+    background: #1f2937 !important;
+    border: 0 !important;
+    border-radius: 8px !important;
+    box-shadow: 0 12px 30px rgba(15, 23, 42, 0.32) !important;
+}
+
+.app-nav-pop .el-menu,
+.app-nav-pop .el-menu--popup {
+    background: #1f2937 !important;
+    border: 0 !important;
+    border-radius: 8px !important;
+    padding: 6px 0 !important;
+    min-width: 150px;
+}
+
+.app-nav-pop .el-menu-item {
+    height: 36px;
+    line-height: 36px;
+    padding: 0 16px !important;
+    color: #cbd5e1 !important;
+    background: transparent !important;
+}
+
+.app-nav-pop .el-menu-item:hover {
+    background: rgba(255, 255, 255, 0.08) !important;
+    color: #f1f5f9 !important;
+}
+
+.app-nav-pop .el-menu-item.is-active {
+    color: #67c23a !important;
+    background: rgba(103, 194, 58, 0.14) !important;
+}
+
 .app-header-inner > .el-button {
     flex: none;
     margin-left: 0;

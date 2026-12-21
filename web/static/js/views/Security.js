@@ -2,7 +2,6 @@ import { defineComponent, ref, computed, onMounted } from 'vue';
 import { ElMessage, ElMessageBox } from 'element-plus';
 import { api } from '../api.js';
 import PasswordCard from '../components/PasswordCard.js';
-import VerifiedPanel from '../components/VerifiedPanel.js';
 
 /**
  * 系统设置页。
@@ -12,12 +11,12 @@ import VerifiedPanel from '../components/VerifiedPanel.js';
  * 2. 备份与恢复      —— 一键导出全部配置数据；换设备导入恢复
  * 3. 下载与更新节点  —— 安装包走哪个节点（CF / 海外），更新清单一律自动选最快
  *
- * CookieCloud 同步已迁到「站点配置」页；详单作为本页「详单」页签。
+ * CookieCloud 同步已迁到「站点配置」页；详单已迁到「参考数据」页。
  */
 
 export default defineComponent({
     name: 'Security',
-    components: { PasswordCard, VerifiedPanel },
+    components: { PasswordCard },
     setup() {
         const loading = ref(false);
         const loginRequired = ref(false);
@@ -499,10 +498,6 @@ export default defineComponent({
                     <div v-if="upd.has_update && upd.notes" class="upd-notes">{{ upd.notes }}</div>
                 </div>
             </el-card>
-                </el-tab-pane>
-
-                <el-tab-pane label="详单" name="verified" lazy>
-                    <VerifiedPanel />
                 </el-tab-pane>
             </el-tabs>
         </div>

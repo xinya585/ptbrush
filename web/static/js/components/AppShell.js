@@ -196,12 +196,19 @@ export default defineComponent({
                     router>
                     <el-menu-item index="/dashboard">仪表盘</el-menu-item>
                     <el-menu-item index="/screen">任务屏</el-menu-item>
-                    <el-menu-item index="/sites">站点配置</el-menu-item>
-                    <el-menu-item index="/downloader">下载器配置</el-menu-item>
-                    <el-menu-item index="/brush">刷流配置</el-menu-item>
+                    <el-sub-menu index="nav-cfg" popper-class="app-nav-pop">
+                        <template #title>配置</template>
+                        <el-menu-item index="/sites">站点配置</el-menu-item>
+                        <el-menu-item index="/downloader">下载器配置</el-menu-item>
+                        <el-menu-item index="/brush">刷流配置</el-menu-item>
+                    </el-sub-menu>
                     <el-menu-item index="/start">快速开始</el-menu-item>
-                    <el-menu-item index="/share">参数广场</el-menu-item>
-                    <el-menu-item index="/search">搜片</el-menu-item>
+                    <el-sub-menu index="nav-tool" popper-class="app-nav-pop">
+                        <template #title>工具</template>
+                        <el-menu-item index="/search">搜片</el-menu-item>
+                        <el-menu-item index="/share">参数广场</el-menu-item>
+                        <el-menu-item index="/reference">参考数据</el-menu-item>
+                    </el-sub-menu>
                     <el-menu-item index="/logs">日志</el-menu-item>
                     <el-menu-item index="/security">系统设置</el-menu-item>
                 </el-menu>
@@ -296,6 +303,7 @@ export default defineComponent({
                     <el-menu-item index="/start">快速开始</el-menu-item>
                     <el-menu-item index="/share">参数广场</el-menu-item>
                     <el-menu-item index="/search">搜片</el-menu-item>
+                    <el-menu-item index="/reference">参考数据</el-menu-item>
                     <el-menu-item index="/logs">日志</el-menu-item>
                     <el-menu-item index="/security">系统设置</el-menu-item>
                 </el-menu>
