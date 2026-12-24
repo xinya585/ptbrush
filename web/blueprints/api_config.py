@@ -1051,9 +1051,50 @@ def brush_idle():
                 "progress": round(float(t.progress or 0), 3),
                 "upspeed": int(t.upspeed or 0),
                 "qb_alias": getattr(qb, "alias", "") or "",
+                # 排序用的真实时间（下面 pop 掉）：按 "12-31 23:00" 这种字符串排，
+                # 跨年那几天会把 01-01 排到 12-31 前面
+                "_free_end": t.free_end_time,
             })
-    items.sort(key=lambda x: x["free_end_time"])
+    items.sort(key=lambda x: x["_free_end"] or datetime.max)
+    for item in items:
+        item.pop("_free_end", None)
     return jsonify({"hours": hours, "count": len(items), "items": items})
+
+
+def _record_idle_deletions(svc, before: dict, hit: list) -> int:
+    """把手动清理的种子写进「删种记录」，返回成功记账的条数。
+
+    这一步发生在种子已经删掉之后，任何异常都不许往外抛：抛出去会被上层
+    当成「删除失败」，把已经删掉的种子报成「qB 里还在」。
+    """
+    recorded = 0
+    for h in hit:
+        t = before.get(h)
+        if t is None:
+            continue
+        parts = []
+        try:
+            if getattr(t, "free_end_time", None):
+                left = (t.free_end_time - datetime.now()).total_seconds() / 3600
+                parts.append(f"免费剩余 {left:.1f} 小时")
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            up = int(getattr(t, "up_total_size", 0) or 0)
+            down = int(getattr(t, "dl_total_size", 0) or 0)
+        except (TypeError, ValueError):
+            up, down = 0, 0
+        parts.append(f"已上传 {up / 1024 ** 3:.2f} GiB")
+        parts.append(f"已下载 {down / 1024 ** 3:.2f} GiB")
+        try:
+            svc._record_deletion(
+                t, "手动清理空转种（免费快结束且一直没有上传）", rule="手动",
+                detail="，".join(parts),
+            )
+            recorded += 1
+        except Exception as e:  # noqa: BLE001
+            logger.warning(f"记录手动清理结果失败（种子已删除，不影响本次清理）: {e}")
+    return recorded
 
 
 @api_config_bp.route("/api/brush/idle/clean", methods=["POST"])
@@ -1113,29 +1154,16 @@ def brush_idle_clean():
             if not qb.delete_torrents(hit):
                 failed.extend(hit)
                 continue
-            deleted += len(hit)
-            logger.info(f"手动清理空转种 {len(hit)} 个: {hit}")
-            # 手动删的也进「删种记录」，原因写清楚是手动清的、当时什么状态
-            for h in hit:
-                t = before.get(h)
-                if t is None:
-                    continue
-                parts = []
-                try:
-                    if t.free_end_time:
-                        left = (t.free_end_time - datetime.now()).total_seconds() / 3600
-                        parts.append(f"免费剩余 {left:.1f} 小时")
-                except Exception:
-                    pass
-                parts.append(f"已上传 {getattr(t, 'up_total_size', 0) / 1024 ** 3:.2f} GiB")
-                parts.append(f"已下载 {getattr(t, 'dl_total_size', 0) / 1024 ** 3:.2f} GiB")
-                svc._record_deletion(
-                    t, "手动清理空转种（免费快结束且一直没有上传）", rule="手动",
-                    detail="，".join(parts),
-                )
         except Exception as e:
             logger.exception(f"手动清理空转种失败: {e}")
             failed.extend(hit)
+            continue
+        # 删除已经成功了，后面的记账必须单独兜住：写在同一个 try 里的话，
+        # 记录删种日志时抛个异常（字段为空做除法之类）就会被当成「没删掉」，
+        # 页面上报「N 个没删掉（qB 里还在）」，其实种子早就没了
+        deleted += len(hit)
+        logger.info(f"手动清理空转种 {len(hit)} 个: {hit}")
+        _record_idle_deletions(svc, before, hit)
 
     out = {"deleted": deleted, "failed": failed}
     msg = f"已删除 {deleted} 个空转种"
