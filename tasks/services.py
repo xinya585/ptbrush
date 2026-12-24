@@ -612,12 +612,22 @@ class PtTorrentService():
         return {"last_success": 0, "sites": {}}
 
     def _write_fetch_state(self, state: Dict[str, object]) -> None:
+        # 原子替换：这份状态会被刷流轮（休眠闸、单站周期）和抓种轮同时读，
+        # 直接 write_text 是先截断再写，撞上读的瞬间会读到半份 JSON —— 读侧把解析
+        # 失败当成「没有状态」，最长休眠闸与单站抓种周期会一起静默失效一轮。
+        path = self._state_path()
+        tmp = path.with_suffix(".json.tmp")
         try:
-            self._state_path().write_text(
+            tmp.write_text(
                 json.dumps(state, ensure_ascii=False, indent=2), encoding="utf-8"
             )
+            os.replace(tmp, path)
         except Exception as e:  # noqa: BLE001
             logger.warning(f"写抓种状态失败（不影响抓种）: {e}")
+            try:
+                tmp.unlink(missing_ok=True)
+            except OSError:
+                pass
 
     def fetcher(self):
         """
@@ -1165,9 +1175,13 @@ class QBTorrentService():
                 continue
             for tr in trackers:
                 url = str((tr or {}).get("url") or "")
-                if not url.lower().startswith(("http://", "https://")):
+                # 只认 http(s) 会把 udp:// 的 announce 整批跳过：不少站的主 tracker 就是
+                # udp，这些种子的站点标签永远补不上，仪表盘按标签统计的做种数/做种量跟着少算。
+                # 统一走 _tracker_host（urlsplit 支持 udp），DHT/PeX 这类伪 tracker
+                # 取不到主机名，自然被过滤掉。
+                host = self._tracker_host(url)
+                if not host:
                     continue
-                host = url.split("//", 1)[-1].split("/", 1)[0].split(":", 1)[0].lower()
                 # 先看自定义规则：命中就直接用规则映射出的站点标签
                 custom = resolve_tracker_site(host, rules, all_sites) if rules else ""
                 if custom:
