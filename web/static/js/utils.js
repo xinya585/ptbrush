@@ -48,11 +48,25 @@ export function speedToBps({ value, unit }) {
     return Math.round(Number(value) * factor);
 }
 
+// 中文输入法打出来的全角数字：后端 parse_time_ranges 用的是 \d（Python 里也吃全角），
+// 不归一化的话这里认不出，界面上就会把一个合法的工作时段显示成「全部未选」。
+function asciiDigits(s) {
+    return String(s).replace(/[０-９]/g, (ch) => String.fromCharCode(ch.charCodeAt(0) - 0xfee0));
+}
+
+/**
+ * 工作时段字符串 → 小时数组。
+ *
+ * 分隔符必须跟后端 parse_time_ranges 一致（英文/中文逗号、分号都认）：
+ * 以前只 split(',')，「1-4，12-18」这种手写配置或参数广场里带全角逗号的套餐
+ * 会解析出空数组——界面把 24 个小时全显示成未选（用户以为没限制），
+ * 这时点任意一个小时，compressWorkTime 就把整串覆盖成「9-9」，原来配的时段直接丢。
+ */
 export function expandWorkTime(s) {
     if (!s) return [];
     const hours = [];
-    for (const part of s.split(',')) {
-        const m = part.trim().match(/^(\d{1,2})-(\d{1,2})$/);
+    for (const part of asciiDigits(s).split(/[,，;；]+/)) {
+        const m = part.trim().match(/^(\d{1,2})\s*-\s*(\d{1,2})$/);
         if (!m) continue;
         const start = +m[1];
         const end = +m[2];
