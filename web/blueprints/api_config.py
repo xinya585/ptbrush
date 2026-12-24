@@ -22,7 +22,7 @@ from config.config import (
     site_key,
     validate_config_dict,
 )
-from ptsite import TorrentFetch, normalize_type, site_type_options
+from ptsite import TorrentFetch, site_type_options
 from paths import data_dir
 from web.auth import login_required
 from web.config_io import atomic_write, merge_with_mask, read_raw, with_config_lock
@@ -845,12 +845,29 @@ def config_health():
         # 至少一个站点配置完整（按各自的解析器类型判断凭证）
         valid = False
         for s in cfg.sites:
-            resolved = normalize_type(s.type) or (
-                "mteam" if s.name in TorrentFetch.SITE_SPIDER_MAP
-                else ("nexusphp" if s.base_url else ("rss" if (s.options or {}).get("rss_url") else ""))
-            )
+            # 类型推断必须和真正抓种用的 resolve_type 同一口径：
+            # 这里以前自己写了一套（只看 SITE_SPIDER_MAP / base_url / rss_url），
+            # 填了 API Key 的 M-Team 站会被判成 NexusPHP，随后又要求 Cookie，
+            # 明明能正常抓种的站点在「系统体检」里被标成「凭证缺失」。
+            # SiteModel 的 api_key / token 存在顶层，适配器读的是 options，这里先补进 options。
+            health_options = dict(getattr(s, "options", None) or {})
+            if not health_options.get("api_key") and getattr(s, "api_key", ""):
+                health_options["api_key"] = s.api_key
+            if not health_options.get("token") and getattr(s, "token", ""):
+                health_options["token"] = s.token
+            try:
+                resolved = TorrentFetch.resolve_type(s.name, s.type or "", s.base_url or "", health_options)
+            except Exception:  # noqa: BLE001 - 推断不出来按「凭证看不全」处理，不让体检整体 500
+                resolved = ""
+            has_header = any(getattr(h, "value", "") for h in (s.headers or []))
             if resolved == "mteam":
-                valid = valid or any(h.value for h in (s.headers or []))
+                # M-Team 的鉴权头是 options.api_key（x-api-key）或 token（Authorization），
+                # 两者都由适配器在请求时拼；只在 headers 里找会漏掉界面填 api_key 的正常配置
+                valid = valid or bool(
+                    str(health_options.get("api_key") or "").strip()
+                    or str(health_options.get("token") or "").strip()
+                    or has_header
+                )
             elif resolved == "peergo":
                 # PeerGo：API Key 读账号/列表，Cookie 下种，两者都算有效凭证
                 valid = valid or bool(
@@ -859,12 +876,12 @@ def config_health():
                     or any(h.value for h in (s.headers or []))
                 )
             elif resolved == "nexusphp":
-                valid = valid or bool(s.base_url and (s.cookie or any(h.value for h in (s.headers or []))))
+                valid = valid or bool(s.base_url and (s.cookie or has_header))
             elif resolved == "gazelle":
                 # Gazelle 音乐站全靠网页 Cookie 抓列表
-                valid = valid or bool(s.base_url and (s.cookie or any(h.value for h in (s.headers or []))))
+                valid = valid or bool(s.base_url and (s.cookie or has_header))
             elif resolved == "rss":
-                valid = valid or bool((s.options or {}).get("rss_url"))
+                valid = valid or bool(health_options.get("rss_url"))
         if not valid:
             missing.append("sites[*].credentials")
     return jsonify({"ok": not missing, "missing": missing})
@@ -910,6 +927,11 @@ def test_site():
         options["base_url"] = base_url
     if rss_url:
         options["rss_url"] = rss_url
+    # 代理开关：请求里没带（None）就沿用站点配置，不能当成「关」——
+    # 站点开了代理才能连、测试却直连，结论会是一条假失败。
+    proxy_enabled = payload.proxy if payload.proxy is not None else bool(
+        getattr(old_site, "proxy", False) if old_site else False
+    )
 
     try:
         site_model = SiteModel(
@@ -919,7 +941,7 @@ def test_site():
             cookie=cookie,
             headers=headers,
             api_key=api_key,
-            proxy=bool(payload.proxy),
+            proxy=bool(proxy_enabled),
             options=options,
         )
     except ValidationError as e:

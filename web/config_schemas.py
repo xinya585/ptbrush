@@ -246,8 +246,9 @@ class TestSitePayload(BaseModel):
     cookie: str = ""
     # API Key（PeerGo / M-Team 这类走 API 的站需要；回传 *** 时后端保留旧值）
     api_key: str = ""
-    # 测试连接也按站点的代理开关走全局代理
-    proxy: bool = False
+    # 测试连接也按站点的代理开关走全局代理；None = 本次没提，沿用站点配置里的开关
+    # （旧前端不带这个字段时不能按 False 处理，否则「开了代理能连、测试报连不上」）
+    proxy: Optional[bool] = None
     headers: List[HeaderInput] = []
 
 
