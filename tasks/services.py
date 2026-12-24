@@ -2242,15 +2242,27 @@ class QBTorrentService():
         slow_min = int(getattr(cfg, "slow_car_minutes", 0) or 0)
         black_on = bool(getattr(cfg, "black_car_enabled", False)) and black_min > 0
         slow_on = bool(getattr(cfg, "slow_car_enabled", False)) and slow_min > 0
-        # 黑车是「下载 ≥ 阈值 且 上传 < 阈值」：下限填 0 就变成「但凡在下载的都算黑车」，
-        # 加上默认的上传阈值，会在 N 分钟后把整批未完成种子连文件删光。
-        # 和「低速下载 / 低速上传」两条规则一样，0 一律按「该规则不生效」处理。
+        # 四个阈值里任何一个填 0，这条规则都不会按用户以为的方式工作，和「低速下载 /
+        # 低速上传」两条规则一样，0 一律按「该规则不生效」处理，并且把是哪一项归零说清楚：
+        #   - 黑车下载下限 0：变成「但凡在下载的都算黑车」，配上上传阈值会在 N 分钟后
+        #     把整批未完成种子连文件删光；
+        #   - 其余三项 0：比较式恒假（速度不可能小于 0），规则看着是开的、日志也说在跑，
+        #     实际一颗种子都不会命中，用户以为清理在工作，其实一直空转。
+        zero_off: List[str] = []
         if black_on and black_dl <= 0:
-            logger.warning(
-                "黑车规则的下载下限速度是 0（等于任何下载速度都算黑车），已按关闭处理；"
-                "要用这条规则请把下限调到大于 0"
-            )
+            zero_off.append("黑车下载下限 black_car_dl_speed=0（等于任何下载速度都算黑车，会误删整批未完成种）")
             black_on = False
+        if black_on and black_up <= 0:
+            zero_off.append("黑车速度上限 black_car_up_speed=0（上传速度不可能小于 0，规则永远不会命中）")
+            black_on = False
+        if slow_on and slow_dl <= 0:
+            zero_off.append("慢车下载上限 slow_car_dl_speed=0（下载速度不可能小于 0，规则永远不会命中）")
+            slow_on = False
+        if slow_on and slow_up <= 0:
+            zero_off.append("慢车速度上限 slow_car_up_speed=0（上传速度不可能小于 0，规则永远不会命中）")
+            slow_on = False
+        for item in zero_off:
+            logger.warning(f"{item}，已按关闭处理；要用这条规则请把阈值调到大于 0")
         if not black_on and not slow_on:
             _CAR_SINCE.clear()
             return 0
