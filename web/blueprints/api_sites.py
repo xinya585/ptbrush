@@ -444,9 +444,11 @@ def sites_update():
     if not old_key:
         return _bad_request("缺少 old_domain，无法定位要更新的站点")
     old_name = ""
+    old_domain = ""
     for item in list_sites_raw():
         if _raw_domain(item) == old_key or str(item.get("name") or "") == old_key:
             old_name = str(item.get("name") or "")
+            old_domain = _raw_domain(item)
             break
     try:
         site = upsert_site(payload, old_domain=old_key)
@@ -458,6 +460,12 @@ def sites_update():
     new_name = str(site.get("name") or "")
     if old_name and new_name and old_name != new_name:
         _migrate_site_name(old_name, new_name)
+    # 换域名（换镜像 / 站点迁域名）时，域名键就是「参与刷流的站点」里的那一项：
+    # 不迁的话这一项会指向已经不存在的旧域名，该站从此静默不参与刷流，
+    # 站点卡片上的勾也变成未选，用户要挨个站重新勾一次才能恢复。
+    new_domain = _raw_domain(site)
+    if old_domain and new_domain and old_domain != new_domain:
+        _migrate_site_domain(old_domain, new_domain)
     logger.info(f"更新站点：{site.get('name')}（{site.get('domain') or site.get('base_url')}）")
     refreshed = _refresh_one(site.get("domain") or site.get("name"))
     return jsonify({"ok": True, "site": refreshed or site, "renamed": bool(old_name and new_name and old_name != new_name)})
@@ -552,6 +560,35 @@ def _retag_site_async(old_name: str, new_name: str) -> None:
                 logger.warning(f"迁移下载器标签失败（{dl.url}，跳过）: {e}")
     except Exception as e:  # noqa: BLE001
         logger.warning(f"站点改名迁移下载器标签失败（跳过）: {e}")
+
+
+def _migrate_site_domain(old_domain: str, new_domain: str) -> None:
+    """站点换域名后，把「参与刷流的站点」里的旧域名键换成新域名键。
+
+    选择项存的是 domain（site_key），换域名后旧键就再也对不上任何站点：
+    targets_site() 会判成「不参与」，该站从此不抓种、不刷流，界面上也只是一句
+    「未参与」，很容易被当成站点自己失效。这里按旧键原地替换，顺带去重。
+    """
+    if not old_domain or not new_domain or old_domain == new_domain:
+        return
+    try:
+        with config_lock():
+            raw = read_raw()
+            brush = dict(raw.get("brush") or {})
+            targets = [str(t) for t in (brush.get("target_sites") or [])]
+            if old_domain not in targets:
+                return
+            out: list = []
+            for t in targets:
+                value = new_domain if t == old_domain else t
+                if value and value not in out:
+                    out.append(value)
+            brush["target_sites"] = out
+            raw["brush"] = brush
+            atomic_write(raw)
+            logger.info(f"站点换域名迁移：参与刷流列表 {old_domain} → {new_domain}")
+    except Exception as e:  # noqa: BLE001
+        logger.warning(f"站点换域名迁移「参与刷流列表」失败（跳过）: {e}")
 
 
 def _sync_references(domain: str, name: str) -> None:

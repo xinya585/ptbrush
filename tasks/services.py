@@ -3100,6 +3100,20 @@ class BrushService():
         （全局 [brush].promotions / exclude_hr / min_free_hours，站点 options 里写了则覆盖），
         这样多站可以各用各的规则。
         """
+        # 每轮开头先把统计清零：下面「一个站都不参与」「参与站点没匹配上」「候选池为空」
+        # 三处会提前 return，不清零的话上一轮的 added / added_items 会留在这轮的诊断报告里
+        # （仪表盘显示「本轮加种 N 颗」，实际一颗没加），并且会再推一条和上轮一模一样的
+        # 「刷流加种 N 颗」通知 —— 用户看到的就是重复通知。
+        self.last_stats = {
+            "candidates": 0,
+            "checked": 0,
+            "filtered": 0,
+            "added": 0,
+            "added_items": [],
+            "reasons": {},
+            "daily_cap": {},
+            "selected": [],
+        }
         cfg = self._config.brush
         # 存量候选的评分是按老公式算的，这里按「抢上传」公式重算一遍，避免旧分把老种顶上来
         self._refresh_candidate_scores()
