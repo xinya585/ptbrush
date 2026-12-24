@@ -34,6 +34,9 @@ def parse_bytes(value: Any) -> int:
     text = str(value).strip()
     if not text:
         return 0
+    # 千分位逗号先去掉：站点偶尔给 "1,024.5 GB"，不处理会被正则从中间截成 "024.5 GB"，
+    # 传上来的上传量直接少一位数
+    text = text.replace(",", "").replace("，", "")
     match = _SIZE_RE.search(text)
     if match:
         try:

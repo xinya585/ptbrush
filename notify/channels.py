@@ -104,7 +104,10 @@ def _send_telegram(params, msg, proxies) -> Tuple[bool, str]:
 
 def _send_wechat(params, msg, proxies) -> Tuple[bool, str]:
     url = str(params.get("webhook") or "").strip()
-    resp = _post(url, proxies=proxies, json={"msgtype": "markdown", "markdown": {"content": msg.markdown}})
+    # 群机器人 markdown 正文上限 4096 字节，超了整个请求会被平台直接拒掉（errcode 40058），
+    # 日报这种长消息尤其容易踩到——截断发出去，总比整条发不出好
+    content = _bytes_cut(msg.markdown, 4000)
+    resp = _post(url, proxies=proxies, json={"msgtype": "markdown", "markdown": {"content": content}})
     return _http_ok(resp)
 
 
