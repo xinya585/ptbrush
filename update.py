@@ -26,7 +26,7 @@ from urllib.parse import urlsplit
 import requests
 from loguru import logger
 
-from paths import app_root, bundle_dir, data_dir
+from paths import app_root, data_dir
 from version import get_version
 
 DEFAULT_MANIFEST_URL = "https://zta.cc.cd/latest.json"
@@ -109,9 +109,13 @@ function Restore-Data {
     if (-not $DataTmp -or -not (Test-Path -LiteralPath $DataTmp)) { return }
     $Dest = Join-Path $Target "data"
     if (Test-Path -LiteralPath $Dest) {
-        Move-WithRetry $DataTmp $Dest | Out-Null
+        # 新包里若自带一个空的 data 目录，必须先删掉再搬：Move-Item 到一个已存在的
+        # 目录时是把整个源目录搬成「data\暂存目录名\...」，用户配置就被埋进子目录，
+        # 程序起来看到的是空配置，等于升级后丢配置。
+        Write-Log "新版本自带 data 目录，先清掉再放回用户数据"
+        Remove-Item -LiteralPath $Dest -Recurse -Force -ErrorAction SilentlyContinue
     }
-    else {
+    if (-not (Move-WithRetry $DataTmp $Dest)) {
         Copy-Item -LiteralPath $DataTmp -Destination $Dest -Recurse -Force -ErrorAction SilentlyContinue
         Remove-Item -LiteralPath $DataTmp -Recurse -Force -ErrorAction SilentlyContinue
     }
@@ -232,6 +236,10 @@ finally {
 
 
 _lock = threading.Lock()
+# 下载 / 应用各一把非阻塞锁：连点两次「下载」会并发拉两个近百 MB 的包并互相改名落位；
+# Linux 上连点「一键升级」会在替换文件的半途再跑一遍替换，两边互相回滚。
+_download_lock = threading.Lock()
+_apply_lock = threading.Lock()
 _state: Dict[str, Any] = {
     "current": get_version(),
     "latest": None,
@@ -469,7 +477,7 @@ def _linux_urls(snap: Dict[str, Any]) -> list:
     """Linux 安装包候选：清单地址（R2）→ 清单里的 fallback（GitHub Release）。"""
     rows = []
     if snap.get("url"):
-        rows.append(("cf", snap["url"]))
+        rows.append(("manifest", snap["url"]))
     fallback = snap.get("fallback_url")
     if fallback and fallback != snap.get("url"):
         rows.append(("fallback", fallback))
@@ -477,9 +485,12 @@ def _linux_urls(snap: Dict[str, Any]) -> list:
 
 
 def _node_urls(snap: Dict[str, Any]) -> list:
-    """安装包候选地址：用户选的节点排第一，其余节点兜底。
+    """安装包候选地址：用户选的节点排第一，其余节点兜底，最后再试清单原地址。
 
     清单里给了 mirrors.<node> 就用它，否则按「节点基址 + 文件名」拼出来。
+    按基址拼出来的地址只在「包就放在我们自己的两个节点上」时成立；一旦用户用
+    PTBRUSH_UPDATE_URL 指向自建清单、或清单里的包放在别的域名（R2 直链、GitHub），
+    拼出来的两条都会 404，所以清单里的原始地址必须留一条兜底，否则下不到包。
     """
     name = _package_name(snap.get("url") or "")
     mirrors = snap.get("mirrors") or {}
@@ -492,7 +503,17 @@ def _node_urls(snap: Dict[str, Any]) -> list:
             base = NODES[key]["base"].rstrip("/")
             url = f"{base}/{name}"
         rows.append((key, url))
+    primary = str(snap.get("url") or "").strip()
+    if primary and primary not in {u for _, u in rows}:
+        rows.append(("manifest", primary))
     return rows
+
+
+_NODE_LABELS = {"fallback": "GitHub Release", "manifest": "清单地址"}
+
+
+def _node_label(key: str) -> str:
+    return NODES.get(key, {}).get("label") or _NODE_LABELS.get(key) or key
 
 
 def _download_one(url: str, part: Path, expected_size, expected_sha, progress, total_hint) -> None:
@@ -542,12 +563,23 @@ def _download_one(url: str, part: Path, expected_size, expected_sha, progress, t
 def download(progress=None) -> Dict[str, Any]:
     """下载更新包到 data/updates，校验大小与 SHA256。
 
-    节点顺序：用户选的那个 → 其余两个兜底；单节点失败不影响升级。
+    节点顺序：用户选的那个 → 其余两个兜底 → 清单原地址；单节点失败不影响升级。
     重试/复用策略（Windows 上 WinError 32 大多数是瞬时占用）：
       1. 目录里已有大小、SHA256 都对的包 → 直接复用，不重下；
       2. .part 用「包名.pid-时间戳.part」，多实例/上次残留不会互相抢；
       3. 落位阶段删旧包、改名都带退避重试，仍被占用就换个新名字，绝不失败退出。
+    同一时刻只允许一个下载：两个并发下载会各自拉完整个包（近百 MB），互相把
+    对方的 .part 改名落位，最后状态里指向哪个文件都说不准。
     """
+    if not _download_lock.acquire(blocking=False):
+        raise RuntimeError("已经在下载更新包了，等这一次的进度出结果即可")
+    try:
+        return _download_locked(progress)
+    finally:
+        _download_lock.release()
+
+
+def _download_locked(progress=None) -> Dict[str, Any]:
     snap = state()
     if not snap.get("has_update") or not snap.get("url"):
         raise RuntimeError("当前没有可下载的更新，请先检查更新")
@@ -560,16 +592,18 @@ def download(progress=None) -> Dict[str, Any]:
     expected_size = snap.get("size")
     expected_sha = snap.get("sha256")
 
+    # 不管这次是复用还是重下，都先清一遍残留：复用路径以前直接 return，
+    # 上次失败留下的旧版本包和 .part 就再也没人清了（一个包近百 MB）。
+    _cleanup_stale(target_dir, final)
+
     if _package_ok(final, expected_size, expected_sha):
         logger.info(f"复用已下载并校验通过的安装包: {final}")
-        return _mark_ready(final)
-
-    _cleanup_stale(target_dir, final)
+        return _mark_ready(final, snap.get("node") or "")
 
     rows = _linux_urls(snap) if deploy_mode() == "linux" else _node_urls(snap)
     last_error: Optional[BaseException] = None
     for node_key, url in rows:
-        label = NODES.get(node_key, {}).get("label", "GitHub" if node_key == "fallback" else node_key)
+        label = _node_label(node_key)
         part = target_dir / f"{final.stem}.{node_key}.{os.getpid()}-{int(time.time())}{final.suffix}.part"
         logger.info(f"开始从{label}下载 {url}")
         try:
@@ -788,6 +822,17 @@ def _apply_linux(pkg: Path) -> None:
 
 
 def apply() -> None:
+    """应用更新：成功后会退出进程，所以锁故意不释放（防止退出前的 1~2 秒再被点一次）。"""
+    if not _apply_lock.acquire(blocking=False):
+        raise RuntimeError("上一次升级还在进行中，等它跑完（程序会自动重启）")
+    try:
+        _apply_locked()
+    except BaseException:
+        _apply_lock.release()
+        raise
+
+
+def _apply_locked() -> None:
     snap = state()
     pkg = snap.get("downloaded")
     if not pkg or not Path(pkg).exists():
