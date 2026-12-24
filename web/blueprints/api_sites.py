@@ -18,6 +18,7 @@
 """
 import base64
 import json
+import os
 import threading
 import time
 from datetime import datetime, timedelta
@@ -530,7 +531,12 @@ def _migrate_site_name(old_name: str, new_name: str) -> None:
         rounds = _load_rss_round()
         if old_name in rounds:
             rounds[new_name] = rounds.pop(old_name)
-            _rss_round_file().write_text(json.dumps(rounds, ensure_ascii=False), encoding="utf-8")
+            # 和 BrushService._write_rss_round 一样原子替换：刷流线程随时在读这份文件，
+            # 直接 write_text 会先截断再写，撞上读的瞬间就变成「没有轮次」而放开选种。
+            path = _rss_round_file()
+            tmp = path.with_suffix(".json.tmp")
+            tmp.write_text(json.dumps(rounds, ensure_ascii=False, indent=2), encoding="utf-8")
+            os.replace(tmp, path)
             logger.info(f"站点改名迁移：RSS 轮次记录 {old_name} → {new_name}")
     except Exception as e:  # noqa: BLE001
         logger.warning(f"站点改名迁移 RSS 轮次失败（跳过）: {e}")
@@ -641,7 +647,12 @@ def sites_delete(key: str):
     except Exception as e:
         logger.exception("删除站点失败")
         return _bad_request(f"删除站点失败：{e}", 500)
-    domain = site_domain_of(removed.get("base_url") or "") or str(removed.get("domain") or "")
+    # 键的算法必须和 site_store._domain_of 一致：显式 domain 优先，其次从地址推导。
+    # 以前这里先按 base_url 推导，配了显式 domain（换镜像但仍用旧域名当键）的站点
+    # 删掉后，它在「参与刷流的站点」里的旧键不会被清掉，留一条对不上任何站点的悬空项，
+    # 接口回的 removed.domain 也和前端卡片上的键不一致。
+    explicit = str(removed.get("domain") or "").strip()
+    domain = (site_domain_of(explicit) or explicit) if explicit else site_domain_of(removed.get("base_url") or "")
     _sync_references(domain, str(removed.get("name") or ""))
     logger.info(f"已删除站点：{removed.get('name')}（{domain or key}）")
     return jsonify({"ok": True, "removed": {"name": removed.get("name"), "domain": domain}})
