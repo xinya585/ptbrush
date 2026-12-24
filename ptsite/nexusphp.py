@@ -156,7 +156,11 @@ REMAIN_RE = re.compile(
     r"([0-9０-９a-zA-Z天日時时分秒小時\s]+)",
     re.I,
 )
-REMAIN_DAY_RE = re.compile(r"([0-9０-９]+)\s*[天日]")
+# 「剩余时间」里的天数：中文写「1天」「3日」，英文写「2 days」「5 day」「1d」。
+# 以前这里只认 天/日，英文站的「2 days 5 hrs」会被算成 0 天 5 小时——免费期整整
+# 少算两天，种子在「免费时间不足」那一步被拦掉，等于白丢一个免费种。
+# d 要带边界，避免把 "5dxyz" 这种碎片当成天数。
+REMAIN_DAY_RE = re.compile(r"([0-9０-９]+)\s*(?:天|日|days?\b|d\b)", re.I)
 REMAIN_HOUR_RE = re.compile(r"([0-9０-９]+)\s*(?:小时|小時|hour|hrs|hr|h|时|時)", re.I)
 REMAIN_MIN_RE = re.compile(r"([0-9０-９]+)\s*(?:分钟|分鐘|minute|mins|min|m|分)", re.I)
 REMAIN_SEC_RE = re.compile(r"([0-9０-９]+)\s*(?:秒|sec|s)", re.I)
@@ -1490,6 +1494,20 @@ class NexusPhpSpider(BaseSiteSpider):
         re.compile(r'(?:action|href)="([^"]*?download\.php\?[^"\'<>]+)"', re.I),
     )
 
+    @staticmethod
+    def _link_is_tid(url: str, tid: str) -> bool:
+        """链接里的种子 id 必须真的是它：id=123 不能命中 id=1234，/dl/123/ 不能命中 /dl/1234/。
+
+        详情页常挂着「同片其他版本 / 相关推荐」的下载按钮，以前按子串 `"id=123" in url`
+        判断，会把 id=1234 那种链接当成本种的下载地址，于是加进 qB 的是另一颗种子
+        （白占下载位与站点配额，还可能带 H&R）。
+        """
+        if not url or not tid:
+            return False
+        if re.search(r"/dl/%s(?!\d)" % re.escape(tid), url, re.I):
+            return True
+        return bool(re.search(r"[?&(]id=%s(?!\d)" % re.escape(tid), url, re.I))
+
     def _download_link_from_details(self, torrent_id: str) -> str:
         tid = str(torrent_id)
         try:
@@ -1499,12 +1517,13 @@ class NexusPhpSpider(BaseSiteSpider):
             return ""
         text = resp.text or ""
         # 第一轮只认「能直接下的」链接：/dl/<id>/<token>、带 sign= 或 passkey= 的 download.php
+        # 两轮都必须 id 对得上（见 _link_is_tid）：推荐区里别人的下载按钮不能被当成自己的
         for pattern in self.DETAIL_DL_RES:
             for m in pattern.finditer(text):
                 url = html.unescape(m.group(1)).strip()
-                if "/dl/" in url:
-                    return urljoin(self.base_url + "/", url)
-                if f"id={tid}" in url and ("sign=" in url or "passkey=" in url):
+                if not self._link_is_tid(url, tid):
+                    continue
+                if "/dl/" in url or "sign=" in url or "passkey=" in url:
                     return urljoin(self.base_url + "/", url)
         # 第二轮：部分站（樱花这类）用 download.php?downhash=<jwt> 做鉴权，链接里没有
         # 字面的 id=，而裸 download.php?id= 会被站点直接跳登录页，所以带 token 的要先认
@@ -1514,6 +1533,6 @@ class NexusPhpSpider(BaseSiteSpider):
         for pattern in self.DETAIL_DL_RES:
             for m in pattern.finditer(text):
                 url = html.unescape(m.group(1)).strip()
-                if f"id={tid}" in url:
+                if self._link_is_tid(url, tid):
                     return urljoin(self.base_url + "/", url)
         return ""
