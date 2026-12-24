@@ -92,6 +92,27 @@ def set_site_flag(domain: str, enabled: bool) -> Dict[str, Any]:
         return data
 
 
+def rename_site_domain(old: str, new: str) -> None:
+    """站点换域名键后，把搜片开关一起搬到新键上。
+
+    开关按域名键存、没记录的站点默认参与搜片：换域名后旧键留着的效果就是
+    「用户在搜片里关掉的站，改个域名又自己开了」。这里跟着站点配置一起搬。
+    """
+    old_key = str(old or "").strip().lower()
+    new_key = str(new or "").strip().lower()
+    if not old_key or not new_key or old_key == new_key:
+        return
+    with _LOCK:
+        data = get_settings()
+        sites = dict(data.get("sites") or {})
+        if old_key not in sites:
+            return
+        value = sites.pop(old_key)
+        sites.setdefault(new_key, value)
+        data["sites"] = sites
+        _write(data)
+
+
 def site_flags() -> Dict[str, bool]:
     raw = get_settings().get("sites") or {}
     return {str(k).lower(): bool(v) for k, v in raw.items()}

@@ -2420,6 +2420,23 @@ class QBTorrentService():
         except Exception:  # noqa: BLE001
             return ""
 
+    @staticmethod
+    def _host_matches(host: str, domain: str) -> bool:
+        """tracker 主机名是否落在该域名下：只认「完全相同」或「是它的子域」。
+
+        以前这里写的是 `domain in host` 子串比较：站点 hdsky.me 会把
+        tracker.hdsky.men（另一个站）也判成「同站」，删种前这道跨站兜底就形同虚设。
+        """
+        host_key = str(host or "").strip().lower()
+        domain_key = str(domain or "").strip().lower()
+        if host_key.startswith("www."):
+            host_key = host_key[4:]
+        if domain_key.startswith("www."):
+            domain_key = domain_key[4:]
+        if not host_key or not domain_key:
+            return False
+        return host_key == domain_key or host_key.endswith("." + domain_key)
+
     def _tracker_matches_site(self, info: dict, site_cfg) -> bool:
         """Tracker 域名是否对得上映射站点。
 
@@ -2454,11 +2471,10 @@ class QBTorrentService():
             for k, v in rules.items()
         }
         for host in hosts:
-            for domain in domains:
-                if host == domain or host.endswith("." + domain) or domain in host:
-                    return True
+            if any(self._host_matches(host, domain) for domain in domains):
+                return True
             mapped = normalized_rules.get(host, "")
-            if mapped and any(mapped == d or mapped.endswith("." + d) or d in mapped for d in domains):
+            if mapped and any(self._host_matches(mapped, d) for d in domains):
                 return True
         return False
 

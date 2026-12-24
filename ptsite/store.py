@@ -247,6 +247,28 @@ def has_icon(domain: str) -> bool:
     return bool(row and row.base64)
 
 
+def rename_domain(old: str, new: str) -> None:
+    """站点换了域名键：快照 / 健康统计 / 图标三张表里的旧键并到新键上。
+
+    站点换镜像域名（比如 .net → .org）时，domain 就是这三张表的主键：
+    不迁的话仪表盘那张账号卡先显示「未抓取」、图标变成空白、健康统计从 0 重算，
+    要等后面几轮抓取才慢慢补回来，看起来像站点刚被删了又加。
+    """
+    old_key = str(old or "").strip()
+    new_key = str(new or "").strip()
+    if not old_key or not new_key or old_key == new_key:
+        return
+    for model in (SiteUserData, SiteStatistic, SiteIcon):
+        try:
+            model.update(domain=new_key).where(model.domain == old_key).execute()
+        except Exception as e:  # 新键上已有同一秒的快照 / 已有统计行：删旧键行，别留双份
+            logger.info(f"站点域名键 {old_key} → {new_key} 迁移 {model.__name__} 冲突，改删旧键行：{e}")
+            try:
+                model.delete().where(model.domain == old_key).execute()
+            except Exception as e2:
+                logger.warning(f"清理旧域名键 {old_key} 的 {model.__name__} 行失败：{e2}")
+
+
 def cleanup(days: int = 90) -> int:
     """清掉过老的快照，避免表无限膨胀；每站最近一条永远保留。
 

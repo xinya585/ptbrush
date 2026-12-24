@@ -589,6 +589,22 @@ def _migrate_site_domain(old_domain: str, new_domain: str) -> None:
             logger.info(f"站点换域名迁移：参与刷流列表 {old_domain} → {new_domain}")
     except Exception as e:  # noqa: BLE001
         logger.warning(f"站点换域名迁移「参与刷流列表」失败（跳过）: {e}")
+    # 搜片开关也按域名键存、没记录的站点默认参与：不搬的话用户在搜片里关掉的站，
+    # 换个域名就自己又开了。
+    try:
+        from web import search_store
+
+        search_store.rename_site_domain(old_domain, new_domain)
+    except Exception as e:  # noqa: BLE001
+        logger.warning(f"站点换域名迁移「搜片开关」失败（跳过）: {e}")
+    # 账号快照 / 健康统计 / 图标三张表也以域名为主键：不搬会让卡片先变「未抓取」、
+    # 图标空白、统计从 0 重算。
+    try:
+        from ptsite.store import rename_domain
+
+        rename_domain(old_domain, new_domain)
+    except Exception as e:  # noqa: BLE001
+        logger.warning(f"站点换域名迁移「快照/统计/图标」失败（跳过）: {e}")
 
 
 def _sync_references(domain: str, name: str) -> None:
