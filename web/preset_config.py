@@ -15,7 +15,13 @@ from __future__ import annotations
 
 from typing import Any, Dict, List, Tuple
 
-from config.config import PROMOTION_META, PTBrushConfig, parse_size, validate_config_dict
+from config.config import (
+    PROMOTION_META,
+    PTBrushConfig,
+    parse_size,
+    parse_time_ranges,
+    validate_config_dict,
+)
 from web.config_io import atomic_write, read_raw, with_config_lock
 from web.presets import PRESETS, saved_custom_presets
 from web.runtime import reschedule_brush, reschedule_check
@@ -217,18 +223,17 @@ def _fmt_value(key: str, value: Any) -> str:
         text = str(value or "").strip()
         if not text:
             return "全天"
-        parts = []
-        for piece in text.split(","):
-            piece = piece.strip()
-            if "-" not in piece:
-                parts.append(piece)
-                continue
-            start, _, end = piece.partition("-")
-            try:
-                parts.append("%02d:00-%02d:59" % (int(start), int(end)))
-            except (TypeError, ValueError):
-                parts.append(piece)
-        return "、".join(parts)
+        # 展示口径必须和真正生效的解析器一致：parse_time_ranges 支持中英文逗号/分号、
+        # 段间空格、跳过空段。以前这里按 text.split(",") 只认英文逗号，配置写成
+        # "1-4，12-18" 时 int("4，12") 抛错、整段原样输出，套餐摘要/参数广场里看到的
+        # 就是原始串，用户会以为参数没生效。
+        try:
+            ranges = parse_time_ranges(text)
+        except ValueError:
+            return text
+        if not ranges:
+            return "全天"
+        return "、".join("%02d:00-%02d:59" % (start.hour, end.hour) for start, end in ranges)
     if key in ("include", "exclude"):
         text = str(value or "").strip()
         return text if text else "不限"
