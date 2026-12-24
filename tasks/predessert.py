@@ -263,21 +263,41 @@ def _used_sites() -> dict:
 
 
 def _sync_icons(repo: Path, site_map: dict, used: dict) -> dict:
-    """图标同步：内容变了才写库，避免每次刷新都把 14 个站重写一遍。"""
+    """图标同步：库里有 128×128 的用库图，库里没有的站当场在线补抓 favicon。
+
+    图标只由这一条在线流程负责补齐：库里有适配就取库图（更清晰），
+    库里没收录 / 没配图标的站（比如只在小圈子里用的站）就走站点自己的
+    favicon 在线抓一次入库，这样每个在用站点最终都有图标，不会出现「这站永远没图」。
+    内容没变就不写库，避免每次刷新都把十几个站重写一遍。
+    """
     filled, updated, same, missing = [], [], 0, []
+    online = []
     icons_dir = repo / "site_favicon"
     for domain, site in used.items():
         hit = site_map.get(domain)
-        if not hit:
-            missing.append(domain)
-            continue
-        sid, name = hit
-        png = icons_dir / f"{sid}.png"
-        if not png.exists():
-            missing.append(domain)
-            continue
-        content = png.read_bytes()
+        content = b""
+        sid = ""
+        if hit:
+            sid = hit[0]
+            png = icons_dir / f"{sid}.png"
+            if png.exists():
+                try:
+                    content = png.read_bytes()
+                except OSError:
+                    content = b""
         if not content or len(content) > MAX_ICON_BYTES:
+            # 库里没有可用图标：用站点在线抓到的 favicon 兜底（已有图标就不再抓）
+            had_icon = site_store.has_icon(domain)
+            try:
+                from ptsite.profile import fetch_site_icon
+
+                if fetch_site_icon(site):
+                    if not had_icon and site_store.has_icon(domain):
+                        online.append(f"{domain}←favicon")
+                    continue
+            except Exception as e:  # noqa: BLE001
+                logger.debug(f"[pre-dessert-sites] {domain} 在线补抓图标失败：{e}")
+            missing.append(domain)
             continue
         record = site_store.icon_record(domain)
         cur = record.get("base64") or ""
@@ -293,13 +313,14 @@ def _sync_icons(repo: Path, site_map: dict, used: dict) -> dict:
                 continue
         changed = bool(cur)
         url = f"repo:pre-dessert-sites/{sid}.png"
-        if site_store.save_icon(domain, name, url, content, "image/png"):
+        if site_store.save_icon(domain, hit[1], url, content, "image/png"):
             (updated if changed else filled).append(f"{domain}←{sid}")
     return {
         "filled": filled,
         "updated": updated,
         "same": same,
         "missing": missing,
+        "online": online,
     }
 
 
@@ -415,9 +436,18 @@ def _do_update(reason: str) -> dict:
         report["adapters_changed"] = adapters
 
         report["ok"] = True
+        # 注意：这些数字要先算出来再用，不能把带引号的表达式塞进外层 f-string ——
+        # 运行镜像是 Python 3.10，f-string 里不能嵌套同引号的表达式（3.12 才允许）。
+        online_n = len(icons.get("online") or [])
+        missing_n = len(icons["missing"])
+        extra = ""
+        if online_n:
+            extra += f"、库里没有而在线补抓 {online_n}"
+        if missing_n:
+            extra += f"、仍缺 {missing_n}"
         msg = (
             f"库内站点 {report['repo_sites']} 个，命中我们用到的 {report['matched_sites']} 个；"
-            f"图标新增 {len(icons['filled'])}、更新 {len(icons['updated'])}、未变 {icons['same']}；"
+            f"图标新增 {len(icons['filled'])}、更新 {len(icons['updated'])}、未变 {icons['same']}{extra}；"
             f"适配变化 {len(adapters)} 个"
         )
         report["message"] = msg
@@ -427,8 +457,10 @@ def _do_update(reason: str) -> dict:
                 f"[pre-dessert-sites] {item['domain']}（{item['adapter']}）适配有变化："
                 f"{', '.join(item['sections'])} —— 若该站账号数据抓取异常，检查这里的解析规则"
             )
+        for domain in icons.get("online") or []:
+            logger.info(f"[pre-dessert-sites] 库里没有适配，已在线补抓图标：{domain}")
         for domain in icons["missing"]:
-            logger.debug(f"[pre-dessert-sites] 库里没有 {domain} 的适配，跳过图标")
+            logger.warning(f"[pre-dessert-sites] {domain} 图标还没拿到（库里没适配、favicon 也没抓到），下次更新会再试")
     except Exception as e:  # 网络/解压/写库失败都不该影响刷流
         report["message"] = f"{type(e).__name__}: {e}"[:200]
         logger.warning(f"[pre-dessert-sites] 更新失败：{report['message']}")

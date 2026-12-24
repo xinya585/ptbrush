@@ -631,15 +631,26 @@ def _guess_mime(content: bytes, ctype: str = "") -> str:
 
 def fetch_site_icon(site: SiteModel, timeout: int = 10) -> bool:
     """
-    抓站点 favicon 并转 base64 入库。
+    给站点补齐图标，只在「还没有图标」或「有更好的库图标可换」时动手。
 
-    只认真正的图片（有些站点的 favicon 返回 404 或 HTML），
-    单站失败只记日志，不影响别的站点。
+    优先级固定为：站点库（128×128）→ 站点自己的 favicon.ico。这样图标无论从
+    哪条在线流程进来，拿到都是同一份来源，不会出现「这个站图标比那个站糊」。
+    只认真正的图片（有些站点的 favicon 返回 404 或 HTML），单站失败只记日志。
     """
     base = _site_base(site)
     if not base:
         return False
     domain = _domain(site)
+    # 先试站点库：库里的图标是 128×128，比 favicon.ico 的 16×16 清晰得多
+    try:
+        from tasks.predessert import library_icon
+
+        hit = library_icon(domain)
+        if hit and site_store.save_icon(
+                domain, site.name, f"repo:pre-dessert-sites/{domain}", hit[0], hit[1]):
+            return True
+    except Exception:  # noqa: BLE001
+        pass
     # 已经有图标就不再抓：站点的 favicon.ico 只有 16×16，
     # 会把 pre-dessert-sites 同步进来的 128×128 图标覆盖掉（22px 下明显更糊）
     try:
