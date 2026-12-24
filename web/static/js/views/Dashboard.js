@@ -309,6 +309,11 @@ export default defineComponent({
                 tone = 'bad';
                 head = r.message || '下载盘空间不足';
                 tail = '清理磁盘或调低空间下限后自动恢复';
+            } else if (result === 'disk_unknown') {
+                // 读不到下载器剩余空间（qB 掉线/认证失败），不是磁盘问题，别提示用户去清盘
+                tone = 'bad';
+                head = r.message || '读不到下载器剩余空间';
+                tail = '检查下载器地址、账号与网络，恢复后自动继续';
             } else if (result === 'speed_gate' || result === 'hourly_cap') {
                 // 1.3.6 的两道闸：不是出错，是主动不加种，别让用户以为程序坏了
                 tone = 'warn';

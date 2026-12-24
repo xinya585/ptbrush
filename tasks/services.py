@@ -2978,20 +2978,31 @@ class BrushService():
                 out[str(getattr(site, "name", "") or "")] = int(free)
         return out
 
-    def _disk_free_gate(self) -> int:
-        """整轮「还有没有地方下」的判断值：取所有下载器里最空的那台。
+    def _disk_free_gate(self) -> tuple:
+        """整轮「还有没有地方下」的判断值：返回 (剩余字节, 是否读到真实值)。
 
         以前只读主下载器，主盘一满就整轮不出种，哪怕别的盘还空着。
+        第二个返回值区分两件完全不同的事：
+        - (0, True)：下载器答了，盘真的满了；
+        - (0, False)：一台都没答上来（qB 连不上 / 认证失败 / 端口不通）。
+        以前两种情况都是 0，报告一律写「下载盘剩余 0.0 GiB，低于下限」，
+        用户看到就去清磁盘，实际是下载器掉线了，排查方向整个跑偏。
         """
-        free_values = [v for v in self._free_space_by_downloader().values() if v > 0]
-        if free_values:
-            return max(free_values)
+        values = []
+        for qb in self._qbs or []:
+            try:
+                values.append(int(qb.status.free_space_size or 0))
+            except Exception as e:  # noqa: BLE001
+                logger.debug(f"读取下载器剩余空间失败（按未知处理）: {e}")
+                continue
+        if values:
+            return max(values), True
+        # 一台都没答：保留主下载器口径再试一次（老配置只有一条下载器时走这里）
         try:
-            return int(self.qb_free_space_size or 0)
+            return int(self.qb_free_space_size or 0), True
         except Exception as e:  # noqa: BLE001
-            # 下载器全查不到（连不上/认证失败）：按 0 处理，本轮不加种，等下一轮再看
-            logger.warning(f"读取下载器剩余空间失败，本轮按余量不足处理: {e}")
-            return 0
+            logger.warning(f"读取下载器剩余空间失败，本轮不加种（原因记为读不到余量）: {e}")
+            return 0, False
 
     
     @property
@@ -3959,6 +3970,8 @@ class BrushService():
     _BLOCK_REASONS = {
         "speed_gate": "下载器实时速度已到闸门",
         "low_disk": "下载盘剩余空间不足",
+        # 读不到余量 ≠ 盘满：报错文案要指向下载器连通性，别让人去清磁盘
+        "disk_unknown": "读不到下载器剩余空间",
         "full": "下载位（并发）已占满",
         "hourly_cap": "每小时加种上限已用完",
         "quota_full": "站点体积配额已满",
@@ -4214,7 +4227,15 @@ class BrushService():
         # 检查当前下载器的剩余空间：
         # 站点可以各绑一台下载器、各用各的盘，所以只有「所有下载器都低于下限」才整轮停；
         # 某一台满了，选种时会把绑在它上面的站点单独跳过（见 _accept 的下载盘余量判定）。
-        free_gate = self._disk_free_gate()
+        free_gate, free_known = self._disk_free_gate()
+        if not free_known:
+            # 一台下载器都没给出剩余空间：这是「读不到」，不是「盘满了」。
+            # 别拿 0 去和下限比、再报一句「剩余 0.0 GiB 低于下限」，那会把排查方向带到清磁盘上。
+            msg = "读不到下载器剩余空间（下载器可能连不上、地址或账号不对），本轮没有加种"
+            logger.warning(msg)
+            self.last_stats = {"candidates": 0, "filtered": 0, "added": 0, "reasons": {}}
+            self._write_report(result="disk_unknown", message=msg, **self._judge_payload())
+            return 0
         if free_gate < self._config.brush.min_disk_space:
             free_gb = free_gate / 1024 / 1024 / 1024
             min_gb = self._config.brush.min_disk_space / 1024 / 1024 / 1024
