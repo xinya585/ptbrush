@@ -180,12 +180,17 @@ def site_quota_bytes(cfg) -> int:
 def site_quota_mode(cfg) -> str:
     """站点体积配额的生效模式：default / custom / unlimited。
 
-    老配置没有 site_quota_mode 这个键，按 site_quota 是否 > 0 推断，
-    保证升级后原有「填了数字就生效」的站点不会被改语义。
+    显式写死的模式优先；只有「老配置里没有这个键」（归一后是空串）才按 site_quota
+    的数字推断，保证升级后原有「填了数字就生效」的站点不会被改语义的同时，
+    也不会把用户明确选的「跟随默认」重新推断成自定义。
     """
     raw = str(getattr(cfg, "site_quota_mode", "") or "").strip().lower()
     if raw == "unlimited":
         return "unlimited"
+    if raw in ("custom", "own", "set"):
+        return "custom" if site_quota_bytes(cfg) > 0 else "default"
+    if raw in ("default", "follow", "inherit"):
+        return "default"
     if site_quota_bytes(cfg) > 0:
         return "custom"
     return "default"
@@ -204,9 +209,10 @@ def resolve_site_quota(site_cfg, brush_cfg) -> int:
     mode = site_quota_mode(site_cfg)
     if mode == "unlimited":
         return 0
-    own = site_quota_bytes(site_cfg)
-    if own > 0:
-        return own
+    if mode == "custom":
+        own = site_quota_bytes(site_cfg)
+        return own if own > 0 else site_quota_bytes(brush_cfg)
+    # default（含显式「跟随默认」）：哪怕 site_quota 里还留着旧数字也不管，一律用全局默认值
     return site_quota_bytes(brush_cfg)
 
 

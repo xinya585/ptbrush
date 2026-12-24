@@ -1,5 +1,4 @@
 import re
-import time
 from datetime import datetime, timedelta
 
 from flask import Blueprint, jsonify, request
@@ -284,8 +283,8 @@ def get_brush_sites():
                     free_dl += int(rec.free_bytes or 0)
             except Exception:
                 free_dl = 0
+            # 站点侧口径的今日下载量（站点账号页只累计计费流量），单独留一份给前端对照
             today_dl_site = today_dl
-            today_dl = today_dl_site
 
             qb_agg = qb_map.get(str(site.name), {})
             # 做种数/做种量一律按 qB 标签口径：标签里带这个站名的已完成种子才算

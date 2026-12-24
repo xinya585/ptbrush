@@ -392,9 +392,11 @@ export default defineComponent({
                 // 每日加种配额与「近 24 小时已加」都要按数字处理，旧接口没回传时落到 0
                 daily_add_limit: Math.max(0, Number(site.daily_add_limit) || 0),
                 daily_add_used: Math.max(0, Number(site.daily_add_used) || 0),
-                // 站点体积上限：三态；老接口/老配置只有数字时，>0 视为「自定义」
+                // 站点体积上限：三态；只有「老接口/老配置连模式都没给」时才按数字推断，
+                // 后端明确给出 default 时以模式为准（数字可能只是切回跟随默认后残留的旧值）
                 site_quota: Math.max(0, Number(site.site_quota) || 0),
                 site_quota_mode: site.site_quota_mode === 'unlimited' || site.site_quota_mode === 'custom'
+                    || site.site_quota_mode === 'default'
                     ? site.site_quota_mode
                     : (Number(site.site_quota) > 0 ? 'custom' : 'default'),
                 site_used_gb: site.site_used_gb === null || site.site_used_gb === undefined

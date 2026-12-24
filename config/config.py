@@ -148,10 +148,11 @@ class SiteModel(BaseModel):
     # 抓种前、加种前都按这个值挡：已占 ≥ 上限就不抓/不加，报告里按站显示。
     site_quota: float = 0
     # 体积配额模式（三态，解决「全局有默认值、但这一站要放开」）：
-    #   "" / "default"  → 跟随刷流配置的默认站点体积配额
+    #   "default"       → 跟随刷流配置的默认站点体积配额（显式写死，不再看 site_quota 的数字）
     #   "unlimited"     → 本站不限（默认值再大也不管这一站）
     #   "custom"        → 用上面的 site_quota（必须 > 0，否则按跟随默认处理）
-    # 老配置没有这个键：此时 site_quota > 0 视为 custom，= 0 视为 default。
+    # ""（老配置没有这个键）→ 按数字推断：site_quota > 0 视为 custom，= 0 视为 default。
+    # 注意「显式 default」和「老配置没写」必须能分开：前者以模式为准，后者才允许推断。
     site_quota_mode: str = ""
     # 适配器的细粒度参数：pages / request_interval / user_agent / timeout / rss_url 等
     options: Optional[Dict[str, Any]] = {}
@@ -247,12 +248,20 @@ class SiteModel(BaseModel):
     @field_validator("site_quota_mode")
     @classmethod
     def _quota_mode(cls, v):
-        """体积配额三态归一：认不出的值一律回落到「跟随默认」。"""
+        """体积配额三态归一。
+
+        「显式 default」要保留成 "default"，不能归一成空串：空串代表「老配置没这个键、
+        允许按 site_quota 的数字推断」，如果把显式 default 也压成空串，用户在配置里
+        写了「跟随默认」但数字没清零，就会被推断成「自定义」，静默绕开全局默认值。
+        认不出的值仍旧回落成空串（按老配置推断）。
+        """
         raw = str(v or "").strip().lower()
         if raw in ("unlimited", "none", "off", "no_limit"):
             return "unlimited"
         if raw in ("custom", "own", "set"):
             return "custom"
+        if raw in ("default", "follow", "inherit", "跟随默认"):
+            return "default"
         return ""
 
 
