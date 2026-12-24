@@ -43,6 +43,15 @@ def parse_bytes(value: Any) -> int:
             return int(float(match.group(1)) * _UNIT.get((match.group(2) or "").upper(), 1))
         except (TypeError, ValueError):
             return 0
+    # 没有单位时按「纯字节数」理解，但**不能把小数点当分隔符吃掉**：
+    # 以前这里 re.sub(r"[^\d]","") 会把 "12.5" 变成 125（放大 10 倍），
+    # 站点把流量写成不带单位的裸小数时，账号概览的上传/下载量就整数量级错。
+    bare = re.fullmatch(r"([0-9]+(?:\.[0-9]+)?)", text)
+    if bare:
+        try:
+            return max(0, int(float(bare.group(1))))
+        except (TypeError, ValueError):
+            return 0
     digits = re.sub(r"[^\d]", "", text)
     return int(digits) if digits else 0
 
