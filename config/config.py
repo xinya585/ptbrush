@@ -182,14 +182,21 @@ class SiteModel(BaseModel):
         if resolved_domain:
             self.domain = resolved_domain
 
+        # options 归一成字典：这个字段声明成 Optional，备份 / 套餐 / 站点编辑接口
+        # 都可能把 null 原样传进来（JSON 有 null，TOML 没有）。以前下面几句直接用
+        # self.options.get(...)，遇到 null 抛的是 AttributeError，落盘前的校验
+        # （validate_config_dict / build_site）只认 ValidationError，结果一个空
+        # options 变成 500「内部错误」，而不是一句「站点 x 必须填写 base_url」。
+        options = dict(self.options or {})
+        self.options = options
+
         resolved = normalize_type(self.type)
-        if resolved == "nexusphp" and not (self.base_url or self.options.get("base_url")):
+        if resolved == "nexusphp" and not (self.base_url or options.get("base_url")):
             raise ValueError(f"站点 {self.name} 使用 nexusphp 解析器时必须填写 base_url")
-        if resolved == "rss" and not (self.options.get("rss_url") or self.options.get("rss_urls")):
+        if resolved == "rss" and not (options.get("rss_url") or options.get("rss_urls")):
             raise ValueError(f"站点 {self.name} 使用 rss 解析器时必须在 options 里填写 rss_url")
 
         # 站点级促销 / H&R 覆盖（不填就跟随全局 [brush] 配置）
-        options = dict(self.options or {})
         if options.get("promotions"):
             normalized = normalize_promotions(options["promotions"])
             if not normalized:
@@ -360,6 +367,18 @@ def bare_host(value: str) -> str:
 
 
 TRACKER_MAP_SEPARATORS = ("->", "→", "=>", "=", ":", "：")
+# 明确的映射箭头：出现这些符号时一定是「左边 -> 右边」，优先按它切
+TRACKER_MAP_ARROWS = ("->", "→", "=>", "=")
+# 主机名合法形态：字母数字与 - _ .，不允许斜杠、空格、冒号（那是端口/协议残留）
+_HOST_SHAPE_RE = re.compile(r"^(?=.{1,253}$)[a-z0-9]([a-z0-9\-_]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9\-_]{0,61}[a-z0-9])?)*$")
+
+
+def _looks_like_host(value: str) -> bool:
+    """归一后的字符串是否像个主机名（用来挡掉解析残渣）。"""
+    text = str(value or "").strip()
+    if not text or "/" in text or " " in text or ":" in text:
+        return False
+    return bool(_HOST_SHAPE_RE.match(text))
 
 
 def normalize_tracker_rules(text: str) -> str:
@@ -368,28 +387,52 @@ def normalize_tracker_rules(text: str) -> str:
     return "\n".join(f"{k} -> {v}" for k, v in parsed.items())
 
 
+def _split_tracker_rule(line: str):
+    """把一行规则切成 (左, 右)；切不出来返回 ("", "")。
+
+    顺序有讲究：箭头最先认，其次是「空格分隔」，最后才认冒号。
+    以前不分轻重一律按 ":" 先切，于是带端口的写法会被端口那个冒号劈开：
+    `tracker.open.cd:2710 open.cd` 解析成 `tracker.open.cd -> 2710 open.cd`，
+    右边成了残渣、这条规则静默失效（界面看着填了，实际一颗种子都没映射上）。
+    """
+    for sep in TRACKER_MAP_ARROWS:
+        if sep in line:
+            left, _, right = line.partition(sep)
+            return left.strip(), right.strip()
+    # 空格分隔：拿掉只由分隔符组成的片段（例如 "a.com : b.com" 中间那个 ":"）
+    parts = [
+        p for p in line.split()
+        if p and not set(p) <= set("".join(TRACKER_MAP_SEPARATORS))
+    ]
+    if len(parts) >= 2:
+        return parts[0], parts[1]
+    for sep in (":", "："):
+        if sep in line:
+            left, _, right = line.partition(sep)
+            return left.strip(), right.strip()
+    return "", ""
+
+
 def parse_tracker_map(text: str) -> Dict[str, str]:
     """
     解析下载器页里填的 tracker 映射规则，返回 {tracker 主机: 站点域名}。
 
-    每行一条，支持 -> / → / => / = / : / 空格 作为分隔符；空行与 # 开头的行忽略。
+    每行一条，支持 -> / → / => / = / 空格 / : 作为分隔符；空行与 # 开头的行忽略。
     同一 tracker 出现多次时：后面的规则覆盖前面的。
+
+    左右两边都必须像一个主机名才会收进规则表：只贴一行 announce 地址
+    （`https://tracker.x.com/announce`）不会再被冒号切成
+    `https -> //tracker.x.com/announce` 这种残渣规则，直接忽略即可。
     """
     rules: Dict[str, str] = {}
     for raw in str(text or "").splitlines():
         line = raw.strip()
         if not line or line.startswith("#"):
             continue
-        left = right = ""
-        for sep in TRACKER_MAP_SEPARATORS:
-            if sep in line:
-                left, right = line.split(sep, 1)
-                break
-        else:
-            parts = line.split()
-            if len(parts) >= 2:
-                left, right = parts[0], parts[1]
+        left, right = _split_tracker_rule(line)
         left, right = bare_host(left), bare_host(right)
+        if not _looks_like_host(left) or not _looks_like_host(right):
+            continue
         if left and right and left != right:
             rules[left] = right
     return rules
