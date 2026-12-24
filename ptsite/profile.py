@@ -252,7 +252,14 @@ def _site_base(site: SiteModel) -> str:
 
 
 def _domain(site: SiteModel) -> str:
-    return site_domain_of(site.base_url or "") or site_key(site)
+    """站点在配置里的稳定键：显式 domain 优先，其次 base_url / rss_url 推导，最后站点名。
+
+    账号快照、健康统计、图标、流控和站点页读取用的必须是同一个键。以前这里只按
+    base_url 现推域名（忽略配置里的 domain），用户把站点地址换成新域名之后，
+    写入键跟着变成新域名、读取键还是配置里的旧 domain，站点卡片就一直显示「未抓取」、
+    图标也出不来；M-Team 换镜像地址时还会认不出站点、把 API 打到网页镜像上。
+    """
+    return site_key(site) or site_domain_of(site.base_url or "")
 
 
 def _header_value(site: SiteModel, key: str) -> str:
