@@ -127,9 +127,21 @@ def write_backup(dest: Path, reason: str = "manual") -> dict:
     return meta
 
 
+def _backup_rows() -> list:
+    """data/backups 下的 zip，按修改时间新→旧；读不到 stat 的（刚好被删）直接跳过。"""
+    rows = []
+    for p in _backup_dir().glob("*.zip"):
+        try:
+            st = p.stat()
+        except OSError:
+            continue
+        rows.append((st.st_mtime, p))
+    rows.sort(key=lambda x: x[0], reverse=True)
+    return rows
+
+
 def _prune_backups() -> None:
-    rows = sorted(_backup_dir().glob(f"{BACKUP_PREFIX}-*.zip"), key=lambda p: p.stat().st_mtime, reverse=True)
-    for p in rows[KEEP_BACKUPS:]:
+    for _mtime, p in _backup_rows()[KEEP_BACKUPS:]:
         try:
             p.unlink()
         except OSError:
@@ -138,13 +150,13 @@ def _prune_backups() -> None:
 
 def _list_backups() -> list:
     rows = []
-    for p in sorted(_backup_dir().glob("*.zip"), key=lambda x: x.stat().st_mtime, reverse=True):
+    for mtime, p in _backup_rows()[:KEEP_BACKUPS]:
         rows.append({
             "name": p.name,
             "size": _zip_size(p),
-            "time": time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(p.stat().st_mtime)),
+            "time": time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(mtime)),
         })
-    return rows[:KEEP_BACKUPS]
+    return rows
 
 
 @api_backup_bp.route("/api/backup/info", methods=["GET"])
@@ -211,6 +223,48 @@ def _safe_extract(zf: zipfile.ZipFile, dest: Path, limit: int = MAX_UNPACK_BYTES
     return names
 
 
+# 备份包里除 config.toml / ptbrush.db 之外，允许覆盖进 data 目录的「状态文件」后缀。
+# 白名单而不是黑名单：防止有人把 .py / .sh / .so 之类的文件塞进备份包，一次导入
+# 就往数据目录里落一个可执行文件（数据目录在容器里是挂载盘，别的地方可能会执行它）。
+_ALLOWED_EXTRA_SUFFIXES = {".json", ".toml", ".txt", ".yaml", ".yml"}
+_REQUIRED_DB_TABLES = {"torrent", "seedmeta"}
+
+
+def _validate_backup_db(path: Path) -> None:
+    """确认备份包里的 ptbrush.db 是个能打开的 PTBrush 库。
+
+    导入是「直接覆盖线上库」，一旦拷进去的是半截文件 / 别的程序的库，
+    重启后程序起不来，而那时已经没法从页面里把导入前的自动备份恢复回去。
+    所以覆盖之前先只读打开做一次 quick_check，并核对关键表是否存在。
+    """
+    if not path.exists():
+        return
+    try:
+        con = sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True)
+    except Exception as e:  # noqa: BLE001
+        raise ValueError(f"备份里的 ptbrush.db 打不开：{e}") from e
+    try:
+        try:
+            rows = [str(r[0]) for r in con.execute("PRAGMA quick_check").fetchall()]
+        except Exception as e:  # noqa: BLE001
+            raise ValueError(f"备份里的 ptbrush.db 校验失败：{e}") from e
+        if rows and rows != ["ok"]:
+            raise ValueError(f"备份里的 ptbrush.db 已损坏：{rows[0]}")
+        try:
+            tables = {str(r[0]) for r in con.execute(
+                "SELECT name FROM sqlite_master WHERE type='table'"
+            ).fetchall()}
+        except Exception as e:  # noqa: BLE001
+            raise ValueError(f"备份里的 ptbrush.db 读不出表结构：{e}") from e
+        missing = sorted(_REQUIRED_DB_TABLES - tables)
+        if missing:
+            raise ValueError(
+                "备份里的 ptbrush.db 不像是 PTBrush 的数据库（缺少表：" + "、".join(missing) + "）"
+            )
+    finally:
+        con.close()
+
+
 @api_backup_bp.route("/api/backup/import", methods=["POST"])
 @login_required
 def backup_import():
@@ -255,6 +309,12 @@ def backup_import():
         except Exception as e:  # noqa: BLE001
             return jsonify({"error": f"备份里的 config.toml 不合法：{e}"}), 400
 
+        # 1.5) 数据库要先确认能打开、表齐全，再谈覆盖：覆盖完再发现坏了就只能进容器手改了
+        try:
+            _validate_backup_db(tmp / "ptbrush.db")
+        except ValueError as e:
+            return jsonify({"error": str(e)}), 400
+
         # 2) 导入前先把当前数据整体备份一份
         auto_name = f"{BACKUP_PREFIX}-auto-before-import-{time.strftime('%Y%m%d-%H%M%S')}.zip"
         auto_path = _backup_dir() / auto_name
@@ -280,7 +340,19 @@ def backup_import():
         applied = []        # 已替换成功的目标文件名，失败时按这份清单回滚
 
         def _put(src: Path, dst: Path) -> None:
-            shutil.copy2(src, dst)
+            # 先写同目录临时文件再 os.replace：中途磁盘满 / 进程被杀时，
+            # 目标文件要么是旧的要么是新的，不会留下一份半截的 config.toml
+            # （半截 toml 会让程序下次启动直接解析失败）。
+            tmp_dst = dst.with_name(dst.name + ".import-tmp")
+            try:
+                shutil.copy2(src, tmp_dst)
+                os.replace(tmp_dst, dst)
+            finally:
+                if tmp_dst.exists():
+                    try:
+                        tmp_dst.unlink()
+                    except OSError:
+                        pass
             applied.append(dst.name)
 
         try:
@@ -302,6 +374,9 @@ def backup_import():
                 # 数据库的 wal/shm/journal 混进来会和刚换的 db 打架，直接跳过
                 if name.startswith("ptbrush.db"):
                     continue
+                if Path(name).suffix.lower() not in _ALLOWED_EXTRA_SUFFIXES:
+                    logger.warning(f"备份包里这个文件不是状态文件，跳过：{name}")
+                    continue
                 _put(tmp / name, root / name)
                 replaced.append(name)
         except Exception as e:  # noqa: BLE001
@@ -318,7 +393,9 @@ def backup_import():
                                 if name.startswith("ptbrush.db"):
                                     for suffix in ("-wal", "-shm"):
                                         (root / f"ptbrush.db{suffix}").unlink(missing_ok=True)
-                                shutil.copy2(src2, root / name)
+                                tmp_rb = root / (name + ".rollback-tmp")
+                                shutil.copy2(src2, tmp_rb)
+                                os.replace(tmp_rb, root / name)
                     rolled = True
                     logger.warning(f"导入失败，已用 {auto_name} 回滚 {len(applied)} 个文件")
                 except Exception as e2:  # noqa: BLE001

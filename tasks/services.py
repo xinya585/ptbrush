@@ -769,6 +769,7 @@ class PtTorrentService():
             logger.info(f'开始处理站点:{site.name}, 正在初始化抓取器...')
             torrent_fetcher = None
             site_count = 0
+            site_failed = 0
             site_ids: List[str] = []
             ok = True
             error = ""
@@ -792,10 +793,23 @@ class PtTorrentService():
                         f"H&R: {'是' if torrent.hit_and_run else '否'}, 大小: {torrent.size/1024/1024:.2f} MiB, "
                         f"做种数: {torrent.seeders}, 下载数: {torrent.leechers}, 评分: {torrent.score}"
                     )
-                    self._insert_or_update_torrent(torrent)
+                    # 单条入库失败只丢这一条：唯一键冲突、等锁超时、字段异常都不该把本站
+                    # 剩下的候选一起赔掉（以前一条抛异常，整站被标「抓取失败」，同批几十条
+                    # 正常种子都进不了候选池，而且每 10 分钟重复一次）。
+                    try:
+                        self._insert_or_update_torrent(torrent)
+                    except Exception as e:  # noqa: BLE001
+                        site_failed += 1
+                        if site_failed <= 3:
+                            logger.warning(
+                                f"种子入库失败，跳过这一条（{site.name} / {torrent.id}）: {e}"
+                            )
+                        continue
                     site_ids.append(str(torrent.id))
                     site_count += 1
                     count += 1
+                if site_failed:
+                    logger.warning(f"站点{site.name}有 {site_failed} 条种子入库失败，已跳过")
                 logger.info(f"站点{site.name}处理完成，已抓取{site_count}个种子")
             except Exception as e:
                 # 单个站点出错不拖垮其它站
@@ -1543,14 +1557,29 @@ class QBTorrentService():
     def fetcher(self):
         """
         获取所有正在刷流的种子，记录其信息（配了多个下载器时逐个采集）
+
+        逐条兜异常：这个函数是「删种与体检」唯一的状态来源，一颗种子写库失败
+        （唯一键冲突 / 等锁超时 / 字段异常）不该让后面的种子和整台下载器都跳过——
+        否则那 5 分钟里所有删除规则都拿不到数据，表现成「完全不删种」，而且每轮重复。
         """
         logger.info(f"开始抓取QB中种子状态")
         count = 0
+        failed = 0
         for qb in self._qbs:
             for torrent in qb.torrents:
                 count += 1
-                self._record_torrent_stat(torrent)
-        logger.info(f"抓取QB中种子状态完成，本轮共记录{count}个种子状态")
+                try:
+                    self._record_torrent_stat(torrent)
+                except Exception as e:  # noqa: BLE001
+                    failed += 1
+                    if failed <= 3:
+                        logger.warning(
+                            f"种子状态入库失败，跳过这一条（{torrent.site} / {torrent.torrent_id}）: {e}"
+                        )
+                    continue
+        if failed:
+            logger.warning(f"本轮有 {failed} 颗种子状态入库失败，已跳过（其余 {count - failed} 颗正常）")
+        logger.info(f"抓取QB中种子状态完成，本轮共记录{count - failed}个种子状态")
 
     def _track_day_download(self, torrent):
         """把每分钟的下载增量按当前促销状态记进免费/计费两个桶。"""

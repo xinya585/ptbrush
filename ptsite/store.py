@@ -65,29 +65,39 @@ def save_snapshot(site: Any, result: Dict, domain: str = "") -> Optional[SiteUse
     if not key:
         return None
     now = datetime.now()
-    payload = dict(
-        domain=key,
-        name=str(result.get("name") or getattr(site, "name", "") or ""),
-        username=str(result.get("username") or ""),
-        user_level=str(result.get("user_level") or ""),
-        upload=parse_bytes(result.get("uploaded")),
-        download=parse_bytes(result.get("downloaded")),
-        ratio=_to_float(result.get("ratio")),
-        seeding=int(result.get("seeding") or 0),
-        leeching=int(result.get("leeching") or 0),
-        seeding_size=parse_bytes(result.get("seeding_size")),
-        leeching_size=parse_bytes(result.get("leeching_size")),
-        ok=bool(result.get("ok")),
-        err_msg=str(result.get("message") or "")[:250],
-        updated_day=now.strftime("%Y-%m-%d"),
-        updated_time=now.strftime("%H:%M:%S"),
-    )
     try:
+        payload = dict(
+            domain=key,
+            name=str(result.get("name") or getattr(site, "name", "") or ""),
+            username=str(result.get("username") or ""),
+            user_level=str(result.get("user_level") or ""),
+            upload=parse_bytes(result.get("uploaded")),
+            download=parse_bytes(result.get("downloaded")),
+            ratio=_to_float(result.get("ratio")),
+            seeding=_to_int(result.get("seeding")),
+            leeching=_to_int(result.get("leeching")),
+            seeding_size=parse_bytes(result.get("seeding_size")),
+            leeching_size=parse_bytes(result.get("leeching_size")),
+            ok=bool(result.get("ok")),
+            err_msg=str(result.get("message") or "")[:250],
+            updated_day=now.strftime("%Y-%m-%d"),
+            updated_time=now.strftime("%H:%M:%S"),
+        )
         row = SiteUserData.create(**payload)
         return row
-    except Exception as e:  # 唯一键冲突（同一秒重复抓）等情况不该拖垮抓取
+    except Exception as e:  # 唯一键冲突（同一秒重复抓）/ 站点改版导致字段怪值，都不该拖垮抓取
         logger.warning(f"站点 {key} 快照写入失败：{e}")
         return None
+
+
+def _to_int(value: Any) -> int:
+    """做种/下载数转整数：站点页面偶尔给「12 个」「12(3)」这类，别让它把整次抓取带崩。"""
+    if isinstance(value, bool):
+        return 0
+    if isinstance(value, (int, float)):
+        return max(0, int(value))
+    digits = re.sub(r"[^\d]", "", str(value or ""))
+    return int(digits) if digits else 0
 
 
 def _to_float(value: Any) -> float:
