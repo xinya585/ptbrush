@@ -13,7 +13,6 @@
   ptlist_cache.json  PT 站点名字缓存（可选）
 日志、升级包、历史备份不进包。
 """
-import io
 import json
 import os
 import shutil
@@ -111,7 +110,13 @@ def write_backup(dest: Path, reason: str = "manual") -> dict:
                     zf.write(db, "ptbrush.db")
                     files.append({"name": "ptbrush.db", "size": db.stat().st_size})
         for p in _collect_files():
-            zf.write(p, p.name)
+            # 打包期间文件被清掉（后台清理 / 用户手动删）不该让整次导出 500，
+            # 少一个状态文件比导不出来强。
+            try:
+                zf.write(p, p.name)
+            except OSError as e:
+                logger.warning(f"备份时跳过读不到的文件：{p.name}（{e}）")
+                continue
             files.append({"name": p.name, "size": _zip_size(p)})
 
         meta = {
@@ -201,6 +206,7 @@ def _safe_extract(zf: zipfile.ZipFile, dest: Path, limit: int = MAX_UNPACK_BYTES
     """按白名单解压到 dest；拒绝绝对路径和 .. 越界，并按实际写出量卡总量（防伪造 size 的压缩包）。"""
     names = []
     written = 0
+    root = dest.resolve()
     for info in zf.infolist():
         name = info.filename
         if not name or name.endswith("/"):
@@ -209,6 +215,12 @@ def _safe_extract(zf: zipfile.ZipFile, dest: Path, limit: int = MAX_UNPACK_BYTES
         if name.startswith("/") or name.startswith("\\") or ".." in parts:
             raise ValueError(f"备份包里有非法路径：{name}")
         target = dest / name
+        # Windows 上 "C:/x" 这种带盘符的名字是绝对路径，dest / name 会直接跳出 dest；
+        # 光靠上面的前缀和 ".." 检查挡不住，这里按解析后的真实路径再确认一次。
+        try:
+            target.resolve().relative_to(root)
+        except (ValueError, OSError):
+            raise ValueError(f"备份包里有非法路径：{name}")
         target.parent.mkdir(parents=True, exist_ok=True)
         with zf.open(info) as src, open(target, "wb") as out:
             while True:
@@ -272,30 +284,35 @@ def backup_import():
     if upload is None:
         return jsonify({"error": "请选择备份文件（.zip）"}), 400
 
-    payload = upload.read()
-    if not payload:
-        return jsonify({"error": "备份文件是空的"}), 400
-    if len(payload) > MAX_IMPORT_BYTES:
-        return jsonify({"error": f"备份文件超过 {MAX_IMPORT_BYTES // 1048576} MB，拒绝导入"}), 400
-
-    try:
-        zf = zipfile.ZipFile(io.BytesIO(payload))
-    except Exception:  # noqa: BLE001
-        return jsonify({"error": "不是有效的 zip 备份包"}), 400
-
-    infos = zf.infolist()
-    unpack_total = sum(max(0, i.file_size) for i in infos)
-    if unpack_total > MAX_UNPACK_BYTES:
-        return jsonify({"error": "解压后超过 800 MiB，拒绝导入"}), 400
-
-    names = {i.filename for i in infos if not i.filename.endswith("/")}
-    if "config.toml" not in names:
-        return jsonify({"error": "这个包里没有 config.toml，不像是 PTBrush 的备份"}), 400
-
     tmp = Path(tempfile.mkdtemp(prefix="ptbrush-import-"))
+    # 上传先流式落到临时文件再读：原来 upload.read() 会把整个包（上限 300 MB）
+    # 一次性读进内存，小内存机器上导入一次就可能被 OOM 杀掉。
+    upload_path = tmp / "upload.zip"
+    unpack_dir = tmp / "unpack"
     try:
+        upload.save(str(upload_path))
+        size = upload_path.stat().st_size
+        if not size:
+            return jsonify({"error": "备份文件是空的"}), 400
+        if size > MAX_IMPORT_BYTES:
+            return jsonify({"error": f"备份文件超过 {MAX_IMPORT_BYTES // 1048576} MB，拒绝导入"}), 400
+
         try:
-            extracted = _safe_extract(zf, tmp)
+            zf = zipfile.ZipFile(str(upload_path))
+        except Exception:  # noqa: BLE001
+            return jsonify({"error": "不是有效的 zip 备份包"}), 400
+
+        infos = zf.infolist()
+        unpack_total = sum(max(0, i.file_size) for i in infos)
+        if unpack_total > MAX_UNPACK_BYTES:
+            return jsonify({"error": "解压后超过 800 MiB，拒绝导入"}), 400
+
+        names = {i.filename for i in infos if not i.filename.endswith("/")}
+        if "config.toml" not in names:
+            return jsonify({"error": "这个包里没有 config.toml，不像是 PTBrush 的备份"}), 400
+
+        try:
+            extracted = _safe_extract(zf, unpack_dir)
         except ValueError as e:
             return jsonify({"error": str(e)}), 400
 
@@ -303,7 +320,7 @@ def backup_import():
         from config.config import validate_config_dict
 
         try:
-            cfg_text = (tmp / "config.toml").read_bytes()
+            cfg_text = (unpack_dir / "config.toml").read_bytes()
             cfg_dict = tomllib.loads(cfg_text.decode("utf-8"))
             validate_config_dict(cfg_dict)
         except Exception as e:  # noqa: BLE001
@@ -311,7 +328,7 @@ def backup_import():
 
         # 1.5) 数据库要先确认能打开、表齐全，再谈覆盖：覆盖完再发现坏了就只能进容器手改了
         try:
-            _validate_backup_db(tmp / "ptbrush.db")
+            _validate_backup_db(unpack_dir / "ptbrush.db")
         except ValueError as e:
             return jsonify({"error": str(e)}), 400
 
@@ -321,6 +338,8 @@ def backup_import():
         try:
             write_backup(auto_path, reason="before-import")
             logger.info(f"导入前已自动备份当前数据：{auto_name}")
+            # 自动备份也要走保留策略：以前只在手动导出时清理，反复导入会把 data/backups 撑爆
+            _prune_backups()
         except Exception as e:  # noqa: BLE001
             logger.warning(f"导入前自动备份失败（继续导入）：{e}")
             auto_name = ""
@@ -356,10 +375,10 @@ def backup_import():
             applied.append(dst.name)
 
         try:
-            _put(tmp / "config.toml", root / "config.toml")
+            _put(unpack_dir / "config.toml", root / "config.toml")
             replaced.append("config.toml")
 
-            src_db = tmp / "ptbrush.db"
+            src_db = unpack_dir / "ptbrush.db"
             if src_db.exists():
                 for suffix in ("-wal", "-shm", "-journal"):
                     (root / f"ptbrush.db{suffix}").unlink(missing_ok=True)
@@ -377,7 +396,7 @@ def backup_import():
                 if Path(name).suffix.lower() not in _ALLOWED_EXTRA_SUFFIXES:
                     logger.warning(f"备份包里这个文件不是状态文件，跳过：{name}")
                     continue
-                _put(tmp / name, root / name)
+                _put(unpack_dir / name, root / name)
                 replaced.append(name)
         except Exception as e:  # noqa: BLE001
             logger.exception("导入替换阶段出错，尝试回滚")
