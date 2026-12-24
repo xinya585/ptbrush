@@ -423,8 +423,10 @@ def _mteam_result(data: Dict, note: str = "") -> Dict:
     down = human_bytes(down_raw)
     ratio = mc.get("shareRate") if mc.get("shareRate") is not None else data.get("ratio")
     if ratio in (None, ""):
+        # 下载量为 0（新号 / 只下免费种）时不能拿 1 当分母：算出来是几十亿的假分享率
         try:
-            ratio = round(float(up_raw or 0) / max(float(down_raw or 1), 1), 3)
+            down_num = float(down_raw or 0)
+            ratio = round(float(up_raw or 0) / down_num, 3) if down_num > 0 else ""
         except (TypeError, ValueError):
             ratio = ""
     role = data.get("role")
@@ -463,10 +465,17 @@ def _fetch_mteam(site: SiteModel, timeout: int = 20) -> Dict:
             page["message"] = ""
             return page
     # 2) 用 Cookie 调 M-Team 网页版同款接口（网页端就是靠登录态取数的）
+    cookie_result: Dict = {}
     if cookie:
         data = _mteam_profile(site, api_base, {"Cookie": cookie}, timeout)
-        if data.get("uploaded") or data.get("downloaded"):
+        # 流量在 data.memberCount 里，不在顶层：以前只判顶层的 uploaded/downloaded，
+        # 于是「Cookie 拿到了账号但没读到顶层流量」被当成失败，直接掉到需要 API Key 的分支，
+        # 只配 Cookie 的用户永远只能看到「Cookie 已失效」。
+        mc = (data.get("memberCount") or {}) if isinstance(data, dict) else {}
+        if data.get("uploaded") or data.get("downloaded") or mc.get("uploaded") or mc.get("downloaded"):
             return _mteam_result(data)
+        if data:
+            cookie_result = data
     # 3) 用 API Key 调 member/profile：memberCount 里就是真实流量
     if key:
         data = _mteam_profile(site, api_base, {"x-api-key": key}, timeout)
@@ -477,6 +486,9 @@ def _fetch_mteam(site: SiteModel, timeout: int = 20) -> Dict:
                 note = "已读到账号信息，但这个账号的流量字段为空"
             return _mteam_result(data, note)
     if cookie:
+        if cookie_result:
+            # Cookie 确实拿到了账号，但流量字段是空的（新号 / 全免费下载）：别再报「Cookie 失效」
+            return _mteam_result(cookie_result, "已读到账号信息，但这个账号的流量字段为空")
         return {"ok": False, "message": "Cookie 已失效或页面里没找到账号信息，请重新登录 M-Team 后更新 Cookie"}
     return {
         "ok": False,
