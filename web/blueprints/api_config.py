@@ -1057,7 +1057,15 @@ def brush_idle():
     items = []
     for qb in svc._qbs:
         for t in qb.torrents:
-            if t.free_end_time and t.free_end_time > deadline:
+            # 没有免费截止时间的种子（非免费种、手工加进来的、RSS 行里没带免费信息）
+            # 不属于「免费期快结束却零上传」：以前这里的条件是
+            # `if t.free_end_time and t.free_end_time > deadline`，None 会直接落下来被列进
+            # 「空转种」并支持一键删——和面板上写的「免费期剩余 1 小时内且零上传」不符，
+            # 也和自动清理（clean_will_expired 对 free_end 为空的种子一律跳过）的口径相反，
+            # 用户留着的非免费保种会被顺手清掉。没有截止时间就不进这个列表。
+            if not t.free_end_time:
+                continue
+            if t.free_end_time > deadline:
                 continue
             if int(t.up_total_size or 0) > 0:
                 continue
