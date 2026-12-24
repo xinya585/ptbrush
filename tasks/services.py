@@ -2950,7 +2950,9 @@ class BrushService():
     def _free_space_by_downloader(self) -> Dict[int, int]:
         """{id(下载器): 剩余字节}，一轮只查一次。
 
-        查询失败的下载器不收录：宁可当作「未知」放行，也不要拿 0 去误挡整站。
+        查询失败（异常）的下载器不收录，按「未知」放行；但答了 0 的必须收下：
+        那是盘真的满了，以前把 0 一起当「未知」丢掉，绑这块盘的站点会退回用
+        主下载器的余量照样往里加种，加进去就是满盘红种。
         """
         out: Dict[int, int] = {}
         for qb in self._qbs:
@@ -2959,8 +2961,7 @@ class BrushService():
             except Exception as e:  # noqa: BLE001
                 logger.debug(f"读取下载器剩余空间失败（按未知处理）: {e}")
                 continue
-            if free > 0:
-                out[id(qb)] = free
+            out[id(qb)] = max(0, free)
         return out
 
     def _free_space_by_site(self, free_map: Optional[Dict[int, int]] = None) -> Dict[str, int]:
@@ -2968,15 +2969,31 @@ class BrushService():
 
         站点绑了不同下载器时，它们的盘是各自独立的：只看主下载器会出现
         「主盘满了整轮停摆，其实副盘还很空」或「副盘满了还往它上面塞」两种误判。
+        答了 0 的下载器照样收录（键在 = 这台盘已满），只有「查不到」才不收录，
+        让调用方按「未知」处理 —— 这两种情况在选种时是完全不同的结论。
         """
         free_map = free_map if free_map is not None else self._free_space_by_downloader()
         out: Dict[str, int] = {}
         for site in list(getattr(self._config, "sites", None) or []):
             qb = self._qb_for_site(site)
-            free = free_map.get(id(qb)) if qb is not None else 0
-            if free:
-                out[str(getattr(site, "name", "") or "")] = int(free)
+            free = free_map.get(id(qb)) if qb is not None else None
+            if free is None:
+                continue
+            out[str(getattr(site, "name", "") or "")] = int(free)
         return out
+
+    @staticmethod
+    def _site_avail(site_name: str, free_by_site: Dict[str, int], free_bytes: int) -> tuple:
+        """某个站点这一轮可用的剩余字节，返回 (字节, 这个数字是否可信)。
+
+        键在 free_by_site 里 = 该站绑定的下载器答了，哪怕答的是 0（盘真的满了）也算可信；
+        只有「压根没读到」（下载器掉线/没绑定）才算未知。旧代码把 0 当未知，
+        于是满盘的站点会退回用主下载器的余量照样加种，加进去就是满盘红种。
+        """
+        if site_name in free_by_site:
+            return int(free_by_site[site_name] or 0), True
+        fallback = int(free_bytes or 0)
+        return fallback, fallback > 0
 
     def _disk_free_gate(self) -> tuple:
         """整轮「还有没有地方下」的判断值：返回 (剩余字节, 是否读到真实值)。
@@ -3162,7 +3179,13 @@ class BrushService():
         # 多下载器时按「站点绑定的那台」算余量，各台的盘互不相关。
         free_map = self._free_space_by_downloader()
         free_by_site = self._free_space_by_site(free_map)
-        free_bytes = int(self.qb_free_space_size or 0)
+        # 主下载器读不到余量时不炸整轮：站点绑了别的下载器时它本来就可能是掉线的那台，
+        # 这时按「未知」处理（0 + avail_known=False），由各站绑定的下载器各自判定。
+        try:
+            free_bytes = int(self.qb_free_space_size or 0)
+        except Exception as e:  # noqa: BLE001
+            logger.debug(f"读取主下载器剩余空间失败（按未知处理）: {e}")
+            free_bytes = 0
         min_free_bytes = int(getattr(cfg, "min_disk_space", 0) or 0)
         # 站点绑定的下载器自己已经跑满：只跳过这个站，不整轮停
         speed_blocked = self._speed_blocked_sites()
@@ -3209,14 +3232,17 @@ class BrushService():
                 return False, why
             # 单颗体积不能超过「该站绑定的下载器」当前余量；该站没绑定/查不到时退回主下载器
             need = int(getattr(row, "size", 0) or 0)
-            avail = int(free_by_site.get(str(row.site), free_bytes) or 0)
-            if min_free_bytes > 0 and avail > 0 and avail < min_free_bytes:
+            avail, avail_known = self._site_avail(str(row.site), free_by_site, free_bytes)
+            if min_free_bytes > 0 and avail_known and avail < min_free_bytes:
                 logger.debug(
                     f"站点下载盘余量不足: {row.site} 剩 {avail / 1024 ** 3:.1f} GiB"
                     f" < 下限 {min_free_bytes / 1024 ** 3:.1f} GiB"
                 )
                 return False, "下载盘余量不足"
-            if avail > 0 and need > avail:
+            if avail_known and avail <= 0:
+                logger.debug(f"站点下载盘已满: {row.site}")
+                return False, "下载盘余量不足"
+            if avail_known and need > avail:
                 logger.debug(
                     f"装不下: {row.name[:40]} 体积 {need / 1024 ** 3:.1f} GiB > 剩余 {avail / 1024 ** 3:.1f} GiB"
                 )
@@ -4266,7 +4292,7 @@ class BrushService():
                 message=f"下载位已占满（{uncompleted_count}/{limit}），等有种子下完或删种后再加",
                 uncompleted=uncompleted_count,
                 limit=limit,
-                disk_free_gb=round(self.qb_free_space_size / 1024 ** 3, 1),
+                disk_free_gb=round(free_gate / 1024 ** 3, 1),
                 **self._judge_payload(),
             )
             return 0
@@ -4319,7 +4345,7 @@ class BrushService():
                 message=msg,
                 uncompleted=uncompleted_count,
                 limit=self._config.brush.max_downloading_torrents,
-                disk_free_gb=round(self.qb_free_space_size / 1024 ** 3, 1),
+                disk_free_gb=round(free_gate / 1024 ** 3, 1),
                 **quota_extra,
                 **self._judge_payload(),
             )
@@ -4338,7 +4364,7 @@ class BrushService():
                 message=msg,
                 uncompleted=uncompleted_count,
                 limit=self._config.brush.max_downloading_torrents,
-                disk_free_gb=round(self.qb_free_space_size / 1024 ** 3, 1),
+                disk_free_gb=round(free_gate / 1024 ** 3, 1),
                 daily_cap=daily_cap,
                 **quota_extra,
                 **self._judge_payload(),
@@ -4349,7 +4375,7 @@ class BrushService():
             uncompleted=uncompleted_count,
             limit=self._config.brush.max_downloading_torrents,
             need_add=need_add_count,
-            disk_free_gb=round(self.qb_free_space_size / 1024 ** 3, 1),
+            disk_free_gb=round(free_gate / 1024 ** 3, 1),
             **quota_extra,
             **self._judge_payload(),
         )
