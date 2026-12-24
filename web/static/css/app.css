@@ -5590,3 +5590,48 @@ body {
 .scr-card-cycle { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: rgba(150, 200, 230, .62); }
 
 .scr-card-next { flex: none; white-space: nowrap; }
+
+/* ---------------------------------------------------------------- 通知面板 */
+.notify-channel {
+    border: 1px solid #ebeef5;
+    border-radius: 10px;
+    padding: 14px 16px;
+    margin-bottom: 12px;
+    background: #fbfcfd;
+}
+.notify-channel-head {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    flex-wrap: wrap;
+}
+.notify-channel-hint { font-size: 12px; color: #909399; }
+.notify-channel-desc {
+    margin-top: 8px;
+    font-size: 12px;
+    line-height: 1.7;
+    color: #909399;
+}
+.notify-params {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    align-items: start;
+    gap: 12px 14px;
+    margin-top: 12px;
+}
+.notify-param { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.notify-param .node-label { min-height: 20px; line-height: 20px; }
+.notify-param-wide { grid-column: span 2; }
+.notify-events { margin-top: 12px; display: flex; flex-direction: column; gap: 6px; }
+.notify-ev-desc { float: right; margin-left: 16px; font-size: 12px; color: #b1b3b8; }
+.notify-fail-detail { font-size: 12px; color: #f56c6c; word-break: break-all; }
+.notify-actions { margin-top: 14px; padding-top: 12px; border-top: 1px dashed #ebeef5; }
+.notify-actions-gap { flex: 1; }
+@media (max-width: 900px) {
+    .notify-params { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (max-width: 640px) {
+    .notify-params { grid-template-columns: 1fr; }
+    .notify-param-wide { grid-column: auto; }
+    .notify-actions-gap { display: none; }
+}

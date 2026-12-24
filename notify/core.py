@@ -1,0 +1,657 @@
+"""通知调度：事件入队 → 合并窗口 → 限流/静默判断 → 分发到各渠道 → 记录历史。
+
+为什么要有队列和后台线程：
+刷流一轮可能连续加种十几颗、删种几十颗，如果每颗都同步发一次 HTTP，
+任务会被网络拖慢（TG/企业微信单次 200~1500ms），站点那边的请求节奏也会被打乱。
+所以业务代码只往队列里塞一条记录（几微秒），真正的发送交给一个常驻线程，
+并且在高频事件上做合并：5 分钟内的「删种」合成一条，而不是刷 30 条消息。
+
+这套结构与 MoviePilot 的通知模块一致的地方：结构化消息（标题/字段/段落）、
+事件分类订阅、渠道可插拔、试发。不同在于这里不做消息模板引擎——
+刷流工具的文案很固定，模板反而增加维护成本和出错面。
+"""
+
+import json
+import os
+import threading
+import time
+from dataclasses import dataclass, field
+from datetime import datetime
+from typing import Dict, List, Optional, Tuple
+
+from loguru import logger
+
+from config.config import (
+    MERGE_WINDOW_EVENTS,
+    NOTIFY_EVENT_LABELS,
+    NOTIFY_EVENT_VALUES,
+    NotifyChannelConfig,
+    NotifyConfig,
+)
+from notify import channels
+from paths import data_dir
+
+HISTORY_LIMIT = 200
+_SENT_WINDOW = 3600  # 限流窗口：1 小时
+# 额度满了也不压的事件：故障类本身有去重，丢了就是「出问题没人知道」
+RATE_LIMIT_BYPASS = {"site_error", "system"}
+
+_LOCK = threading.Lock()
+# 队列/历史的落盘串行锁：临时文件是固定名字，两个线程同时写会写出半个 JSON
+_IO_LOCK = threading.Lock()
+_PENDING: List[dict] = []
+_SENT_AT: List[float] = []
+_DEDUP: Dict[str, float] = {}
+_WORKER: Optional[threading.Thread] = None
+_HISTORY: Optional[List[dict]] = None
+_CFG_CACHE: Dict[str, object] = {"at": 0.0, "cfg": None, "proxy": None}
+
+
+def _history_path():
+    return data_dir() / "notify_history.json"
+
+
+def _pending_path():
+    return data_dir() / "notify_pending.json"
+
+
+# 合并窗口最长 120 分钟，队列落盘后重启再读回来；超过这个时长的事件就不再补发，
+# 否则停机一晚上会把几十条过时消息攒到早上一起炸出来。
+PENDING_MAX_AGE = 3 * 3600
+
+
+def _save_pending(items: Optional[List[dict]] = None) -> None:
+    """把待发队列落盘：合并窗口内重启（热更、崩溃、断电）不会把已发生的事件丢掉。
+
+    items 不给时按「当前内存队列」写：两个线程（入队、出队发送）都会触发落盘，
+    谁后写谁说了算，拿旧快照去覆盖就会把对方刚入队的事件抹掉。写文件本身也要串行，
+    否则同一个 .tmp 被两边同时写会写出半个 JSON。
+    """
+    try:
+        if items is None:
+            with _LOCK:
+                items = list(_PENDING)
+        with _IO_LOCK:
+            path = _pending_path()
+            tmp = path.with_name(path.name + ".tmp")
+            tmp.write_text(json.dumps(items, ensure_ascii=False), encoding="utf-8")
+            os.replace(tmp, path)
+    except Exception as e:  # noqa: BLE001
+        logger.debug(f"保存待发通知队列失败（不影响发送）: {e}")
+
+
+def _load_pending() -> List[dict]:
+    """启动时读回上次没发完的队列，丢掉太旧的与结构不对的条目。"""
+    path = _pending_path()
+    if not path.exists():
+        return []
+    try:
+        rows = json.loads(path.read_text(encoding="utf-8")) or []
+    except Exception as e:  # noqa: BLE001
+        logger.debug(f"读取待发通知队列失败（忽略）: {e}")
+        return []
+    now = time.time()
+    keep = []
+    for item in rows if isinstance(rows, list) else []:
+        if not isinstance(item, dict) or not item.get("event"):
+            continue
+        try:
+            at = float(item.get("at") or 0)
+        except (TypeError, ValueError):
+            continue
+        if now - at > PENDING_MAX_AGE:
+            continue
+        keep.append(item)
+    return keep[:500]
+
+
+# --------------------------------------------------------------- 消息对象
+def _html_escape(text: str) -> str:
+    return (
+        str(text or "")
+        .replace("&", "&amp;")
+        .replace("<", "&lt;")
+        .replace(">", "&gt;")
+    )
+
+
+@dataclass
+class NotifyMessage:
+    """一条待发通知：标题 + 键值字段 + 段落列表。
+
+    同一个对象给所有渠道用，各渠道按自己的能力取 text / markdown / telegram_html，
+    不做「每个渠道一套模板」——刷流的文案结构很稳定，多套模板只会多几处不一致。
+    """
+
+    event: str
+    title: str
+    fields: Dict[str, str] = field(default_factory=dict)
+    blocks: List[str] = field(default_factory=list)
+    level: str = "info"
+    at: float = 0.0
+
+    @property
+    def time_text(self) -> str:
+        moment = datetime.fromtimestamp(self.at or time.time())
+        return moment.strftime("%Y-%m-%d %H:%M:%S")
+
+    @property
+    def text(self) -> str:
+        lines = [self.title]
+        for key, value in (self.fields or {}).items():
+            if value in (None, ""):
+                continue
+            lines.append(f"{key}：{value}")
+        for block in self.blocks or []:
+            lines.append(f"· {block}")
+        lines.append(self.time_text)
+        return "\n".join(lines)
+
+    @property
+    def markdown(self) -> str:
+        lines = [f"**{self.title}**"]
+        for key, value in (self.fields or {}).items():
+            if value in (None, ""):
+                continue
+            lines.append(f"- {key}：{value}")
+        if self.blocks:
+            lines.append("")
+            for block in self.blocks or []:
+                lines.append(f"- {block}")
+        lines.append("")
+        lines.append(f"<font color=\"comment\">{self.time_text}</font>")
+        return "\n".join(lines)
+
+    @property
+    def telegram_html(self) -> str:
+        lines = [f"<b>{_html_escape(self.title)}</b>"]
+        for key, value in (self.fields or {}).items():
+            if value in (None, ""):
+                continue
+            lines.append(f"{_html_escape(key)}：{_html_escape(value)}")
+        if self.blocks:
+            lines.append("")
+            for block in self.blocks or []:
+                lines.append(f"· {_html_escape(block)}")
+        lines.append("")
+        lines.append(f"<i>{self.time_text}</i>")
+        return "\n".join(lines)[:4000]
+
+
+# --------------------------------------------------------------- 配置与缓存
+def invalidate_config_cache() -> None:
+    """保存配置后调用：让下一次发送立刻按新配置走，不用等缓存过期。"""
+    with _LOCK:
+        _CFG_CACHE["at"] = 0.0
+
+
+def _config() -> Tuple[Optional[NotifyConfig], Optional[dict]]:
+    """读 [notify] 段与全局代理，缓存 10 秒。
+
+    删种一轮可能触发几十次事件，每次都完整解析一遍 config.toml 太浪费，
+    但缓存又不能太久——用户在页面上关掉通知后，应该几秒内就真的不发。
+    """
+    now = time.time()
+    with _LOCK:
+        if _CFG_CACHE["cfg"] is not None and now - float(_CFG_CACHE["at"] or 0) < 10:
+            return _CFG_CACHE["cfg"], _CFG_CACHE["proxy"]  # type: ignore[return-value]
+    notify_cfg: Optional[NotifyConfig]
+    proxy: Optional[dict]
+    try:
+        from config.config import PTBrushConfig
+
+        cfg = PTBrushConfig()
+        notify_cfg = cfg.notify or NotifyConfig()
+        proxy = channels.proxy_map(cfg.proxy)
+    except Exception as e:  # noqa: BLE001
+        logger.warning(f"读取通知配置失败（本轮不发通知）: {e}")
+        return None, None
+    with _LOCK:
+        _CFG_CACHE.update({"at": now, "cfg": notify_cfg, "proxy": proxy})
+    return notify_cfg, proxy
+
+
+# --------------------------------------------------------------- 发送历史
+def _load_history() -> List[dict]:
+    global _HISTORY
+    with _LOCK:
+        if _HISTORY is not None:
+            return _HISTORY
+    rows: List[dict] = []
+    path = _history_path()
+    try:
+        if path.exists():
+            data = json.loads(path.read_text(encoding="utf-8"))
+            if isinstance(data, list):
+                rows = [x for x in data if isinstance(x, dict)][:HISTORY_LIMIT]
+    except Exception as e:  # noqa: BLE001
+        logger.warning(f"读取通知发送历史失败（按空处理）: {e}")
+    with _LOCK:
+        _HISTORY = rows
+    return rows
+
+
+def _save_history(rows: List[dict]) -> None:
+    path = _history_path()
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with _IO_LOCK:
+            tmp = path.with_suffix(".json.tmp")
+            tmp.write_text(json.dumps(rows[:HISTORY_LIMIT], ensure_ascii=False, indent=2), encoding="utf-8")
+            os.replace(tmp, path)
+    except Exception as e:  # noqa: BLE001
+        logger.warning(f"写入通知发送历史失败: {e}")
+
+
+def _record(msg: NotifyMessage, results: List[dict], skipped: str = "") -> None:
+    global _HISTORY
+    rows = _load_history()
+    item = {
+        "time": msg.time_text,
+        "event": msg.event,
+        "event_label": NOTIFY_EVENT_LABELS.get(msg.event, msg.event),
+        "title": msg.title,
+        "level": msg.level,
+        "channels": results,
+    }
+    if skipped:
+        item["skipped"] = skipped
+    new_rows = [item] + list(rows)
+    with _LOCK:
+        _HISTORY = new_rows[:HISTORY_LIMIT]
+        snapshot = list(_HISTORY)
+    _save_history(snapshot)
+
+
+def history(limit: int = 50) -> List[dict]:
+    rows = _load_history()
+    return list(rows[: max(1, min(int(limit or 50), HISTORY_LIMIT))])
+
+
+def clear_history() -> None:
+    global _HISTORY
+    with _LOCK:
+        _HISTORY = []
+    _save_history([])
+
+
+def status() -> dict:
+    now = time.time()
+    with _LOCK:
+        sent_last_hour = len([t for t in _SENT_AT if now - t < _SENT_WINDOW])
+        pending = len(_PENDING)
+        worker_alive = bool(_WORKER and _WORKER.is_alive())
+    return {"pending": pending, "sent_last_hour": sent_last_hour, "worker": worker_alive}
+
+
+# --------------------------------------------------------------- 入队
+def notify_event(
+    event: str,
+    title: str,
+    fields: Optional[Dict[str, str]] = None,
+    blocks: Optional[List[str]] = None,
+    level: str = "info",
+    dedup_key: str = "",
+    dedup_seconds: float = 0,
+) -> bool:
+    """业务侧唯一入口：塞一条事件进队列，返回是否真的入队（便于调试与埋点自检）。
+
+    dedup_key + dedup_seconds 用来压重复提醒（例如同一站点 6 小时内只报一次抓取失败）；
+    合并窗口解决「一轮里几十条同类事件」，去重解决「同一个毛病每 5 分钟报一次」。
+    """
+    if event not in NOTIFY_EVENT_VALUES:
+        return False
+    cfg, _ = _config()
+    if cfg is None or not cfg.enabled:
+        return False
+    targets = [c for c in (cfg.channels or []) if c.enabled and c.accepts(event)]
+    if not targets:
+        return False
+
+    # 去重只「查」不「记」：静默时段里被跳过的事件，不该把去重窗口也吃掉，
+    # 否则静默结束、问题还在，却再也不会提醒。确认真的要入队时才落去重。
+    dedup_on = bool(dedup_key and dedup_seconds > 0)
+    if dedup_on:
+        now0 = time.time()
+        with _LOCK:
+            last = _DEDUP.get(dedup_key)
+            if last and now0 - last < dedup_seconds:
+                return False
+
+    if cfg.quiet_now():
+        _record(
+            NotifyMessage(event=event, title=title, fields=dict(fields or {}),
+                          blocks=list(blocks or []), level=level, at=time.time()),
+            [],
+            skipped="静默时段内，未发送",
+        )
+        return False
+
+    if dedup_on:
+        stamp = time.time()
+        with _LOCK:
+            _DEDUP[dedup_key] = stamp
+            # 顺手清掉过期键，免得字典长期长着
+            for key in [k for k, v in _DEDUP.items() if stamp - v > max(dedup_seconds, 3600) * 2]:
+                _DEDUP.pop(key, None)
+
+    item = {
+        "event": event,
+        "title": str(title or ""),
+        "fields": {str(k): str(v) for k, v in (fields or {}).items() if v is not None},
+        "blocks": [str(x) for x in (blocks or []) if str(x).strip()][:40],
+        "level": level if level in ("info", "warn", "error") else "info",
+        "at": time.time(),
+        # 去重键跟着条目走：真的发出去了才保留，被上限/静默/渠道失败挡掉时要还回去
+        "dedup_key": dedup_key if dedup_on else "",
+    }
+    with _LOCK:
+        _PENDING.append(item)
+        # 兜底：异常情况下队列堆太多，丢掉最旧的，避免内存和延迟无限增长
+        dropped: List[dict] = []
+        if len(_PENDING) > 500:
+            dropped = _PENDING[: len(_PENDING) - 500]
+            del _PENDING[: len(_PENDING) - 500]
+    if dropped:
+        # 被挤掉的条目不会再发，去重键得还回去，不然它占着 6 小时窗口
+        _clear_dedup(dropped)
+        logger.warning(f"待发通知队列超过 500 条，丢弃最旧 {len(dropped)} 条")
+    # 不传快照：落盘函数自己按当前队列写，避免和「出队发送」线程互相覆盖
+    _save_pending()
+    _ensure_worker()
+    return True
+
+
+def _clear_dedup(items: List[dict]) -> None:
+    """把条目的去重键还回去：没真发出去的事件，不该占着 6 小时的去重窗口。
+
+    只清「本进程记录的那次」，不会误清别的进程刚写的时间戳。
+    """
+    keys = [str(it.get("dedup_key") or "") for it in items]
+    if not any(keys):
+        return
+    with _LOCK:
+        for key in keys:
+            if key:
+                _DEDUP.pop(key, None)
+
+
+def _ensure_worker() -> None:
+    global _WORKER
+    with _LOCK:
+        if _WORKER and _WORKER.is_alive():
+            return
+        # 兜底：模块导入时没恢复成功（比如当时的 data 目录还没挂好），这里再补一次。
+        # 必须在队列为空时才补，否则会和调用方刚入队的事件重复落盘。
+        if not _PENDING:
+            restored = _load_pending()
+            if restored:
+                _PENDING.extend(restored)
+                logger.info(f"恢复待发通知 {len(restored)} 条（上次进程退出时还在合并窗口里）")
+        _WORKER = threading.Thread(target=_loop, name="ptbrush-notify", daemon=True)
+        _WORKER.start()
+
+
+def _restore_at_import() -> None:
+    """进程启动、任何事件入队之前，先把上次没发完的队列读回内存。
+
+    否则「启动通知」这类启动阶段立刻入队的事件会先把空队列写回磁盘，
+    把上次遗留的待发事件覆盖掉——重启前攒下的消息就永久丢了。
+    """
+    try:
+        rows = _load_pending()
+    except Exception:  # noqa: BLE001
+        rows = []
+    uniq = []
+    if rows:
+        seen = set()
+        for item in rows:
+            key = (item.get("event"), item.get("title"), round(float(item.get("at") or 0), 3))
+            if key in seen:
+                continue
+            seen.add(key)
+            uniq.append(item)
+        with _LOCK:
+            _PENDING[:0] = uniq
+        logger.info(f"恢复待发通知 {len(uniq)} 条（上次进程退出时还在合并窗口里）")
+    # 关键：worker 平时是「有事件入队」时才拉起的，启动阶段只恢复队列不会触发它。
+    # 不在这里拉起来，恢复出来的事件会一直躺在队列里，直到下一条新事件才被带出去
+    # （运气差就等到过期被清掉，等于丢消息）。
+    # 也不能只在「恢复了队列」时才拉：队列空时 worker 不起，挂机期间攒下的合并窗口
+    # 事件同样要等下一颗新事件才有人处理，状态栏还会一直显示「队列没在跑」。
+    _ensure_worker()
+
+
+# 注意：_restore_at_import() 的调用点放在文件末尾（_loop / _flush_due 定义之后），
+# 它现在会顺手拉起 worker 线程，不能在这里调用。
+
+
+# --------------------------------------------------------------- 调度
+def _loop() -> None:
+    while True:
+        try:
+            time.sleep(1)
+            _flush_due()
+        except Exception:  # noqa: BLE001
+            logger.exception("通知队列处理异常（1 秒后重试）")
+            time.sleep(1)
+
+
+def _flush_due() -> None:
+    cfg, proxy = _config()
+    if cfg is None:
+        return
+    window = max(0, int(cfg.merge_window_minutes or 0)) * 60
+    now = time.time()
+    due: List[dict] = []
+    with _LOCK:
+        keep: List[dict] = []
+        for item in _PENDING:
+            limit = window if item["event"] in MERGE_WINDOW_EVENTS else 0
+            if now - float(item["at"] or 0) >= limit:
+                due.append(item)
+            else:
+                keep.append(item)
+        _PENDING[:] = keep
+    if due:
+        # 同样按「当前队列」落盘：这行之后别的线程可能又入队一条，写旧快照会把它抹掉
+        _save_pending()
+    if not due:
+        return
+
+    grouped: Dict[str, List[dict]] = {}
+    for item in due:
+        grouped.setdefault(item["event"], []).append(item)
+
+    # 总开关是在入队之后被关掉的：这些事件不能再发出去，否则「关掉通知还会收到消息」
+    if not cfg.enabled:
+        total = sum(len(v) for v in grouped.values())
+        _record(
+            NotifyMessage(event=next(iter(grouped)), title=f"通知已关闭，丢弃 {total} 条待发事件",
+                          at=time.time()),
+            [],
+            skipped="通知总开关已关闭，未发送",
+        )
+        _clear_dedup(due)
+        return
+
+    # 入队时不在静默、出队时已经进入静默：这条也不能发（否则静默时段照样响）
+    if cfg.quiet_now():
+        for event, items in grouped.items():
+            _record(
+                NotifyMessage(
+                    event=event,
+                    title=_compose(event, items).title,
+                    fields={"条数": f"{len(items)} 条"},
+                    level="info",
+                    at=float(items[-1].get("at") or time.time()),
+                ),
+                [],
+                skipped="静默时段内，未发送",
+            )
+        _clear_dedup(due)
+        return
+
+    for event, items in grouped.items():
+        try:
+            sent = _dispatch(cfg, proxy, _compose(event, items))
+        except Exception:  # noqa: BLE001
+            logger.exception(f"分发通知失败（{event}）")
+            sent = False
+        # 被每小时上限挡掉、或者渠道全失败：把去重键还回去，
+        # 否则下一次真的出问题时会因为「6 小时内报过」而不吭声
+        if not sent:
+            _clear_dedup(items)
+
+
+def _compose(event: str, items: List[dict]) -> NotifyMessage:
+    """把同一事件的若干条合并成一条消息。
+
+    只有一条时保持业务侧的原始文案；多条时标题改成「事件名（N 条）」，
+    正文列前 12 条，其余折成「另有 N 条」，避免一条消息几百行。
+    """
+    items = sorted(items, key=lambda x: float(x.get("at") or 0))
+    if len(items) == 1:
+        it = items[0]
+        return NotifyMessage(
+            event=event,
+            title=it["title"],
+            fields=it["fields"],
+            blocks=it["blocks"],
+            level=it["level"],
+            at=float(it["at"]),
+        )
+    label = NOTIFY_EVENT_LABELS.get(event, event)
+    first, last = items[0], items[-1]
+    blocks = []
+    for it in items[:12]:
+        extra = it["blocks"][0] if it["blocks"] else ""
+        blocks.append(f"{it['title']}｜{extra}" if extra else it["title"])
+    if len(items) > 12:
+        blocks.append(f"…另有 {len(items) - 12} 条，详见「日志」页")
+    level = "warn" if any(x["level"] in ("warn", "error") for x in items) else "info"
+    return NotifyMessage(
+        event=event,
+        title=f"{label}（{len(items)} 条）",
+        fields={"时间范围": f"{datetime.fromtimestamp(float(first['at'])).strftime('%H:%M')}"
+                          f" ~ {datetime.fromtimestamp(float(last['at'])).strftime('%H:%M')}"},
+        blocks=blocks,
+        level=level,
+        at=float(last["at"]),
+    )
+
+
+def _rate_limited(cfg: NotifyConfig) -> bool:
+    """只做判断，不占额度：额度要等「真的发出去」才记，否则渠道坏了会把一小时的名额白烧掉。"""
+    limit = int(cfg.max_per_hour or 0)
+    if limit <= 0:
+        return False
+    now = time.time()
+    with _LOCK:
+        _SENT_AT[:] = [t for t in _SENT_AT if now - t < _SENT_WINDOW]
+        return len(_SENT_AT) >= limit
+
+
+def _count_sent() -> None:
+    """发出去一条才记一次，用于每小时上限。"""
+    with _LOCK:
+        _SENT_AT.append(time.time())
+
+
+def _dispatch(cfg: NotifyConfig, proxy: Optional[dict], msg: NotifyMessage) -> bool:
+    """发给所有订阅该事件的渠道，返回「是否至少有一条真的发出去了」。"""
+    targets = [c for c in (cfg.channels or []) if c.enabled and c.accepts(msg.event)]
+    if not targets:
+        # 订阅在出队前被取消：不报错，但也算没发出去（调用方会把去重键还回去）
+        return False
+    if _rate_limited(cfg):
+        # 每小时上限是防「刷流加种 / 删种」这类高频事件刷屏的。
+        # 站点故障与后台任务异常本身有去重（6 小时 / 1 小时），量很有限，
+        # 不该被商用量挤掉——真出问题时反而最需要它。
+        if msg.event not in RATE_LIMIT_BYPASS:
+            logger.warning(
+                f"通知已达每小时上限 {cfg.max_per_hour} 条，本条丢弃：{msg.title}"
+                f"（可在「系统设置 → 通知」里调大上限）"
+            )
+            _record(msg, [], skipped=f"超过每小时上限 {cfg.max_per_hour} 条，未发送")
+            return False
+        logger.warning(f"通知已达每小时上限 {cfg.max_per_hour} 条，但属于故障提醒，照发：{msg.title}")
+    results: List[dict] = []
+    for channel in targets:
+        ok, detail = _send_with_retry(channel, proxy, msg)
+        results.append({
+            "name": channel.name or channel.type,
+            "type": channel.type,
+            "ok": bool(ok),
+            "detail": detail,
+        })
+    sent = [r for r in results if r["ok"]]
+    logger.info(
+        f"通知已处理：{msg.title} → "
+        + "、".join(f"{r['name']}{'✓' if r['ok'] else '✗'}" for r in results)
+    )
+    _record(msg, results)
+    if sent:
+        _count_sent()
+    if not sent and results:
+        logger.warning("这条通知没有任何渠道发送成功，检查渠道参数或网络（本条不占每小时额度）")
+    return bool(sent)
+
+
+def _send_with_retry(channel: NotifyChannelConfig, proxy: Optional[dict], msg: NotifyMessage) -> Tuple[bool, str]:
+    """失败重试 2 次（间隔 3s / 6s）：平台偶发抖动很常见，但也没必要无限重试。"""
+    detail = ""
+    for attempt in range(3):
+        ok, detail = channels.send(channel.type, channel.params or {}, msg, proxy)
+        if ok:
+            return True, detail
+        if attempt < 2:
+            time.sleep(3 * (attempt + 1))
+    return False, detail
+
+
+# --------------------------------------------------------------- 测试与样例
+def _sample_message(event: str = "test", title: str = "") -> NotifyMessage:
+    label = NOTIFY_EVENT_LABELS.get(event, event)
+    return NotifyMessage(
+        event=event if event in NOTIFY_EVENT_VALUES else "system",
+        title=title or f"PTBrush 测试通知（{label}）",
+        fields={"来源": "系统设置 → 通知", "说明": "能收到这条，说明渠道参数可用"},
+        blocks=["这是一条测试消息，不会影响刷流任务", "真实通知会带上站点、种子数、删种原因等字段"],
+        level="info",
+        at=time.time(),
+    )
+
+
+def send_test(channel: NotifyChannelConfig) -> dict:
+    """页面上「测试」按钮：用提交上来的渠道参数立即发一条，不落盘、不进队列。"""
+    cfg, proxy = _config()
+    msg = _sample_message(title=f"PTBrush 测试通知（{channel.name or channel.type}）")
+    ok, detail = channels.send(channel.type, channel.params or {}, msg, proxy)
+    _record(msg, [{"name": channel.name or channel.type, "type": channel.type, "ok": ok, "detail": detail}])
+    return {"ok": ok, "detail": detail, "message": ("发送成功，" + detail) if ok else f"发送失败：{detail}"}
+
+
+def send_sample(event: str = "delete") -> dict:
+    """用当前已启用的渠道试发一条该事件的样例，方便在页面上看真实排版。"""
+    cfg, proxy = _config()
+    if cfg is None or not cfg.enabled:
+        return {"ok": False, "message": "通知总开关没打开"}
+    targets = [c for c in (cfg.channels or []) if c.enabled and c.accepts(event)]
+    if not targets:
+        return {"ok": False, "message": "没有渠道订阅这个事件"}
+    msg = _sample_message(event=event)
+    results = []
+    for channel in targets:
+        ok, detail = channels.send(channel.type, channel.params or {}, msg, proxy)
+        results.append({"name": channel.name or channel.type, "type": channel.type, "ok": ok, "detail": detail})
+    _record(msg, results)
+    ok_any = any(r["ok"] for r in results)
+    return {
+        "ok": ok_any,
+        "results": results,
+        "message": "已发送" if ok_any else "全部渠道发送失败",
+    }
+
+# 进程启动就把上次没发完的队列接回来，并把 worker 拉起来（两者必须一起做）
+_restore_at_import()

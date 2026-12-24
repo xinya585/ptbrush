@@ -396,6 +396,8 @@ export default defineComponent({
                     ok: s.ok !== false,
                     // 配额已满没去抓的站：标出来，否则看着像抓种坏了
                     skipped: s.skipped ? String(s.skipped) : '',
+                    // 抓取失败的具体原因（Cookie 失效/页面结构变了/被限流…），悬停时给出
+                    error: s.error ? String(s.error) : '',
                 }))
                 : [];
             const fetchTime = fetchInfo && fetchInfo.time ? String(fetchInfo.time).slice(11, 16) : '';
@@ -653,7 +655,8 @@ export default defineComponent({
                             v-for="s in reportView.fetchSites"
                             :key="s.name"
                             class="brush-fetch-site"
-                            :class="{ 'is-empty': s.ok && !s.count && !s.skipped, 'is-fail': !s.ok }">
+                            :class="{ 'is-empty': s.ok && !s.count && !s.skipped, 'is-fail': !s.ok }"
+                            :title="s.ok ? s.skipped : (s.error || '抓取失败，详情见日志')">
                             {{ s.name }}<em>{{ !s.ok ? '抓取失败' : (s.skipped || s.count + ' 个') }}</em>
                         </span>
                         <span v-if="reportView.fetchTime" class="brush-fetch-time">

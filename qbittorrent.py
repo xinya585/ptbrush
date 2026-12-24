@@ -210,7 +210,13 @@ class QBittorrent:
             completion_on = i.get('completion_on') or 0
             last_activity = i.get('last_activity') or 0
             dltime = now_ts - added_on if added_on > 0 else 0
-            seeding_time = now_ts - completion_on if completion_on > 0 else 0
+            # 做种时长取「qB 自己的 seeding_time」和「完成后的挂钟时间」里更大的那个：
+            # - qB 的字段只算真正处于做种状态的时间，暂停/排队期间不涨，单用它会让保种期被无限拉长；
+            # - 挂钟（now - completion_on）会把暂停时间也算进去，但重新校验/重新加种会把
+            #   completion_on 重置，单用它又会被「重加种」清零。
+            # 两个取大值：既不白等，也不会因为一次重加种把已经做的时间抹掉。
+            wall_seeding = now_ts - completion_on if completion_on > 0 else 0
+            seeding_time = max(wall_seeding, int(i.get('seeding_time') or 0))
             iatime = now_ts - last_activity if last_activity > 0 else 0
 
             progress = float(i.get('progress') or 0)

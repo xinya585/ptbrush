@@ -20,7 +20,7 @@ from typing import Any, Dict, Generator, List, Optional
 from loguru import logger
 
 from model import Torrent
-from ptsite.base import BaseSiteSpider
+from ptsite.base import BaseSiteSpider, opt_number
 
 ROW_RE = re.compile(r'<tr[^>]*class="[^"]*\btorrent\b[^"]*"[\s\S]*?</tr>', re.I)
 DL_RE = re.compile(r'torrents\.php\?action=download&(?:amp;)?id=(\d+)([^"\'\s]*)', re.I)
@@ -110,7 +110,9 @@ class GazelleSpider(BaseSiteSpider):
         hit = REMAIN_HOUR_RE.search(title)
         if hit:
             return now + timedelta(hours=int(hit.group(1)))
-        hours = float(self.options.get("default_free_hours") or 24)
+        hours = opt_number(
+            self.options.get("default_free_hours"), 24, "default_free_hours", self.site_name
+        )
         return now + timedelta(hours=hours)
 
     def _rows(self, page: int) -> List[str]:
@@ -201,3 +203,4 @@ class GazelleSpider(BaseSiteSpider):
         if torrent_pass:
             path += f"&torrent_pass={torrent_pass}"
         return self._url(path)
+

@@ -2,6 +2,7 @@ import { defineComponent, ref, computed, onMounted } from 'vue';
 import { ElMessage, ElMessageBox } from 'element-plus';
 import { api } from '../api.js';
 import PasswordCard from '../components/PasswordCard.js';
+import NotifyPanel from '../components/NotifyPanel.js';
 
 /**
  * 系统设置页。
@@ -16,7 +17,7 @@ import PasswordCard from '../components/PasswordCard.js';
 
 export default defineComponent({
     name: 'Security',
-    components: { PasswordCard },
+    components: { PasswordCard, NotifyPanel },
     setup() {
         const loading = ref(false);
         const loginRequired = ref(false);
@@ -498,6 +499,10 @@ export default defineComponent({
                     <div v-if="upd.has_update && upd.notes" class="upd-notes">{{ upd.notes }}</div>
                 </div>
             </el-card>
+                </el-tab-pane>
+
+                <el-tab-pane label="通知" name="notify">
+                    <NotifyPanel />
                 </el-tab-pane>
             </el-tabs>
         </div>

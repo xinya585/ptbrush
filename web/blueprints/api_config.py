@@ -2,6 +2,7 @@ import json
 import os
 import threading
 from pathlib import Path
+from typing import List
 
 import qbittorrentapi
 from datetime import datetime
@@ -53,7 +54,7 @@ def _serialize_brush(brush, sites=None) -> dict:
         "slow_up_delete_minutes": getattr(brush, "slow_up_delete_minutes", 0) or 0,
         "slow_up_delete_speed": getattr(brush, "slow_up_delete_speed", 0) or 0,
         "max_no_activate_time": brush.max_no_activate_time,
-        "free_end_delete_minutes": getattr(brush, "free_end_delete_minutes", 30),
+        "free_end_delete_minutes": getattr(brush, "free_end_delete_minutes", 20),
         "work_time": brush.work_time or "",
         "work_time_hours": expand_work_time(brush.work_time or ""),
         "upload_cycle": brush.upload_cycle,
@@ -72,6 +73,7 @@ def _serialize_brush(brush, sites=None) -> dict:
         "seed_time": getattr(brush, "seed_time", 0),
         "hr_seed_time": getattr(brush, "hr_seed_time", 0),
         "seed_ratio": getattr(brush, "seed_ratio", 0),
+        "condition_delete_max_per_round": int(getattr(brush, "condition_delete_max_per_round", 20) or 0),
         "include": getattr(brush, "include", "") or "",
         "exclude": getattr(brush, "exclude", "") or "",
         "size": getattr(brush, "size", "") or "",
@@ -218,7 +220,7 @@ def _payload_to_toml_dict(payload: ConfigPayload) -> dict:
         "slow_up_delete_minutes": int(getattr(b, "slow_up_delete_minutes", 0) or 0),
         "slow_up_delete_speed": float(getattr(b, "slow_up_delete_speed", 0) or 0),
         "max_no_activate_time": b.max_no_activate_time,
-        "free_end_delete_minutes": int(getattr(b, "free_end_delete_minutes", 30) or 0),
+        "free_end_delete_minutes": int(getattr(b, "free_end_delete_minutes", 20) or 0),
         "work_time": b.work_time,
         "upload_cycle": b.upload_cycle,
         "download_cycle": b.download_cycle,
@@ -241,6 +243,7 @@ def _payload_to_toml_dict(payload: ConfigPayload) -> dict:
         "seed_time": b.seed_time,
         "hr_seed_time": b.hr_seed_time,
         "seed_ratio": b.seed_ratio,
+        "condition_delete_max_per_round": int(b.condition_delete_max_per_round or 0),
         "include": (b.include or "").strip(),
         "exclude": (b.exclude or "").strip(),
         "size": (b.size or "").strip(),
@@ -327,6 +330,51 @@ def config_rev() -> str:
         return ""
 
 
+_CLAMP_SYNC_FIELDS = (
+    "brush_interval",
+    "check_interval",
+    "max_downloading_torrents",
+    "max_add_per_hour",
+    "daily_add_limit",
+    "fail_backoff_minutes",
+)
+
+
+def _sync_clamped_brush(merged: dict, cfg_obj) -> List[str]:
+    """把「被校验器静默夹到合法范围」的刷流数字写回待落盘的 merged。
+
+    BrushConfig 的若干字段用 `return max(5, v)` 这类写法兜底（brush_interval 填 1 → 5、
+    max_downloading_torrents 填 0 → 1），目的是手改 toml 时程序还能起得来。但保存接口
+    落盘的是 merge 之后的原始 dict，夹过的值不会回写：config.toml 里留着 1 / 0，
+    而 GET 回来的是夹过的 5 / 1（GET 走模型），保存提示还按 1 / 0 说话。
+    用户对着文件、页面、实际行为三边核对时永远对不上，也会误以为「填 1 真的能一分钟刷一次」。
+
+    只处理数字型字段，且只在 merged 里已经有这个键时才改；返回被修正的说明，供提示用。
+    """
+    notes: List[str] = []
+    brush_merged = merged.get("brush")
+    if not isinstance(brush_merged, dict):
+        return notes
+    brush_obj = getattr(cfg_obj, "brush", None)
+    if brush_obj is None:
+        return notes
+    for field in _CLAMP_SYNC_FIELDS:
+        effective = getattr(brush_obj, field, None)
+        if isinstance(effective, bool) or not isinstance(effective, (int, float)):
+            continue
+        want = brush_merged.get(field)
+        if want is None:
+            continue
+        try:
+            if int(want) == int(effective):
+                continue
+        except (TypeError, ValueError):
+            pass
+        notes.append(f"{field} {want} → {int(effective)}")
+        brush_merged[field] = int(effective)
+    return notes
+
+
 @api_config_bp.route("/api/config", methods=["PUT"])
 @login_required
 def update_config():
@@ -409,13 +457,40 @@ def update_config():
                 )
             )
 
+        # 写盘前先看一眼磁盘：配置目录所在分区满时，原子写会在 open(.tmp) 阶段抛
+        # [Errno 28] No space left on device，报错只看得到 errno 看不出该清哪儿。
+        # 提前判断 + 把剩余空间带进提示里，一眼能分清是磁盘满还是配置写错。
+        free_mb = _free_mb_of(Path(str(CONFIG_FILE_PATH)).parent)
+        if free_mb is not None and free_mb < 5:
+            logger.error(f"保存配置中止：配置目录剩余空间仅 {free_mb:.1f} MB")
+            return jsonify({
+                "error": f"保存失败：配置目录所在磁盘只剩 {free_mb:.1f} MB，写不下配置了。"
+                         f"请清理该分区（容器内是 /app/data，即宿主挂载给 ptbrush 的数据目录）后重试。",
+                "disk_free_mb": free_mb,
+            }), 507
+
+        # 校验器会把越界值静默夹回合法范围（brush_interval 填 1 → 5、下载位上限填 0 → 1、
+        # 每小时加种上限超界等），但落盘写的是 merged（夹之前的值）。后果是 config.toml 里
+        # 留着 1/0，页面回读却是 5/1，保存后的提示还照着 1/0 说「每 1 分钟即时生效」——
+        # 用户拿文件、提示和实际行为三边对不上。这里把被夹住的数字写回 merged，三边一致。
+        clamped = _sync_clamped_brush(merged, cfg_obj)
+
         atomic_write(merged)
-        # 间隔能即时生效就即时生效，省得为了改个数字重启容器
-        applied = reschedule_brush(merged["brush"].get("brush_interval", 15))
+        # 保种时间被改小时候先数一遍会命中多少颗，回给页面提示（下载器读不到就为 None）
+        seed_preview = _seed_time_preview(old_dict, merged)
+        # 间隔能即时生效就即时生效，省得为了改个数字重启容器。
+        # 取校验后的值：填 1 分钟时 reschedule 内部也会夹到 5，提示里不能再写 1。
+        try:
+            brush_minutes = int(cfg_obj.brush.brush_interval)
+        except (TypeError, ValueError):
+            brush_minutes = 15
+        try:
+            check_minutes = int(cfg_obj.brush.check_interval)
+        except (TypeError, ValueError):
+            check_minutes = 10
+        applied = reschedule_brush(brush_minutes)
         # 检查周期（删种/状态检查）也一起重排
-        check_applied = reschedule_check(merged["brush"].get("check_interval", 10))
-        brush_minutes = merged["brush"].get("brush_interval", 15)
-        check_minutes = merged["brush"].get("check_interval", 10)
+        check_applied = reschedule_check(check_minutes)
         if applied and check_applied:
             message = (
                 f"已保存，刷流间隔每 {brush_minutes} 分钟、检查周期每 {check_minutes} 分钟，均即时生效"
@@ -424,16 +499,83 @@ def update_config():
             message = "已保存，部分周期已即时生效，其余重启容器后生效"
         else:
             message = "已保存，配置将在下次任务周期自动生效（重启容器后全部生效）"
+        if clamped:
+            message += "。以下数值超出允许范围，已按边界执行：" + "、".join(clamped)
         return jsonify({
             "ok": True,
             "message": message,
             "brush_interval_applied": applied,
             "check_interval_applied": check_applied,
             "sites_count": len(merged.get("sites") or []),
+            "seed_preview": seed_preview,
             "rev": config_rev(),
         })
-    except Exception as e:
+    except OSError as e:
+        logger.exception("保存配置失败（磁盘/文件系统）")
+        if getattr(e, "errno", None) == 28:
+            free_mb = _free_mb_of(Path(str(CONFIG_FILE_PATH)).parent)
+            where = f"（当前剩余 {free_mb:.1f} MB）" if free_mb is not None else ""
+            return jsonify({
+                "error": f"保存失败：配置目录所在磁盘已满{where}，写不进 config.toml。"
+                         f"请清理容器 /app/data 所在分区后重试。",
+            }), 507
         return jsonify({"error": f"保存失败：{e}"}), 500
+    except Exception as e:
+        logger.exception("保存配置失败")
+        return jsonify({"error": f"保存失败：{e}"}), 500
+
+
+def _free_mb_of(path: Path):
+    """目录所在分区的剩余空间（MB）；读不到返回 None（不挡保存）。"""
+    try:
+        import shutil as _shutil
+
+        target = path if path.exists() else path.parent
+        usage = _shutil.disk_usage(str(target))
+        return usage.free / (1024 * 1024)
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _seed_time_preview(old_dict, new_dict):
+    """把保种时间改小会立刻命中多少颗，先数一遍给页面提示。
+
+    只在「新值 > 0 且比旧值小」时算：这时候下一次删种检查就会开始清，
+    页面上得让人知道会删多少、以及每轮最多删多少。
+    统计口径和删种一致：qB 分类内的种子、扣掉保护名单、按做种时长比较。
+    下载器读不到就返回 None（不挡保存，也不编数字）。
+    """
+    try:
+        old_t = float((old_dict.get("brush") or {}).get("seed_time") or 0)
+        new_t = float((new_dict.get("brush") or {}).get("seed_time") or 0)
+        per_round = int((new_dict.get("brush") or {}).get("condition_delete_max_per_round") or 0)
+    except (TypeError, ValueError):
+        return None
+    if not new_t:
+        return None
+    if old_t and new_t >= old_t:
+        return None
+    try:
+        from tasks.services import QBTorrentService
+
+        svc = QBTorrentService()
+        keep = svc._keep_tokens()
+        limit_seconds = new_t * 3600
+        hit = 0
+        for qb in svc._qbs:
+            try:
+                for t in qb.torrents:
+                    if svc._is_protected(t, keep):
+                        continue
+                    if int(getattr(t, "seeding_time", 0) or 0) >= limit_seconds:
+                        hit += 1
+            except Exception as e:  # noqa: BLE001
+                logger.warning(f"统计保种时间命中数失败：{e}")
+                return None
+        return {"seed_time": new_t, "hit": hit, "per_round": per_round}
+    except Exception as e:  # noqa: BLE001
+        logger.warning(f"保种时间预览不可用：{e}")
+        return None
 
 
 def _resolve_secret(value: str, fallback: str) -> str:
@@ -832,6 +974,21 @@ def brush_run():
     return jsonify(result)
 
 
+def _strict_hit_and_run_keys() -> set:
+    """严格版 H&R 标记读取：读不到就抛异常，绝不返回空集合糊过去。
+
+    QBTorrentService._hit_and_run_keys() 内部把异常吞了、失败时返回 {}，
+    对「本轮要不要删」这种判断没问题，但对「一键删除前再确认一次」不行：
+    读库失败会被当成「没有 H&R 种」，H&R 种就被当成普通空转种删掉了。
+    """
+    from db import Torrent as _TorrentDB
+
+    return {
+        (r.site, str(r.torrent_id))
+        for r in _TorrentDB.select().where(_TorrentDB.hit_and_run == True)  # noqa: E712
+    }
+
+
 @api_config_bp.route("/api/brush/idle", methods=["GET"])
 @login_required
 def brush_idle():
@@ -849,9 +1006,11 @@ def brush_idle():
     svc = QBTorrentService()
     hr_keys = set()
     try:
-        hr_keys = svc._hit_and_run_keys()
-    except Exception:
-        pass
+        hr_keys = _strict_hit_and_run_keys()
+    except Exception as e:  # noqa: BLE001
+        # 列不出来就要让人知道：这里读失败时列表可能混进 H&R 种。
+        # 真正兜底的是删除接口——那边读不到会整批拒绝，不会真删。
+        logger.warning(f"列出空转种时读取 H&R 标记失败，列表可能包含 H&R 种: {e}")
     # 保护名单里的种子不参与任何删种（包括这个手动清理面板）：列出来容易被误清
     keep = svc._keep_tokens()
 
@@ -894,7 +1053,20 @@ def brush_idle_clean():
 
     svc = QBTorrentService()
     keep = svc._keep_tokens()
-    deleted, failed, skipped = 0, [], []
+    # H&R 种一票否决：这个面板是「一键清空转种」，删掉带 H&R 标记的种子会被站点记一次 H&R。
+    # 列表页用的 svc._hit_and_run_keys() 内部吞异常返回 {}，读库失败时 H&R 种会被当成普通种
+    # 列出来（上面那个 try/except 也救不了），所以删除前必须用严格版自己再核一遍：
+    # 读不到标记就整批拒绝，宁可这次不删，也不能赌一把。
+    try:
+        hr_keys = _strict_hit_and_run_keys()
+    except Exception as e:  # noqa: BLE001
+        logger.warning(f"手动清理空转种：读取 H&R 标记失败，为避免误删直接拒绝本次清理: {e}")
+        return jsonify({
+            "message": f"读取 H&R 标记失败（{e}），为避免误删 H&R 种，本次没有删除任何种子",
+            "deleted": 0,
+            "failed": [],
+        }), 503
+    deleted, failed, skipped, skipped_hr = 0, [], [], []
     for qb in svc._qbs:
         matched = [h for h in hashes if h]
         try:
@@ -909,6 +1081,14 @@ def brush_idle_clean():
         if protected:
             skipped.extend(protected)
             hit = [h for h in hit if h not in protected]
+        # H&R 同样一票否决：库里带 H&R 标记的种子一律跳过（前端列表也可能因为读库失败漏掉它们）
+        hr_hit = [
+            h for h in hit
+            if (str(getattr(before[h], "site", "") or ""), str(getattr(before[h], "torrent_id", "") or "")) in hr_keys
+        ]
+        if hr_hit:
+            skipped_hr.extend(hr_hit)
+            hit = [h for h in hit if h not in hr_hit]
         if not hit:
             continue
         try:
@@ -948,6 +1128,9 @@ def brush_idle_clean():
     if skipped:
         out["skipped_protected"] = skipped
         msg += f"，{len(skipped)} 个在保护名单里已跳过"
+    if skipped_hr:
+        out["skipped_hr"] = skipped_hr
+        msg += f"，{len(skipped_hr)} 个带 H&R 标记已跳过"
     out["message"] = msg
     return jsonify(out)
 

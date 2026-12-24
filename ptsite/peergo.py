@@ -96,11 +96,22 @@ class PeerGoSpider(BaseSiteSpider):
 
     # ---------------- 账号概览 ---------------------------
 
+    @staticmethod
+    def _num(value: Any) -> float:
+        """流量字段可能给成 "1,234.5" 或 "1.5 TB"，别让一次脏值把账号概览整页打挂。"""
+        if isinstance(value, (int, float)):
+            return float(value)
+        text = str(value or "").strip().replace(",", "")
+        try:
+            return float(text)
+        except (TypeError, ValueError):
+            return 0.0
+
     def profile(self) -> Dict[str, Any]:
         data = self._get_json("/profile")
         seeding = data.get("seeding_leeching_data") or {}
-        up = float(data.get("uploaded") or 0)
-        down = float(data.get("downloaded") or 0)
+        up = self._num(data.get("uploaded"))
+        down = self._num(data.get("downloaded"))
         ratio_raw = data.get("ratio")
         try:
             ratio = float(str(ratio_raw).replace(",", "")) if ratio_raw not in (None, "") else None
@@ -117,8 +128,8 @@ class PeerGoSpider(BaseSiteSpider):
             "uploaded": human_size(up),
             "downloaded": human_size(down),
             "ratio": f"{ratio}",
-            "seeding": int(seeding.get("seeding_count") or 0),
-            "leeching": int(seeding.get("leeching_count") or 0),
+            "seeding": self._int(seeding.get("seeding_count")),
+            "leeching": self._int(seeding.get("leeching_count")),
         }
 
     # ---------------- 选种 ---------------------------
@@ -203,17 +214,28 @@ class PeerGoSpider(BaseSiteSpider):
         return cache[key]
 
 
+    @staticmethod
+    def _int(value: Any) -> int:
+        """接口计数/体积可能给成 "1,234" 或 "1.5 GB"，别让 int() 把整页抓种炸掉。"""
+        if isinstance(value, (int, float)):
+            return int(value)
+        text = str(value or "").strip().replace(",", "")
+        try:
+            return int(float(text))
+        except (TypeError, ValueError):
+            return 0
+
     def _to_torrent(self, item: Dict[str, Any], promotion: str) -> Torrent:
         published = _parse_iso(item.get("created_at") or item.get("uploaded_at"))
         return Torrent(
-            id=int(item.get("id") or 0),
-            leechers=int(item.get("leechers") or 0),
-            seeders=int(item.get("seeders") or 0),
+            id=self._int(item.get("id")),
+            leechers=self._int(item.get("leechers")),
+            seeders=self._int(item.get("seeders")),
             name=str(item.get("title") or item.get("name") or ""),
             created_time=published or datetime.now(),
             pub_time=published,
             free_end_time=self._free_end_time(item, promotion),
-            size=int(item.get("size") or item.get("size_bytes") or 0),
+            size=self._int(item.get("size") or item.get("size_bytes")),
             site=self.site_name,
             promotion=promotion,
             hit_and_run=bool(item.get("hit_and_run") or item.get("hr") or False),
@@ -245,7 +267,10 @@ class PeerGoSpider(BaseSiteSpider):
                 promotion = self._promotion_of(item)
                 if not self._promotion_allowed(promotion):
                     continue
-                yield self._to_torrent(item, promotion)
+                try:
+                    yield self._to_torrent(item, promotion)
+                except Exception as e:  # noqa: BLE001 - 单条坏数据只丢这一条
+                    logger.warning(f"[{self.site_name}] 种子解析失败，跳过（id={tid}）：{e}")
             if not fresh:
                 return
             total = int(data.get("total") or 0)
@@ -269,15 +294,15 @@ class PeerGoSpider(BaseSiteSpider):
                 text = f"{item.get('title') or item.get('name') or ''} {item.get('subtitle') or ''}".lower()
                 if kw not in text:
                     continue
-                size = int(item.get("size") or item.get("size_bytes") or 0)
+                size = self._int(item.get("size") or item.get("size_bytes"))
                 results.append({
                     "id": item.get("id"),
                     "name": item.get("title") or item.get("name") or "",
                     "subtitle": str(item.get("subtitle") or "").strip()[:220],
                     "size": size,
                     "size_text": human_size(size),
-                    "seeders": int(item.get("seeders") or 0),
-                    "leechers": int(item.get("leechers") or 0),
+                    "seeders": self._int(item.get("seeders")),
+                    "leechers": self._int(item.get("leechers")),
                     "promotion": self._promotion_of(item),
                     "hr": bool(item.get("hit_and_run") or item.get("hr") or False),
                     "created": str(item.get("created_at") or item.get("uploaded_at") or "")[:16].replace("T", " "),

@@ -22,6 +22,54 @@ from tasks.services import (
 from tasks.housekeeping import purge_stale_files as _purge_stale_files
 
 # 给所有任务加一个装饰器，进行错误捕获
+_TASK_TITLES = {
+    "fetch_pt_torrents": "抓取站点种子",
+    "fetch_qb_torrents": "同步下载器种子",
+    "fetch_qb_status": "采集下载器状态",
+    "brush": "刷流加种",
+    "sync_qb_site_tags": "同步站点标签",
+    "clean_long_time_no_activate_torrents": "清理无上传种子",
+    "check_brush_torrents": "删种与体检",
+    "tracker_check": "Tracker 状态核对",
+    "history_purge": "历史数据清理",
+    "vacuum_database": "数据库瘦身",
+    "disk_cleanup": "磁盘自清理",
+    "refresh_site_data": "刷新站点数据",
+    "refresh_brush_sites": "刷新刷流站点",
+    "predessert_update": "站点库更新",
+    "cookiecloud_auto_sync": "CookieCloud 同步",
+    "notify_daily_summary": "每日汇总通知",
+}
+
+
+def _notify_task_failure(name: str, exc: BaseException) -> None:
+    """任务整体抛异常时推一条 system 通知。
+
+    catch_error 以前只写日志：刷流 / 删种 / 抓种整轮挂掉时，用户在微信上收不到任何消息，
+    得主动去翻日志才知道「今天为什么没加种」。故障提醒吃 RATE_LIMIT_BYPASS，
+    不会被加种量挤掉；同一个任务 1 小时内只提醒一次（与设置页「系统事件」的说明保持一致），
+    避免每 5 分钟一条。
+    """
+    try:
+        from notify import notify_event
+
+        notify_event(
+            "system",
+            f"后台任务异常：{_TASK_TITLES.get(name, name)}",
+            fields={
+                "任务": name,
+                "错误": f"{type(exc).__name__}: {exc}"[:180],
+            },
+            blocks=["可以在「日志」页搜索任务名查看完整堆栈"],
+            level="error",
+            dedup_key=f"task_fail:{name}",
+            dedup_seconds=60 * 60,
+        )
+    except Exception as e:  # noqa: BLE001
+        # 通知本身出错绝不能反过来影响任务
+        logger.debug(f"发送任务异常通知失败（不影响任务）: {e}")
+
+
 def catch_error(func):
     # functools.wraps 必须留着：调度器建 job 时没写 id 的会用随机 id，
     # 「任务屏」靠 job.func.__name__ 认任务，装饰器把名字吃掉就全变成 wrapper 了
@@ -33,6 +81,7 @@ def catch_error(func):
             # logger.exception 会带上完整 traceback；任务名一并打出来，否则光看一句话没法回溯
             name = getattr(func, "__name__", "unknown")
             logger.exception(f"任务执行出错[{name}]: {e}")
+            _notify_task_failure(name, e)
     return wrapper
 
 
@@ -76,11 +125,17 @@ def clean_long_time_no_activate_torrents():
 @catch_error
 def check_brush_torrents():
     service = QBTorrentService()
-    service.clean_will_expired()
-    service.clean_long_time_no_activate()
-    # 低速/等待删种：刷流任务里也会跑一遍（清出来的下载位本轮就能补），这里再跑一次
-    # 是为了让「检查周期」这段说明成立：轮不到刷流（不在工作时间）时也能按周期清理
-    service.clean_by_slow_speed()
+    # 每条规则各自兜异常：一条规则的意外错误（下载器 409、库被锁、单颗种子字段缺失）
+    # 不该把同一轮后面的规则全带走，否则删种/体检会在同一个坑上每 5 分钟空转一次。
+    for label, fn in (
+        ("免费到期", service.clean_will_expired),
+        ("无上传", service.clean_long_time_no_activate),
+        ("低速删种", service.clean_by_slow_speed),
+    ):
+        try:
+            fn()
+        except Exception as e:  # noqa: BLE001
+            logger.error(f"检查任务「{label}」异常，本轮跳过该规则、继续跑后面的规则: {e}")
     service.check_all()
 
 

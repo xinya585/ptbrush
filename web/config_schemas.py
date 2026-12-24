@@ -63,6 +63,8 @@ class BrushInput(BaseModel):
     seed_time: float = Field(default=12, ge=0)
     hr_seed_time: float = Field(default=72, ge=0)
     seed_ratio: float = Field(default=1.0, ge=0)
+    # 条件删种每轮上限（0 = 不限制）；老前端不下发时用 20，避免整批同秒删
+    condition_delete_max_per_round: int = Field(default=20, ge=0, le=500)
     include: str = ""
     exclude: str = ""
     size: str = "1-100"

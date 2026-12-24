@@ -795,13 +795,37 @@ def apply() -> None:
 
     mode = deploy_mode()
     if mode == "windows":
+        _write_upgrade_marker(snap)
         _apply_windows(Path(pkg))
     elif mode == "linux":
+        _write_upgrade_marker(snap)
         _apply_linux(Path(pkg))
     elif mode == "docker":
         raise RuntimeError("容器版升级走镜像：docker pull xinya585/ptbrush:latest 后重建容器")
     else:
         raise RuntimeError("当前部署方式不支持自动替换升级")
+
+
+def _write_upgrade_marker(snap: Dict[str, Any]) -> None:
+    """留个记号：升级会换掉进程，重启后靠这个文件知道「这次是升级完起来的」。
+
+    写不成也不影响升级本身——只是重启后那条通知退回成普通的「已启动」。
+    """
+    try:
+        marker = data_dir() / "upgrade_marker.json"
+        marker.write_text(
+            json.dumps(
+                {
+                    "from": get_version(),
+                    "to": str(snap.get("latest") or ""),
+                    "at": time.time(),
+                },
+                ensure_ascii=False,
+            ),
+            encoding="utf-8",
+        )
+    except Exception as e:  # noqa: BLE001
+        logger.debug(f"写升级标记失败（不影响升级）: {e}")
 
 
 def auto_check_loop(stop_event: threading.Event, interval: int = 6 * 3600) -> None:

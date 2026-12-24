@@ -195,16 +195,20 @@ def _call(
             if attempt == 0:
                 continue
     else:
-        raise RuntimeError(
+        raise ShareApiError(
             "连不上参数广场（%s）：%s，请检查网络或系统设置里的代理后重试"
-            % (SHARE_API, getattr(last_exc, "__class__", type(last_exc)).__name__)
+            % (SHARE_API, getattr(last_exc, "__class__", type(last_exc)).__name__),
+            502,
         )
     try:
         data = resp.json()
     except ValueError:
-        raise RuntimeError("参数广场返回了非 JSON 内容（HTTP %s）" % resp.status_code)
+        raise ShareApiError("参数广场返回了非 JSON 内容（HTTP %s）" % resp.status_code, 502)
     if not resp.ok or not data.get("ok"):
-        raise RuntimeError(data.get("error") or ("参数广场返回 HTTP %s" % resp.status_code))
+        raise ShareApiError(
+            data.get("error") or ("参数广场返回 HTTP %s" % resp.status_code),
+            resp.status_code if resp.status_code in (400, 404, 410) else 502,
+        )
     return data
 
 
@@ -226,6 +230,18 @@ def _proxies() -> Optional[dict]:
 
 def _err(exc: Exception, status: int = 400):
     return jsonify({"ok": False, "error": str(exc)}), status
+
+
+class ShareApiError(RuntimeError):
+    """参数广场上游报错。带上游 HTTP 状态码，调用方才能区分「这条不存在」和「广场挂了」。
+
+    以前所有上游错误都退化成 502：请求一条已被删除的分享，前端看到的是
+    「参数广场服务异常」，用户会去查网络/代理，其实只是这条参数不在了。
+    """
+
+    def __init__(self, message: str, status: int = 502):
+        super().__init__(message)
+        self.status = int(status or 502)
 
 
 def _clean_site(raw: Any) -> str:
@@ -436,6 +452,9 @@ def api_share_list():
 def api_share_detail(share_id: str):
     try:
         data = _call("GET", "/api/share/%s" % share_id)
+    except ShareApiError as exc:
+        # 这条参数不存在/已下架要按 404 回，别让前端提示成「广场服务异常」
+        return _err(exc, exc.status)
     except Exception as exc:
         return _err(exc, 502)
     return jsonify(data)

@@ -103,7 +103,8 @@ class SiteModel(BaseModel):
     base_url: str = ""
     cookie: Optional[str] = ""
     headers: Optional[List[HeaderParam]] = []
-    # 站点优先级：数字越小越优先（多站同时有新种时先刷优先级高的）
+    # 站点优先级：数字越小越优先。用于「候选比下载位多」时先挑哪个站的种子；
+    # 只在关闭「下载位轮值」时生效（轮值本身是公平轮流，不看优先级），同优先级按评分排
     priority: int = 5
     # 站点启用/停用：停用的站点不抓种、不刷流，cookie 仍保留
     enabled: bool = True
@@ -214,6 +215,16 @@ class SiteModel(BaseModel):
             return min(999, max(0, int(v or 0)))
         except (TypeError, ValueError):
             return 0
+
+    @field_validator("priority")
+    @classmethod
+    def _priority_range(cls, v):
+        """站点优先级：0-999，和界面输入框一致。手改 toml 写成负数/超大数时夹到边界，
+        不抛错——否则整份配置读不出来，程序直接起不来。"""
+        try:
+            return min(999, max(0, int(v)))
+        except (TypeError, ValueError):
+            return 5
 
     @field_validator("limit_mode")
     @classmethod
@@ -694,6 +705,10 @@ class BrushConfig(BaseModel):
     seed_time: float = Field(default=12, ge=0)      # 做种时长达到 N 小时就删
     hr_seed_time: float = Field(default=72, ge=0)   # H&R 种子做种达到 N 小时才删
     seed_ratio: float = Field(default=1.0, ge=0)     # 分享率达到 N 就删（仅对已完成种子）；实测做种 12h 只到 0.1~0.4，3.0 永不触发
+    # 条件删种每轮上限：把「一次改小保种时间、整批种子同秒被删」摊成多轮。
+    # 0 = 不限制（老行为）。只约束做种时长/分享率这两条，止损类规则（免费到期、促销失效、
+    # 黑车慢车、低速、添加超时）不受影响，否则会白烧下载量。
+    condition_delete_max_per_round: int = Field(default=20, ge=0, le=500)
 
     # 已移除的四个「哑参数」：seed_size（累计上传 N GB 删）、download_time（下载耗时超 N 小时删）、
     # seed_avgspeed（平均上传低于 N 删）、delete_size_range（动态保种体积）。它们只存在于配置与接口里，
@@ -782,6 +797,21 @@ class BrushConfig(BaseModel):
         except ValueError as e:
             raise ValueError(f"Invalid work_time value: {e}")
 
+    @field_validator('max_downloading_torrents')
+    def validate_max_downloading_torrents(cls, v):
+        """下载位上限必须 ≥ 1。
+
+        界面上是 1~100 的数字框，但手改 config.toml 写 0 或负数时，选种侧
+        `uncompleted_count >= 上限` 恒成立，等于「永远不加种」，日志里只有一句
+        「下载位已满」，看起来像 qB 卡住了。这里按 1 兜底，跟 brush_interval 一样
+        走「拦住离谱值」而不是「让整份配置加载失败」（配置加载失败会直接起不来）。
+        """
+        try:
+            n = int(v)
+        except (TypeError, ValueError):
+            raise ValueError("max_downloading_torrents 必须是整数")
+        return max(1, n)
+
     @field_validator('brush_interval')
     def validate_brush_interval(cls, v):
         """刷流间隔的下限是 5 分钟：填更小的值直接按 5 处理，避免把下载器打爆。"""
@@ -823,7 +853,11 @@ class BrushConfig(BaseModel):
         if "-" in v:
             low, high = v.split("-", 1)
             if float(low) > float(high):
-                return f"{high}-{low}"
+                v = f"{high}-{low}"
+        # 单值填 0 等于「上限 0」：以前能存进配置，选种侧会因此把整站种子全部筛掉，
+        # 表面上像「不抓种了」。0 在这里统一归成空值（= 不限制），和界面文案一致。
+        if float(v.split("-", 1)[0]) <= 0 and float(v.split("-")[-1]) <= 0:
+            return ""
         return v
 
     @field_validator("include", "exclude")
@@ -916,6 +950,257 @@ class TrackerMapConfig(BaseModel):
     rules: str = ""
 
 
+# ---------------------------------------------------------------------------
+# 消息通知
+#
+# 参考 MoviePilot 的通知设计，只保留对刷流工具有用的部分：
+#   1. 事件分类：每一类事件单独开关，渠道可以只订自己关心的那几类；
+#   2. 渠道可插拔：类型决定参数字段（见 NOTIFY_CHANNEL_META），加渠道不用改调度；
+#   3. 结构化消息：标题 + 字段 + 段落，各渠道按自己的能力渲染成文本/markdown；
+#   4. 合并窗口：加种、删种这种高频事件按窗口合并成一条，避免刷屏；
+#   5. 限流与静默时段：每小时最多发几条、夜里不发。
+# ---------------------------------------------------------------------------
+
+# 事件定义。default=True 表示「渠道没勾任何事件」时默认就收这一类。
+NOTIFY_EVENTS = [
+    {
+        "value": "brush_add",
+        "label": "加种成功",
+        "default": True,
+        "desc": "刷流任务往下载器新加了种子，一轮合并成一条（含每颗名字、站点、体积）",
+    },
+    {
+        "value": "brush_blocked",
+        "label": "刷流被挡",
+        "default": True,
+        "desc": "下载位已满、磁盘余量不足、站点配额到顶、速度闸触发等，本轮一颗没加",
+    },
+    {
+        "value": "delete",
+        "label": "自动删种",
+        "default": True,
+        "desc": "做种时长/分享率/慢车黑车/免费到期/Tracker 报错等自动删种，按原因汇总",
+    },
+    {
+        "value": "hr",
+        "label": "H&R 保护",
+        "default": True,
+        "desc": "站点确认是 H&R 种子而保留不删，或 H&R 复核发现站点判种失败",
+    },
+    {
+        "value": "site_error",
+        "label": "站点异常",
+        "default": True,
+        "desc": "站点抓种失败、账号数据抓取失败、Cookie 失效，附失败原因；同一批站点 6 小时内只提醒一次",
+    },
+    {
+        "value": "system",
+        "label": "系统事件",
+        "default": False,
+        "desc": "程序启动/升级后重启、后台定时任务异常退出（同一任务 1 小时内只提醒一次）",
+    },
+    {
+        "value": "daily",
+        "label": "每日汇总",
+        "default": False,
+        "desc": "每天固定时间汇总近 24 小时的加种、删种与上传量",
+    },
+]
+
+NOTIFY_EVENT_VALUES = [item["value"] for item in NOTIFY_EVENTS]
+NOTIFY_EVENT_LABELS = {item["value"]: item["label"] for item in NOTIFY_EVENTS}
+# 渠道没勾事件时的默认订阅集合：只收「出事了/有动作」的，系统与每日汇总默认不发
+DEFAULT_NOTIFY_EVENTS = [item["value"] for item in NOTIFY_EVENTS if item["default"]]
+# 这几类事件天生高频，必须走合并窗口；其余（系统、站点异常、每日汇总）立即发
+MERGE_WINDOW_EVENTS = ["brush_add", "brush_blocked", "delete", "hr"]
+
+# 渠道定义：type -> 展示名 + 参数字段。前端按这份元数据动态生成表单，
+# 新增一个渠道只要在这里加一项、在 notify/channels.py 里加一个 sender。
+# 只保留三家用得上的：企业微信（应用 / 群机器人）、Telegram、飞书。
+NOTIFY_CHANNEL_META = [
+    {
+        "value": "wecom_app",
+        "label": "企业微信应用",
+        "desc": "自建应用消息（管理后台 → 应用管理 → 自建）：用 corpid + secret 换 token 后推给指定成员，不依赖群；需要把出口公网 IP 加进「企业可信IP」",
+        "fields": [
+            {"key": "corpid", "label": "企业 ID（corpid）", "placeholder": "管理后台 → 我的企业 → 企业信息里的企业 ID", "required": True},
+            {"key": "secret", "label": "应用 Secret", "placeholder": "自建应用的 Secret，别填成通讯录同步的", "secret": True, "required": True},
+            {"key": "agentid", "label": "应用 AgentId", "placeholder": "纯数字，例如 1000002", "required": True},
+            {"key": "touser", "label": "接收成员（可选）", "placeholder": "留空 = 全员 @all；多个用 | 分隔"},
+            {"key": "api_url", "label": "API 地址（可选）", "placeholder": "默认 https://qyapi.weixin.qq.com", "wide": True},
+        ],
+    },
+    {
+        "value": "wechat",
+        "label": "企业微信群机器人",
+        "desc": "群机器人 Webhook，markdown 消息；需要在企业微信客户端里创建群机器人后取地址",
+        "fields": [
+            {"key": "webhook", "label": "Webhook 地址", "placeholder": "https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=...", "secret": True, "required": True, "wide": True},
+        ],
+    },
+    {
+        "value": "telegram",
+        "label": "Telegram",
+        "desc": "Bot 直接发消息，支持话题群组",
+        "fields": [
+            {"key": "bot_token", "label": "Bot Token", "placeholder": "123456789:AA...", "secret": True, "required": True},
+            {"key": "chat_id", "label": "Chat ID", "placeholder": "-1001234567890 或 @频道名", "required": True},
+            {"key": "topic_id", "label": "话题 ID（可选）", "placeholder": "超级群的话题 ID，留空发到主频道"},
+            {"key": "api_url", "label": "API 地址（可选）", "placeholder": "https://api.telegram.org", "wide": True},
+        ],
+    },
+    {
+        "value": "feishu",
+        "label": "飞书机器人",
+        "desc": "自定义机器人 Webhook，支持签名校验",
+        "fields": [
+            {"key": "webhook", "label": "Webhook 地址", "placeholder": "https://open.feishu.cn/open-apis/bot/v2/hook/...", "secret": True, "required": True, "wide": True},
+            {"key": "secret", "label": "签名密钥（可选）", "placeholder": "开了签名校验才需要填", "secret": True},
+        ],
+    },
+]
+
+NOTIFY_CHANNEL_TYPES = {item["value"]: item for item in NOTIFY_CHANNEL_META}
+
+
+class NotifyChannelConfig(BaseModel):
+    """一个通知渠道实例。
+
+    type 决定参数集合（见 NOTIFY_CHANNEL_META），params 原样落盘：
+    内网自用工具，凭据和站点 Cookie 一样明文保存，不做加密。
+    """
+
+    # 前端用的稳定标识：改名/调顺序都不影响它，删渠道按它匹配
+    id: str = ""
+    type: str = ""
+    name: str = ""
+    enabled: bool = True
+    # 订阅的事件；留空 = 默认集合（DEFAULT_NOTIFY_EVENTS，不含系统与每日汇总）
+    events: List[str] = []
+    params: Dict[str, str] = {}
+
+    @field_validator("type")
+    @classmethod
+    def _check_type(cls, value):
+        key = (value or "").strip().lower()
+        if key and key not in NOTIFY_CHANNEL_TYPES:
+            raise ValueError(f"不支持的通知渠道类型：{value}")
+        return key
+
+    @field_validator("events", mode="before")
+    @classmethod
+    def _check_events(cls, value):
+        if isinstance(value, str):
+            value = [value]
+        keep: List[str] = []
+        for raw in value or []:
+            key = str(raw).strip().lower()
+            if key in NOTIFY_EVENT_VALUES and key not in keep:
+                keep.append(key)
+        return keep
+
+    @field_validator("params", mode="before")
+    @classmethod
+    def _check_params(cls, value):
+        out: Dict[str, str] = {}
+        for k, v in (value or {}).items():
+            # TOML 里手写的数字/布尔也统一按字符串处理，sender 里再做类型转换
+            out[str(k)] = "" if v is None else str(v)
+        return out
+
+    @model_validator(mode="after")
+    def _prune_params(self):
+        """只留这个渠道类型声明过的参数。
+
+        不然换个类型（例如从 SMTP 换成 Webhook）时，上一个渠道的账号密码会一直
+        跟着这条记录走：看不见、发不出去，但会跟着配置和备份到处复制。
+        """
+        meta = NOTIFY_CHANNEL_TYPES.get(self.type or "")
+        allowed = {f["key"] for f in (meta or {}).get("fields") or []}
+        if allowed and self.params:
+            dropped = [k for k in self.params if k not in allowed]
+            if dropped:
+                self.params = {k: v for k, v in self.params.items() if k in allowed}
+        return self
+
+    def accepts(self, event: str) -> bool:
+        """这个渠道要不要收该事件。events 留空 = 收默认集合。"""
+        pool = self.events or DEFAULT_NOTIFY_EVENTS
+        return event in pool
+
+
+class NotifyConfig(BaseModel):
+    """[notify] 段：总开关、渠道列表、合并窗口、限流与静默时段。"""
+
+    enabled: bool = False
+    channels: List[NotifyChannelConfig] = []
+    # 合并窗口（分钟）：同一类高频事件在窗口内合并成一条；0 = 不合并
+    merge_window_minutes: int = Field(default=5, ge=0, le=120)
+    # 每小时最多发几条；0 = 不限制。超过的直接丢弃并记进发送历史
+    max_per_hour: int = Field(default=30, ge=0, le=500)
+    # 静默时段："23:30-07:30"（支持跨零点），空 = 全天可发
+    quiet_hours: str = ""
+
+    @model_validator(mode="before")
+    @classmethod
+    def _drop_unknown_channels(cls, value):
+        """丢掉老配置里已经不再支持的渠道类型。
+
+        渠道收敛到企业微信 / Telegram / 飞书三家后，旧 config.toml 里若还留着
+        bark、smtp 之类的条目，直接校验会整体报错、连累整个配置读不出来，
+        所以这里先按类型白名单过滤掉，剩下的正常校验。
+        """
+        if not isinstance(value, dict):
+            return value
+        rows = value.get("channels")
+        if not isinstance(rows, list):
+            return value
+        kept = []
+        for item in rows:
+            if isinstance(item, dict):
+                if str(item.get("type") or "").strip().lower() not in NOTIFY_CHANNEL_TYPES:
+                    continue
+            kept.append(item)
+        out = dict(value)
+        out["channels"] = kept
+        return out
+
+    @field_validator("quiet_hours")
+    @classmethod
+    def _check_quiet_hours(cls, value):
+        text = (value or "").strip()
+        if not text:
+            return ""
+        hit = re.fullmatch(r"(\d{1,2}):(\d{1,2})\s*-\s*(\d{1,2}):(\d{1,2})", text)
+        if not hit:
+            raise ValueError("静默时段格式应为 23:00-07:30")
+        h1, m1, h2, m2 = (int(x) for x in hit.groups())
+        if not (0 <= h1 <= 23 and 0 <= h2 <= 23 and 0 <= m1 <= 59 and 0 <= m2 <= 59):
+            raise ValueError("静默时段的小时或分钟不合法")
+        return f"{h1:02d}:{m1:02d}-{h2:02d}:{m2:02d}"
+
+    def quiet_now(self, now: datetime.datetime = None) -> bool:
+        """当前是否落在静默时段内（支持 23:00-07:00 这种跨零点写法）。"""
+        if not self.quiet_hours:
+            return False
+        try:
+            start_text, end_text = self.quiet_hours.split("-", 1)
+            sh, sm = (int(x) for x in start_text.split(":"))
+            eh, em = (int(x) for x in end_text.split(":"))
+        except Exception:  # noqa: BLE001
+            return False
+        moment = now or datetime.datetime.now()
+        cur = moment.hour * 60 + moment.minute
+        start = sh * 60 + sm
+        end = eh * 60 + em
+        if start == end:
+            return False
+        if start < end:
+            return start <= cur < end
+        # 跨零点：22:00-07:00 → [22:00, 24:00) ∪ [00:00, 07:00)
+        return cur >= start or cur < end
+
+
 class ProxyConfig(BaseModel):
     """全局代理：站点里的「使用代理」开关打开后都走这一套。"""
     enabled: bool = False
@@ -938,6 +1223,8 @@ class PTBrushConfig(BaseSettings):
     proxy: Optional[ProxyConfig] = ProxyConfig()
     cookiecloud: Optional[CookieCloudConfig] = CookieCloudConfig()
     update: Optional[UpdateConfig] = UpdateConfig()
+    # 消息通知（TOML 段 [notify] 与 [[notify.channels]]）
+    notify: Optional[NotifyConfig] = NotifyConfig()
     # 下载器页的自定义 tracker 映射规则（TOML 段 [tracker_map]）
     tracker_map: Optional[TrackerMapConfig] = TrackerMapConfig()
 

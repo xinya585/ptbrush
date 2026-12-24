@@ -40,6 +40,8 @@ function emptyForm() {
             seed_time: 12,
             hr_seed_time: 72,
             seed_ratio: 1,
+            // 条件删种每轮上限：改小保种时间时把整批删除摊成多轮，0 = 不限制
+            condition_delete_max_per_round: 20,
             include: '',
             exclude: '',
             size: '1-100',
@@ -120,6 +122,7 @@ function stripPayload(form) {
             seed_time: Number(form.brush.seed_time) || 0,
             hr_seed_time: Number(form.brush.hr_seed_time) || 0,
             seed_ratio: Number(form.brush.seed_ratio) || 0,
+            condition_delete_max_per_round: Number(form.brush.condition_delete_max_per_round) || 0,
             include: (form.brush.include || '').trim(),
             exclude: (form.brush.exclude || '').trim(),
             size: (form.brush.size || '').trim(),
@@ -287,6 +290,17 @@ export default defineComponent({
                 const res = await api.put('/api/config', payload);
                 const n = (res?.sites_count ?? form.sites.length);
                 ElMessage.success(`${res?.message || '已保存'}（共 ${n} 个站点）`);
+                // 保种时间改小：告诉用户会命中多少颗、每轮最多删多少，避免以为一键清空
+                const pv = res?.seed_preview;
+                if (pv && pv.hit > 0) {
+                    const cap = pv.per_round > 0
+                        ? `每轮最多删 ${pv.per_round} 颗，其余在后续轮次依次删除`
+                        : '未设置每轮上限，会一次性全部删除';
+                    ElMessage.warning({
+                        message: `保种时间改成 ${pv.seed_time} 小时后，当前有 ${pv.hit} 颗种子已到期：${cap}。`,
+                        duration: 8000,
+                    });
+                }
                 await load();
             } catch (e) {
                 if (e.status === 409) {
@@ -633,7 +647,7 @@ export default defineComponent({
                                     :min="0" :max="720" :step="1" :precision="1"
                                     controls-position="right" style="width:100%;" />
                                 <div class="field-help">
-                                    带 H&amp;R 标记的种子走单独分支，只按这一条和下面的分享率回收，不会套用普通种子的其他条件。填 0 表示 H&amp;R 种子不做时长回收（最稳妥，靠站点要求的保种期自己盯）。
+                                    带 H&amp;R 标记的种子走单独分支，只按这一条和下面的分享率回收，不会套用普通种子的其他条件。填 0 表示不额外加自己的时长要求：H&amp;R 种子只按站点详情页写明的做种时长回收（站点没写就不按时间删），删前仍会去站点核对这颗是不是 H&amp;R，本地没标记的也会被认出来并保留。
                                 </div>
                             </el-form-item>
                             <el-form-item label="分享率达到就删（仅已完成种子）">
@@ -643,6 +657,15 @@ export default defineComponent({
                                     controls-position="right" style="width:100%;" />
                                 <div class="field-help">
                                     下载完成的种子分享率达到这个值就删除。未下完的种子不看分享率。填 1.0 时，实测做种 12 小时内只到 0.1~0.4，填 3.0 基本永不触发；这条只当暴涨种的兜底。填 0 表示不按分享率删。
+                                </div>
+                            </el-form-item>
+                            <el-form-item label="每轮最多删几颗（条件删种）">
+                                <el-input-number
+                                    v-model="form.brush.condition_delete_max_per_round"
+                                    :min="0" :max="500" :step="5"
+                                    controls-position="right" style="width:100%;" />
+                                <div class="field-help">
+                                    只约束「做种时长」和「分享率」这两条：把保种时间改小以后，到期种子会按做种时长从长到短排队，每轮删这么多，剩下的下一轮继续，不会在同一秒把几百颗种子连文件一起删掉。填 0 表示不限制（老行为，改小阈值会整批立即删）。免费到期、促销失效、黑车慢车、低速、添加超时这些止损规则不受影响。
                                 </div>
                             </el-form-item>
                             <el-form-item label="低速下载持续（分钟）就删">

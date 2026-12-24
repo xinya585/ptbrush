@@ -51,6 +51,7 @@ def create_app():
     from web.blueprints.api_backup import api_backup_bp
     from web.blueprints.api_config import api_config_bp
     from web.blueprints.api_cookiecloud import api_cookiecloud_bp
+    from web.blueprints.api_notify import api_notify_bp
     from web.blueprints.api_search import api_search_bp
     from web.blueprints.api_logs import api_logs_bp
     from web.blueprints.api_security import api_security_bp
@@ -74,6 +75,7 @@ def create_app():
     app.register_blueprint(api_quickstart_bp)
     app.register_blueprint(api_share_bp)
     app.register_blueprint(api_screen_bp)
+    app.register_blueprint(api_notify_bp)
 
     @app.route("/api/version")
     def api_version():

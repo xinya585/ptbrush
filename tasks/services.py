@@ -52,6 +52,19 @@ _WAIT_IDLE_SINCE: Dict[str, float] = {}
 # 两个任务读到的是同一份种子列表，同一个种子会被删两次、记两条记录。
 _DELETED_RECENT: Dict[str, float] = {}
 
+# 删前 H&R 复核缓存：{(站点, 种子ID): (核对时间戳, (是否H&R, 站点要求小时))}。
+# 只缓存最近 12 小时的结果（含「不是 H&R」的否定结论），
+# 免得每轮删种都把同一批种子拿去打一遍站点详情页。
+_HR_VERIFY_CACHE: Dict[tuple, tuple] = {}
+# 连续核对失败计数：站点短暂抽风时先保留，连续失败 3 次才放行，避免一颗种子因为站点
+# 挂了被永久挂在「待核对」里删不掉。
+_HR_VERIFY_FAILS: Dict[tuple, int] = {}
+_HR_VERIFY_MAX_FAILS = 3
+_HR_VERIFY_TTL = 12 * 3600
+# 每轮最多核对几颗：详情页有站点限速（默认 3 秒一颗），一轮里核对太多会把
+# 5 分钟的检查任务拖长。超出的这轮先保留、下一轮继续核，宁可晚删也不误删。
+_HR_VERIFY_PER_ROUND = 4
+
 # 多站点轮值游标：抓种和下载位各用一套，记录下一轮从哪个站点开始。
 # 放模块级：BrushService / PtTorrentService 每轮都会重新 new，挂在实例上会每轮归零。
 _ROTATION_CURSOR: Dict[str, int] = {"fetch": 0, "download": 0}
@@ -760,11 +773,15 @@ class PtTorrentService():
             ok = True
             error = ""
             try:
+                # 抓种也用「该站实际生效的策略」：站点在 options 里单独写了促销/H&R/免费剩余时，
+                # 这里若照抄全局值，站点允许的种子会在抓种这一步就被丢掉，选种那边再也看不到，
+                # 「站点覆盖全局」等于只在选种阶段成立一半。
+                site_promos, site_exclude_hr, site_min_free = site_filter_policy(site, brush)
                 torrent_fetcher = TorrentFetch(
                     site,
-                    promotions=brush.promotions,
-                    exclude_hr=brush.exclude_hr,
-                    min_free_hours=brush.min_free_hours,
+                    promotions=site_promos,
+                    exclude_hr=site_exclude_hr,
+                    min_free_hours=site_min_free,
                 )
                 # 已经刷过的种子不会再被选中：告诉适配器别为它们再读详情页。
                 # 不这么做，RSS 站点每轮都要把整页 50 条详情重新核对一遍（约 3 秒一条）。
@@ -817,6 +834,48 @@ class PtTorrentService():
             state["last_success"] = now_ts
         self._write_fetch_state(state)
         self._write_fetch_round(count, site_rows, rotate_fetch)
+        self._notify_fetch_problems(site_rows)
+
+    @staticmethod
+    def _notify_fetch_problems(site_rows: List[Dict[str, object]]) -> None:
+        """抓种阶段有站点失败时推一条通知。
+
+        仪表盘的「本轮抓取站点」只在卡片上写「抓取失败」，具体原因（Cookie 失效、
+        页面结构变了、被限流……）只在日志里；这里把原因一并推出去。
+        - 整站抓取失败 → 带异常原因
+        - RSS 站点没取到列表（限流/解析失败）→ 说明保留了上一轮条目
+        同类型的同一批站点 6 小时内只提醒一次，避免站点挂掉后每个抓种周期都响。
+        """
+        problems: List[str] = []
+        hard = 0
+        for row in site_rows or []:
+            name = str(row.get("name") or "未知站点")
+            if row.get("ok") is False:
+                problems.append(f"{name}：{str(row.get('error') or '抓取失败')[:100]}")
+                hard += 1
+            elif str(row.get("skipped") or "").startswith("RSS"):
+                problems.append(f"{name}：RSS 没取到有效列表（限流或解析失败），已保留上一轮条目")
+        if not problems:
+            return
+        try:
+            from notify import notify_event
+
+            names = sorted({p.split("：", 1)[0] for p in problems})
+            blocks = problems[:10]
+            if len(problems) > 10:
+                blocks.append(f"…另有 {len(problems) - 10} 个站点异常")
+            blocks.append("下一轮抓种会自动重试；一直失败请检查该站的 Cookie 与连通性。")
+            notify_event(
+                "site_error",
+                f"站点抓种失败 {hard} 个" if hard else f"站点 RSS 取种异常 {len(problems)} 个",
+                fields={"站点": "、".join(names)},
+                blocks=blocks,
+                level="warn",
+                dedup_key="site_error:" + ("rss:" if not hard else "") + ",".join(names),
+                dedup_seconds=6 * 3600,
+            )
+        except Exception as e:  # noqa: BLE001
+            logger.debug(f"发送抓种失败通知失败（忽略）: {e}")
 
     def _write_fetch_round(self, total: int, sites: List[Dict[str, object]], rotated: bool,
                            skipped: str = "") -> None:
@@ -985,6 +1044,27 @@ class QBTorrentService():
                 rule=str(rule or "")[:40],
                 detail=str(detail or "")[:500],
             )
+            # 通知：所有删种路径最终都会走到这里（条件删种、慢车黑车、免费到期、
+            # Tracker 报错、站点删种、手动清理），在这里发一次就不会漏；
+            # 一轮里几十颗由合并窗口攒成一条，用户看到的是「自动删种（N 条）」。
+            try:
+                from notify import notify_event
+
+                size_gb = (int(getattr(torrent, "total_size", 0) or getattr(torrent, "size", 0) or 0)) / 1024 ** 3
+                notify_event(
+                    "delete",
+                    f"删种：{str(reason or '未知原因')[:40]}",
+                    fields={
+                        "站点": str(getattr(torrent, "site", "") or "未知"),
+                        "原因": str(reason or "")[:60],
+                        "体积": f"{size_gb:.1f} GiB",
+                        "做种": f"{int(getattr(torrent, 'seeding_time', 0) or 0) / 3600:.1f} h",
+                        "分享率": f"{float(getattr(torrent, 'ratio', 0) or 0):.2f}",
+                    },
+                    blocks=[str(getattr(torrent, "name", "") or "").split("__meta.")[0][:90]],
+                )
+            except Exception as e:  # noqa: BLE001
+                logger.debug(f"发送删种通知失败（不影响删种）: {e}")
         except Exception as e:  # noqa: BLE001
             logger.warning(f"记录删种记录失败: {e}")
 
@@ -1279,7 +1359,11 @@ class QBTorrentService():
 
                 logger.info(f"{reason}，删除种子: {torrent.name} | {detail}")
                 try:
-                    qb.delete_torrents([torrent.hash])
+                    # 删种会反查 qB 确认真的不在了；返回 False 说明没删掉，
+                    # 这时候不能继续记删种记录（统计/通知会说删了，其实还在盘上）
+                    if not qb.delete_torrents([torrent.hash]):
+                        logger.warning(f"删除下不动的种子未成功（下载器返回失败），下一轮重试: {torrent.name}")
+                        continue
                 except Exception as e:  # noqa: BLE001
                     logger.warning(f"删除下不动的种子失败: {e}")
                     continue
@@ -1368,7 +1452,9 @@ class QBTorrentService():
                 try:
                     # 删前先汇报一次做种数据，别让站点少记一轮上传
                     qb.reannounce([torrent.hash])
-                    qb.delete_torrents([torrent.hash])
+                    if not qb.delete_torrents([torrent.hash]):
+                        logger.warning(f"删除低速上传的种子未成功（下载器返回失败），下一轮重试: {torrent.name}")
+                        continue
                 except Exception as e:  # noqa: BLE001
                     logger.warning(f"删除低速上传的种子失败: {e}")
                     continue
@@ -1388,7 +1474,8 @@ class QBTorrentService():
         """
         清理临近过期的种子（配了多个下载器时每个都清一遍）
         """
-        minutes = int(getattr(self._config.brush, "free_end_delete_minutes", 30) or 0)
+        # 兜底默认跟配置模型保持一致（20 分钟）：这里以前写 30，字段缺失时会和界面显示对不上
+        minutes = int(getattr(self._config.brush, "free_end_delete_minutes", 20) or 0)
         if minutes <= 0:
             logger.info("免费期提前删种已关闭（阈值 0 分钟），跳过")
             return 0
@@ -1426,8 +1513,17 @@ class QBTorrentService():
                 # 留着半截文件和种子只会占磁盘、占并发位，连种子带文件一起删。
                 logger.info(
                     f"免费期即将结束仍未下完，删除种子与文件: {torrent.name}, Free结束时间:{torrent.free_end_time}")
-                qb.reannounce([torrent.hash])
-                qb.delete_torrents([torrent.hash])
+                # 单颗删失败不能往外抛：这个函数排在 check_brush_torrents 的第一位，
+                # 抛出去会让后面的「无上传 / 低速 / 条件删种 / 促销复核 / 黑车 / 超时」整轮都不跑，
+                # 每 5 分钟重复一次，等于所有清理规则集体停摆。
+                try:
+                    qb.reannounce([torrent.hash])
+                    if not qb.delete_torrents([torrent.hash]):
+                        logger.warning(f"免费到期删种未成功（下载器返回失败），下一轮重试: {torrent.name}")
+                        continue
+                except Exception as e:  # noqa: BLE001
+                    logger.warning(f"免费到期删种失败（下一轮重试）: {torrent.name} -> {e}")
+                    continue
                 self._record_deletion(
                     torrent, "免费期结束还没下完", rule="免费到期",
                     detail=f"免费截止 {free_end.strftime('%m-%d %H:%M')}（阈值 {minutes} 分钟），"
@@ -1514,10 +1610,10 @@ class QBTorrentService():
         """
         if self._config.brush.max_no_activate_time <= 0:
             logger.info("无上传超时清理已关闭，跳过本次任务")
-            return
+            return 0
         if not self._in_delete_window():
             logger.info("当前不在删种时间窗，本轮跳过「无上传超时」清理")
-            return
+            return 0
         keep = self._keep_tokens()
 
         logger.info("开始清理长时间没有上传的种子")
@@ -1596,19 +1692,30 @@ class QBTorrentService():
                     break
             start_time = latest_record.created_time
             if self._config.brush.max_no_activate_time < 5:
-                logger.warning(f"max_no_activate_time配置值小于5分钟，使用默认值5分钟")
+                logger.warning(
+                    f"无上传超时阈值填了 {self._config.brush.max_no_activate_time} 分钟（小于 5 分钟），按 5 分钟执行")
                 max_no_activate_time = 5
             else:
                 max_no_activate_time = self._config.brush.max_no_activate_time
             inactive_duration = (end_time - start_time).total_seconds() / 60
             if inactive_duration > max_no_activate_time:
                 logger.info(f"清理无上传种子: {torrent.name}, 无上传时长: {inactive_duration:.1f}分钟, 超过配置阈值: {max_no_activate_time}分钟")
-                BrushTorrent.delete().where(BrushTorrent.torrent == torrent).execute()
                 owner = hash_owner.get(target_qb_torrent.hash)
                 if owner is not None:
                     # 和其它删种分支一致：删前先汇报一次做种数据，别让站点少记一次
-                    owner.reannounce([target_qb_torrent.hash])
-                    owner.delete_torrent(target_qb_torrent.hash)
+                    # 删失败只影响这一颗（不能往外抛，否则 check_brush_torrents 后面几条规则整轮不跑）
+                    try:
+                        owner.reannounce([target_qb_torrent.hash])
+                        if not owner.delete_torrent(target_qb_torrent.hash):
+                            logger.warning(
+                                f"无上传删种未成功（下载器返回失败），保留采样记录下一轮重试: {torrent.name}")
+                            continue
+                    except Exception as e:  # noqa: BLE001
+                        logger.warning(f"无上传删种失败（保留采样记录下一轮重试）: {torrent.name} -> {e}")
+                        continue
+                # 采样记录必须等下载器确认删掉之后再清：先清后删的话，一旦删失败，
+                # 下一轮就没有历史速度可算「无上传时长」，这颗种子会永久留在盘上没人管。
+                BrushTorrent.delete().where(BrushTorrent.torrent == torrent).execute()
                 self._record_deletion(
                     target_qb_torrent, "长时间没有上传", rule="无上传",
                     detail=f"已 {inactive_duration:.0f} 分钟上传速度为 0（阈值 {max_no_activate_time} 分钟）",
@@ -1618,6 +1725,7 @@ class QBTorrentService():
         logger.info(f"长时间没有上传的种子清理完成，本次共清理{cleaned_count}个")
         # 采样表现已改为按周期独立清理（tasks.clean → purge_old_records），
         # 这里不再兼职 7 天清理，避免「开关关着就永远不清理」的老问题。
+        return cleaned_count
 
     # ------------------------------------------------ 条件删种 / 动态删种
 
@@ -1769,7 +1877,9 @@ class QBTorrentService():
                     f"站点已不再免费（当前促销: {promo}），删除种子止损: {torrent.name}")
                 try:
                     qb.reannounce([torrent.hash])
-                    qb.delete_torrents([torrent.hash])
+                    if not qb.delete_torrents([torrent.hash]):
+                        logger.warning(f"删除非免费种子未成功（下载器返回失败），下一轮重试: {torrent.name}")
+                        continue
                     self._record_deletion(
                         torrent, "促销已经结束，再下要计入下载量", rule="促销失效",
                         detail=f"详情页当前促销：{promo}",
@@ -1781,8 +1891,88 @@ class QBTorrentService():
             logger.info(f"促销复核完成，本轮因「不再免费」删除 {count} 个种子")
         return count
 
+    def _verify_hr_at_site(self, torrent) -> Optional[tuple]:
+        """删前按站点详情页确认这颗种子是否 H&R。
+
+        为什么需要这一步：H&R 保护只认数据库里的标记，而标记是「抓种那一刻」从详情页
+        抄下来的。手工加进 qB 的种子、老版本加种、抓种时详情页没解析出来的种子都没有
+        这个标记，会直接落进普通种子的做种时长规则里被删掉——站点那边是要记 H&R 的。
+
+        返回值：
+        - ("hr", 要求小时)  确认是 H&R，调用方保留并回写标记
+        - ("not_hr", 0)     确认不是 H&R，可以照常删
+        - "unsupported"     该站点没有详情页解析，压根核不了 → 放行（否则该站永远删不掉）
+        - "failed"          这轮没拿到（网络/解析失败）→ 调用方先保留，连续失败 3 次才放行
+
+        结果缓存 12 小时（含否定结论与 unsupported），避免反复打站点。
+        """
+        key = (str(getattr(torrent, "site", "") or ""), str(getattr(torrent, "torrent_id", "") or ""))
+        if not key[0] or not key[1]:
+            return "unsupported"
+        now_ts = time.time()
+        cached = _HR_VERIFY_CACHE.get(key)
+        if cached and now_ts - cached[0] < _HR_VERIFY_TTL:
+            return cached[1]
+
+        site = None
+        for s in (self._config.sites or []):
+            try:
+                if str(getattr(s, "name", "") or "") == key[0] or site_key(s) == key[0]:
+                    site = s
+                    break
+            except Exception:  # noqa: BLE001
+                continue
+        if site is None:
+            _HR_VERIFY_CACHE[key] = (now_ts, "unsupported")
+            return "unsupported"
+
+        try:
+            client = TorrentFetch(site, promotions=None, exclude_hr=False, min_free_hours=0)
+            reader = getattr(getattr(client, "_spider", None), "_detail_status", None)
+            if reader is None:
+                # 站点适配器没有详情页解析：永远核不出来，缓存后放行，别把它卡死
+                _HR_VERIFY_CACHE[key] = (now_ts, "unsupported")
+                return "unsupported"
+            detail = reader(int(key[1]), getattr(torrent, "name", "") or "")
+        except Exception as e:  # noqa: BLE001
+            logger.warning(f"H&R 复核失败（{key[0]}.{key[1]}）：{e}")
+            return "failed"
+        if not detail:
+            return "failed"
+
+        is_hr = bool(detail.get("hit_and_run"))
+        hours = float(detail.get("hr_hours") or 0)
+        result = ("hr", hours) if is_hr else ("not_hr", 0)
+        _HR_VERIFY_CACHE[key] = (now_ts, result)
+        _HR_VERIFY_FAILS.pop(key, None)
+        logger.info(
+            f"H&R 复核：{key[0]}.{key[1]} → {'是 H&R' if is_hr else '不是 H&R'}"
+            + (f"（站点要求 {hours:g} 小时）" if is_hr and hours else "")
+        )
+        if is_hr:
+            # 回写标记：下一轮 _hit_and_run_keys 就能认出来，走 H&R 分支
+            try:
+                row, _created = TorrentDB.get_or_create(
+                    site=key[0], torrent_id=key[1],
+                    defaults={"name": getattr(torrent, "name", "") or ""},
+                )
+                row.hit_and_run = True
+                row.hit_and_run_hours = hours
+                row.updated_time = datetime.now()
+                row.save()
+            except Exception as e:  # noqa: BLE001
+                logger.warning(f"H&R 标记回写失败（{key[0]}.{key[1]}）：{e}")
+        return result
+
     def clean_by_conditions(self) -> int:
-        """条件删种：做种时长 / 分享率（H&R 另有单独分支）。"""
+        """条件删种：做种时长 / 分享率（H&R 另有单独分支）。
+
+        1.4.15 起两处改动：
+        - 每轮有上限（condition_delete_max_per_round，默认 20 颗）：一次把保种时间改小，
+          原来会在同一秒把几百颗种子连着文件一起删；现在按做种时长从长到短排队，
+          每轮删上限这么多，剩下的下一轮继续。
+        - 删前 H&R 复核：本地没有 H&R 标记的种子，先把站点详情页核一遍，是 H&R 就保留并回写。
+        """
         cfg = self._config.brush
         enabled = any([cfg.seed_time, cfg.hr_seed_time, cfg.seed_ratio])
         if not enabled:
@@ -1793,16 +1983,16 @@ class QBTorrentService():
         if not self._in_delete_window():
             logger.info("当前不在删种时间窗，本轮跳过条件删种")
             return 0
-        deleted = 0
+
+        # ---- 1. 逐颗判条件，先全部收齐（此时一颗都还没删） ----
+        candidates = []          # [(torrent, reason)]
         skipped_protected = 0
         for qb in self._qbs:
             try:
                 torrents = qb.torrents
-            except Exception as e:
+            except Exception as e:  # noqa: BLE001
                 logger.error(f"读取下载器种子失败，条件删种跳过该下载器: {e}")
                 continue
-            to_delete = []
-            hits = []
             for t in torrents:
                 if self._is_protected(t, keep):
                     skipped_protected += 1
@@ -1811,21 +2001,137 @@ class QBTorrentService():
                 is_hr = (t.site, str(t.torrent_id)) in hr_keys
                 reason = self._delete_reason(t, is_hr, hr_hours)
                 if reason:
-                    to_delete.append(t.hash)
-                    hits.append((t, reason))
-            if not to_delete:
+                    candidates.append((t, reason, qb))
+
+        if not candidates:
+            if skipped_protected:
+                logger.info(f"条件删种：{skipped_protected} 颗种子命中保护名单，跳过")
+            logger.info("条件删种完成，本次共删除 0 个种子")
+            return 0
+
+        by_rule: Dict[str, int] = {}
+        for _t, reason, _qb in candidates:
+            by_rule[self._rule_of_reason(reason)] = by_rule.get(self._rule_of_reason(reason), 0) + 1
+        rule_text = "、".join(f"{k} {v} 颗" for k, v in by_rule.items())
+
+        # ---- 2. 排队 + 限流：做种越久越先走，剩下的下一轮接着删 ----
+        candidates.sort(key=lambda item: int(getattr(item[0], "seeding_time", 0) or 0), reverse=True)
+        try:
+            limit = int(getattr(cfg, "condition_delete_max_per_round", 20) or 0)
+        except (TypeError, ValueError):
+            limit = 20
+        picked = candidates if limit <= 0 else candidates[:limit]
+        deferred = max(0, len(candidates) - len(picked))
+        logger.info(
+            f"条件删种：本轮命中 {len(candidates)} 颗（{rule_text}）"
+            + (f"，按每轮上限 {limit} 颗先处理 {len(picked)} 颗，其余 {deferred} 颗下一轮继续" if deferred else "")
+        )
+
+        # ---- 3. 删前 H&R 复核：本地没标记的，先去站点确认 ----
+        verified = 0
+        kept_hr = 0
+        # H&R 复核开关只看「普通规则会不会删已完成种子」：做种时长 / 分享率开着就要核。
+        # 以前这里绑的是 hr_seed_time，于是把「H&R 保种时长」填 0（界面上写着「不做时长回收，最稳妥」）
+        # 会顺手把「这颗到底是不是 H&R」的核对也关掉——本地没标记的 H&R 种会被当成普通种删掉，
+        # 站点那边照样记 H&R 处罚。两件事必须解耦。
+        need_check = bool(getattr(cfg, "seed_time", 0)) or bool(getattr(cfg, "seed_ratio", 0))
+        to_delete: Dict[int, List[str]] = {}
+        keep_hashes: Set[str] = set()
+        for t, reason, _qb in picked:
+            if not need_check:
+                break
+            if not str(reason).startswith(("做种", "分享率")):
+                continue  # H&R 分支本身已经按 hr_seed_time 判过，不用核
+            key = (str(t.site or ""), str(t.torrent_id or ""))
+            cached = _HR_VERIFY_CACHE.get(key)
+            if cached and time.time() - cached[0] < _HR_VERIFY_TTL:
+                result = cached[1]              # 用缓存不占本轮配额
+            elif verified < _HR_VERIFY_PER_ROUND:
+                verified += 1
+                result = self._verify_hr_at_site(t)
+            else:
+                # 本轮核对配额用完：这颗先留着，下一轮再核。宁可晚删，不拿没核过的种子冒险
+                keep_hashes.add(t.hash)
+                kept_hr += 1
+                deferred += 1
                 continue
-            # 删之前先汇报一次，让站点尽快记下这一轮做种数据
-            qb.reannounce(to_delete)
-            if qb.delete_torrents(to_delete):
-                deleted += len(to_delete)
-                for t, reason in hits:
+
+            if isinstance(result, tuple) and result[0] == "hr":
+                keep_hashes.add(t.hash)
+                kept_hr += 1
+                logger.info(f"条件删种跳过（站点确认是 H&R，要求 {result[1]:g} 小时）：{t.name}")
+                try:
+                    from notify import notify_event
+
+                    notify_event(
+                        "hr",
+                        "H&R 种子已保留（站点确认）",
+                        fields={
+                            "站点": str(t.site or "未知"),
+                            "要求做种": f"{float(result[1] or 0):g} 小时",
+                            "原因": str(reason),
+                        },
+                        blocks=[str(t.name or "").split("__meta.")[0][:90]],
+                        level="warn",
+                        # 同一颗种子只要还在保留状态，每轮检查都会命中；不压就是每 10 分钟一条
+                        dedup_key=f"hr:{t.hash}",
+                        dedup_seconds=6 * 3600,
+                    )
+                except Exception as e:  # noqa: BLE001
+                    logger.debug(f"发送 H&R 通知失败（不影响删种）: {e}")
+            elif result == "unsupported":
+                continue                        # 站点核不了，按原规则删
+            elif result == "failed":
+                fails = _HR_VERIFY_FAILS.get(key, 0) + 1
+                _HR_VERIFY_FAILS[key] = fails
+                if fails < _HR_VERIFY_MAX_FAILS:
+                    keep_hashes.add(t.hash)
+                    kept_hr += 1
+                    deferred += 1
+                    continue
+                logger.warning(f"H&R 复核连续 {fails} 次失败，本颗按原规则处理：{t.name}")
+
+        for t, reason, qb in picked:
+            if t.hash in keep_hashes:
+                continue
+            to_delete.setdefault(id(qb), []).append(t.hash)
+
+        deleted = 0
+        qb_by_id = {}
+        for _t, _r, qb in picked:
+            qb_by_id[id(qb)] = qb
+        for key, hashes in to_delete.items():
+            qb = qb_by_id.get(key)
+            if qb is None or not hashes:
+                continue
+            hash_set = set(hashes)
+            try:
+                # 删之前先汇报一次，让站点尽快记下这一轮做种数据
+                qb.reannounce(hashes)
+                if not qb.delete_torrents(hashes):
+                    deferred += len(hashes)
+                    continue
+            except Exception as e:  # noqa: BLE001
+                logger.warning(f"条件删种执行失败：{e}")
+                deferred += len(hashes)
+                continue
+            deleted += len(hashes)
+            for t, reason, _qb2 in picked:
+                if t.hash in hash_set:
                     logger.info(f"条件删种: {t.name}（{reason}）")
-                    # 三条规则写各自的规则名，别都笼统记成「条件」，仪表盘按规则能直接分辨
                     self._record_deletion(t, reason, rule=self._rule_of_reason(reason))
+
         if skipped_protected:
             logger.info(f"条件删种：{skipped_protected} 颗种子命中保护名单，跳过")
-        logger.info(f"条件删种完成，本次共删除 {deleted} 个种子")
+        summary = f"条件删种完成，本次共删除 {deleted} 个种子"
+        extra = []
+        if kept_hr:
+            extra.append(f"站点确认为 H&R 保留 {kept_hr} 颗")
+        if deferred:
+            extra.append(f"顺延到下一轮 {deferred} 颗")
+        if extra:
+            summary += "（" + "，".join(extra) + "）"
+        logger.info(summary)
         return deleted
 
     @single_flight("clean_by_car_rules")
@@ -1842,20 +2148,29 @@ class QBTorrentService():
         H&R 种子和保护名单跳过；不在删种时间窗时整轮不动。
         """
         cfg = self._config.brush
-        black_on = bool(getattr(cfg, "black_car_enabled", False)) and int(getattr(cfg, "black_car_minutes", 0) or 0) > 0
-        slow_on = bool(getattr(cfg, "slow_car_enabled", False)) and int(getattr(cfg, "slow_car_minutes", 0) or 0) > 0
-        if not black_on and not slow_on:
-            _CAR_SINCE.clear()
-            return 0
-        if not self._in_delete_window():
-            logger.info("当前不在删种时间窗，本轮跳过黑车/慢车清理")
-            return 0
         black_dl = float(getattr(cfg, "black_car_dl_speed", 0) or 0)
         black_up = float(getattr(cfg, "black_car_up_speed", 0) or 0)
         black_min = int(getattr(cfg, "black_car_minutes", 0) or 0)
         slow_dl = float(getattr(cfg, "slow_car_dl_speed", 0) or 0)
         slow_up = float(getattr(cfg, "slow_car_up_speed", 0) or 0)
         slow_min = int(getattr(cfg, "slow_car_minutes", 0) or 0)
+        black_on = bool(getattr(cfg, "black_car_enabled", False)) and black_min > 0
+        slow_on = bool(getattr(cfg, "slow_car_enabled", False)) and slow_min > 0
+        # 黑车是「下载 ≥ 阈值 且 上传 < 阈值」：下限填 0 就变成「但凡在下载的都算黑车」，
+        # 加上默认的上传阈值，会在 N 分钟后把整批未完成种子连文件删光。
+        # 和「低速下载 / 低速上传」两条规则一样，0 一律按「该规则不生效」处理。
+        if black_on and black_dl <= 0:
+            logger.warning(
+                "黑车规则的下载下限速度是 0（等于任何下载速度都算黑车），已按关闭处理；"
+                "要用这条规则请把下限调到大于 0"
+            )
+            black_on = False
+        if not black_on and not slow_on:
+            _CAR_SINCE.clear()
+            return 0
+        if not self._in_delete_window():
+            logger.info("当前不在删种时间窗，本轮跳过黑车/慢车清理")
+            return 0
         hr_keys = self._hit_and_run_keys()
         keep = self._keep_tokens()
         now = time.time()
@@ -1911,7 +2226,9 @@ class QBTorrentService():
                 try:
                     # 删前汇报一次，别让站点少记这一轮
                     qb.reannounce([torrent.hash])
-                    qb.delete_torrents([torrent.hash])
+                    if not qb.delete_torrents([torrent.hash]):
+                        logger.warning(f"删除黑车/慢车种子未成功（下载器返回失败），下一轮重试: {torrent.name}")
+                        continue
                 except Exception as e:  # noqa: BLE001
                     logger.warning(f"删除黑车/慢车种子失败: {e}")
                     continue
@@ -1960,7 +2277,9 @@ class QBTorrentService():
                 logger.info(f"添加超时，删除种子: {torrent.name} | {detail}")
                 try:
                     qb.reannounce([torrent.hash])
-                    qb.delete_torrents([torrent.hash])
+                    if not qb.delete_torrents([torrent.hash]):
+                        logger.warning(f"删除超时种子未成功（下载器返回失败），下一轮重试: {torrent.name}")
+                        continue
                 except Exception as e:  # noqa: BLE001
                     logger.warning(f"删除超时种子失败: {e}")
                     continue
@@ -2448,6 +2767,10 @@ class QBTorrentService():
                     detail=detail,
                 )
                 deleted += 1
+            else:
+                # 删失败不占 6 小时冷却：站点那边已经确认没这颗种了，
+                # 下一轮就该再试一次，否则要白占一个下载位/磁盘 6 小时。
+                _TRACKER_CHECK_AT.pop(key, None)
             time.sleep(2)
         if pending:
             logger.info(
@@ -2463,16 +2786,28 @@ class QBTorrentService():
 
     def check_all(self) -> dict:
         """一次检查里跑完条件删种 + 促销复核 + 低速上传清理 + 黑车/慢车 + 添加超时，供 check_interval 调度。
-        「保种体积上限（动态删种）」已下线，volume 固定返回 0，字段保留给前端兼容。"""
-        conditions = self.clean_by_conditions()
-        promo = self.verify_free_status()
-        # 盒子专用：做种中但长期不上传的种，腾保种位
-        slow_up = self.clean_by_slow_upload()
-        car = self.clean_by_car_rules()
-        timeout = self.clean_by_add_timeout()
+        「保种体积上限（动态删种）」已下线，volume 固定返回 0，字段保留给前端兼容。
+
+        每条规则单独兜异常：某个规则炸了（库锁、下载器接口变更、单条数据脏）只跳过它，
+        不让整轮检查停在那一条上——否则后面几条规则会永远轮不到。
+        """
+        counts: Dict[str, int] = {}
+        for key, fn in (
+            ("conditions", self.clean_by_conditions),
+            ("promo", self.verify_free_status),
+            ("slow_up", self.clean_by_slow_upload),
+            ("car", self.clean_by_car_rules),
+            ("timeout", self.clean_by_add_timeout),
+        ):
+            try:
+                counts[key] = fn()
+            except Exception as e:  # noqa: BLE001
+                logger.error(f"删种检查「{key}」异常，本轮跳过该规则（其它规则继续）: {e}")
+                counts[key] = 0
         return {
-            "conditions": conditions, "volume": 0, "promo": promo,
-            "slow_up": slow_up, "car": car, "timeout": timeout,
+            "conditions": counts["conditions"], "volume": 0,
+            "promo": counts["promo"], "slow_up": counts["slow_up"],
+            "car": counts["car"], "timeout": counts["timeout"],
         }
 
 
@@ -2682,6 +3017,20 @@ class BrushService():
                     + "）的候选只取最近一轮 RSS 条目，本轮 RSS 为空或条目都不符合选种条件"
                 )
             return []
+
+        # 站点优先级：数字小的先挑（多站同时有新种时先刷优先级高的）。
+        # 只在关闭「下载位轮值」时生效——轮值本身就是为了公平轮流，和优先级是两套语义。
+        prio = {
+            str(getattr(s, "name", "") or ""): int(getattr(s, "priority", 5) or 0)
+            for s in (self._config.sites or [])
+        }
+        if not rotate_download and len(set(prio.values())) > 1:
+            # 同优先级内仍按评分从高到低（数据库查出来的顺序），优先级只在跨站之间起决定作用
+            candidates.sort(key=lambda r: (prio.get(str(r.site), 5), -(r.score or 0)))
+            logger.info(
+                "站点优先级生效（数字小的先挑）: "
+                + "、".join(f"{r.site}({prio.get(str(r.site), 5)})" for r in candidates[:5])
+            )
 
         # 每个站点各自的策略（站点 options 优先，没写跟随全局）
         policies: dict = {}
@@ -3103,9 +3452,11 @@ class BrushService():
                     if bool(getattr(self._config.brush, "auto_reannounce", False)):
                         new_by_qb.append((qb, new_hash))
                 self.last_stats["added"] = int(self.last_stats.get("added") or 0) + 1
-                # 配额就地累加：同一轮里后续候选按「已经加进去的」重新算
-                if int(quota_limits.get(str(torrent.site or ""), 0) or 0) > 0:
-                    site_usage[site_key] = site_usage.get(site_key, 0) + int(torrent.size or 0)
+                # 配额就地累加：同一轮里后续候选按「已经加进去的」重新算。
+                # 键必须用站点名（site_k）；这里以前误写成模块级的 site_key 函数对象，
+                # 结果同一轮里几颗种子都按「加种前的占用」判，站点配额一轮能被冲破好几次。
+                if int(quota_limits.get(site_k, 0) or 0) > 0:
+                    site_usage[site_k] = site_usage.get(site_k, 0) + int(torrent.size or 0)
                 self.last_stats.setdefault("added_items", []).append(
                     {
                         "name": torrent.name,
@@ -3246,6 +3597,33 @@ class BrushService():
         except Exception as e:
             logger.warning(f"记录加种失败退避失败（不影响主流程）: {e}")
 
+    @staticmethod
+    def _num_range(text):
+        """把 "100" / "10-80" 解析成 (下限, 上限)；解析不了或上限 <= 0 返回 None（= 不启用）。
+
+        单值统一折成 (0, 上限)：体积 / 做种人数 / 发布时间三项的语义就是「单值是上限」，
+        以前三个分支各写一遍，填 0 会变成「上限 0」把整站种子全筛掉，还不报错。
+        """
+        raw = str(text or "").strip()
+        if not raw:
+            return None
+        try:
+            parts = [float(x) for x in raw.split("-")]
+        except (TypeError, ValueError):
+            logger.warning(f"范围参数无法解析，按不限制处理: {raw}")
+            return None
+        if len(parts) == 1:
+            low, high = 0.0, parts[0]
+        elif len(parts) == 2:
+            low, high = min(parts), max(parts)
+        else:
+            logger.warning(f"范围参数格式不对，按不限制处理: {raw}")
+            return None
+        if high <= 0:
+            # 0 / 0-0 当作「不限制」：界面上写的是「留空不限制」，填 0 的用户意图也是不限制
+            return None
+        return low, high
+
     def _pass_extra_filters(self, row) -> tuple:
         """
         选种增强条件：
@@ -3272,27 +3650,28 @@ class BrushService():
                     return False, "命中排除规则"
             except re.error:
                 pass
-        if cfg.size:
+        size_range = self._num_range(cfg.size)
+        if size_range:
             gb = float(getattr(row, "size", 0) or 0) / 1024 ** 3
-            parts = [float(x) for x in str(cfg.size).split("-")]
-            if len(parts) == 1:
-                if gb > parts[0]:
-                    logger.debug(f"体积不符: {gb:.1f} GiB 超过上限 {parts[0]:g} GiB")
-                    return False, "体积超限"
-            elif not (parts[0] <= gb <= parts[1]):
-                logger.debug(f"体积不符: {gb:.1f} GiB 不在 {cfg.size} GiB 区间内")
+            low, high = size_range
+            if not (low <= gb <= high):
+                if low <= 0:
+                    logger.debug(f"体积不符: {gb:.1f} GiB 超过上限 {high:g} GiB")
+                else:
+                    logger.debug(f"体积不符: {gb:.1f} GiB 不在 {cfg.size} GiB 区间内")
                 return False, "体积超限"
-        if cfg.seeder:
+        seeder_range = self._num_range(cfg.seeder)
+        if seeder_range:
             seeders = int(getattr(row, "seeders", 0) or 0)
-            parts = [float(x) for x in str(cfg.seeder).split("-")]
-            if len(parts) == 1:
-                if seeders > parts[0]:
-                    logger.debug(f"做种人数不符: {seeders} 超过上限 {parts[0]:g}")
-                    return False, "做种人数不符"
-            elif not (parts[0] <= seeders <= parts[1]):
-                logger.debug(f"做种人数不符: {seeders} 不在 {cfg.seeder} 区间内")
+            low, high = seeder_range
+            if not (low <= seeders <= high):
+                if low <= 0:
+                    logger.debug(f"做种人数不符: {seeders} 超过上限 {high:g}")
+                else:
+                    logger.debug(f"做种人数不符: {seeders} 不在 {cfg.seeder} 区间内")
                 return False, "做种人数不符"
-        if cfg.pubtime:
+        pubtime_range = self._num_range(cfg.pubtime)
+        if pubtime_range:
             # 只认站点发布时间；拿不到发布时间的不参与判断（明确拒绝并归类，避免静默放行）
             published = getattr(row, "pub_time", None)
             if not published:
@@ -3306,12 +3685,11 @@ class BrushService():
                 return False, "缺少发布时间"
             # 站点服务器时钟略快于本地时会算出很小的负数，按 0 分钟处理
             minutes = max(0.0, minutes)
-            parts = [float(x) for x in str(cfg.pubtime).split("-")]
-            if len(parts) == 1:
-                if minutes > parts[0]:
-                    logger.debug(f"发布时间超限: 已发布 {minutes:.0f} 分钟，超过上限 {parts[0]:g} 分钟")
+            low, high = pubtime_range
+            if not (low <= minutes <= high):
+                if low <= 0:
+                    logger.debug(f"发布时间超限: 已发布 {minutes:.0f} 分钟，超过上限 {high:g} 分钟")
                     return False, "发布时间超限"
-            elif not (parts[0] <= minutes <= parts[1]):
                 logger.debug(f"发布时间不符: 已发布 {minutes:.0f} 分钟，不在 {cfg.pubtime} 区间内")
                 return False, "发布时间不符"
         return True, ""
@@ -3470,6 +3848,74 @@ class BrushService():
             path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
         except Exception as e:
             logger.warning(f"写刷流诊断报告失败（不影响刷流）: {e}")
+        # 一轮结束只有一个收口：通知就挂在这里，各种「为什么没加种」的分支
+        # 不用各自埋一遍，也不会漏掉某一支
+        self._notify_round(extra)
+
+    # 「本轮没加种」的拦截原因 → 给通知看的中文说明
+    _BLOCK_REASONS = {
+        "speed_gate": "下载器实时速度已到闸门",
+        "low_disk": "下载盘剩余空间不足",
+        "full": "下载位（并发）已占满",
+        "hourly_cap": "每小时加种上限已用完",
+        "quota_full": "站点体积配额已满",
+        "daily_cap": "站点每日加种配额已满",
+    }
+
+    def _notify_round(self, extra: Dict[str, object]) -> None:
+        """把一轮刷流的结果转成通知事件。
+
+        - 有加种：发 brush_add，带每颗的名字/站点/体积（合并窗口会吃掉同一轮的这批）
+        - 本轮被挡：发 brush_blocked，说明「为什么这颗都没加」
+        - 其它（正常完成但没候选）：不发，避免每 5 分钟一条噪音
+        """
+        try:
+            from notify import notify_event
+
+            result = str(extra.get("result") or "")
+            added = int(self.last_stats.get("added") or 0)
+            if result == "completed" and added > 0:
+                items = list(self.last_stats.get("added_items") or [])
+                sites: Dict[str, int] = {}
+                for item in items:
+                    site = str(item.get("site") or "")
+                    sites[site] = sites.get(site, 0) + 1
+                blocks = []
+                for item in items[:10]:
+                    size = item.get("size_gb")
+                    size_text = f"，{size} GiB" if size else ""
+                    blocks.append(f"{str(item.get('name') or '')[:80]}（{item.get('site') or '未知站点'}{size_text}）")
+                if len(items) > 10:
+                    blocks.append(f"…另有 {len(items) - 10} 颗")
+                fields = {
+                    "本轮加种": f"{added} 颗",
+                    "站点": "、".join(f"{k}×{v}" for k, v in sorted(sites.items()) if k) or "未知",
+                    "剩余下载位": f"{max(0, int(extra.get('limit') or 0) - int(extra.get('uncompleted') or 0))}",
+                }
+                notify_event(
+                    "brush_add",
+                    f"刷流加种 {added} 颗",
+                    fields=fields,
+                    blocks=blocks,
+                )
+                return
+            if result in self._BLOCK_REASONS:
+                message = str(extra.get("message") or "") or self._BLOCK_REASONS[result]
+                fields = {"原因": self._BLOCK_REASONS[result], "说明": message}
+                if extra.get("disk_free_gb") is not None:
+                    fields["下载盘剩余"] = f"{extra.get('disk_free_gb')} GiB"
+                notify_event(
+                    "brush_blocked",
+                    f"刷流未加种：{self._BLOCK_REASONS[result]}",
+                    fields=fields,
+                    level="warn",
+                    # 同一个拦截原因半小时内只提醒一次：配额/下载位不会 5 分钟就恢复，
+                    # 不压一下就是每轮一条，一天几十条
+                    dedup_key=f"blocked:{result}",
+                    dedup_seconds=30 * 60,
+                )
+        except Exception as e:  # noqa: BLE001
+            logger.debug(f"发送刷流通知失败（不影响刷流）: {e}")
 
     def _speed_limits(self) -> tuple:
         """(下行闸门, 上行闸门)，单位 MiB/s；两个都是 0 表示关闭。"""
@@ -3924,9 +4370,33 @@ class SiteDataService:
 
         ok_count = sum(1 for r in rows if r.get("ok"))
         logger.info(f"站点数据刷新完成：成功 {ok_count} 个，失败 {len(rows) - ok_count} 个")
-        for row in rows:
-            if not row.get("ok"):
-                logger.warning(f"站点 {row.get('name')} 数据抓取失败：{row.get('message')}")
+        failed_rows = [row for row in rows if not row.get("ok")]
+        for row in failed_rows:
+            logger.warning(f"站点 {row.get('name')} 数据抓取失败：{row.get('message')}")
+        if failed_rows:
+            # 通知：同一个站点 6 小时内只提醒一次（dedup），否则 Cookie 失效后每轮都报，
+            # 20 分钟的刷新周期会把人烦到关掉通知
+            try:
+                from notify import notify_event
+
+                blocks = [
+                    f"{row.get('name') or '未知站点'}：{str(row.get('message') or '抓取失败')[:80]}"
+                    for row in failed_rows[:10]
+                ]
+                if len(failed_rows) > 10:
+                    blocks.append(f"…另有 {len(failed_rows) - 10} 个站点失败")
+                names = sorted({str(r.get("name") or "") for r in failed_rows if r.get("name")})
+                notify_event(
+                    "site_error",
+                    f"站点数据抓取失败 {len(failed_rows)} 个",
+                    fields={"站点": "、".join(names) or "未知"},
+                    blocks=blocks,
+                    level="warn",
+                    dedup_key="site_error:" + ",".join(names),
+                    dedup_seconds=6 * 3600,
+                )
+            except Exception as e:  # noqa: BLE001
+                logger.debug(f"发送站点异常通知失败: {e}")
         site_store.cleanup(days=90)
         return len(rows)
 

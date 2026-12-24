@@ -1,0 +1,171 @@
+"""消息通知：渠道配置、试发与发送历史。
+
+页面 `/security` 的「通知」标签页对应这些接口：
+
+  GET    /api/notify                    通知配置（渠道、事件、窗口、限流、静默）+ 元数据 + 最近记录
+  PUT    /api/notify                    只改 [notify] 段，不碰 brush / sites / downloaders
+  POST   /api/notify/test               用页面上填的渠道参数试发一条（不落盘）
+  POST   /api/notify/sample             用已保存的渠道试发某个事件的样例排版
+  GET    /api/notify/history            发送历史（默认 50 条）
+  POST   /api/notify/history/clear      清空发送历史
+"""
+
+from flask import Blueprint, jsonify, request
+
+from config.config import (
+    NOTIFY_CHANNEL_META,
+    NOTIFY_EVENTS,
+    NotifyChannelConfig,
+    NotifyConfig,
+    PTBrushConfig,
+)
+from notify import clear_history, history, send_sample, send_test, status as notify_status
+from notify.core import invalidate_config_cache
+from web.auth import login_required
+from web.config_io import atomic_write, read_raw
+
+api_notify_bp = Blueprint("api_notify", __name__)
+
+
+def _serialize_channel(channel) -> dict:
+    """渠道回给前端：内网自用，参数跟站点 Cookie 一样明文回显，方便核对。"""
+    return {
+        "id": channel.id or "",
+        "type": channel.type or "",
+        "name": channel.name or "",
+        "enabled": bool(channel.enabled),
+        "events": list(channel.events or []),
+        "params": dict(channel.params or {}),
+    }
+
+
+def _serialize_notify(cfg: NotifyConfig) -> dict:
+    return {
+        "enabled": bool(cfg.enabled),
+        "channels": [_serialize_channel(c) for c in (cfg.channels or [])],
+        "merge_window_minutes": int(cfg.merge_window_minutes or 0),
+        "max_per_hour": int(cfg.max_per_hour or 0),
+        "quiet_hours": cfg.quiet_hours or "",
+    }
+
+
+@api_notify_bp.route("/api/notify", methods=["GET"])
+@login_required
+def get_notify():
+    try:
+        cfg = PTBrushConfig()
+        notify_cfg = cfg.notify or NotifyConfig()
+    except Exception as e:  # noqa: BLE001
+        return jsonify({"error": f"读取通知配置失败：{e}"}), 500
+    return jsonify({
+        "notify": _serialize_notify(notify_cfg),
+        "events": NOTIFY_EVENTS,
+        "channel_types": NOTIFY_CHANNEL_META,
+        "status": notify_status(),
+        "history": history(20),
+    })
+
+
+@api_notify_bp.route("/api/notify", methods=["PUT"])
+@login_required
+def update_notify():
+    body = request.get_json(silent=True) or {}
+    raw_channels = body.get("channels")
+    if raw_channels is None:
+        raw_channels = ((read_raw().get("notify") or {}).get("channels") or [])
+
+    channels = []
+    ids = set()
+    for idx, item in enumerate(raw_channels or [], 1):
+        try:
+            channel = NotifyChannelConfig.model_validate(item or {})
+        except Exception as e:  # noqa: BLE001
+            return jsonify({"error": f"第 {idx} 个渠道配置有误：{e}"}), 400
+        if not channel.type:
+            return jsonify({"error": f"第 {idx} 个渠道没选类型"}), 400
+        # id 只用于前端定位渠道；没给就按位置补一个，重复则追加序号
+        cid = (channel.id or "").strip() or f"ch{idx}"
+        while cid in ids:
+            cid += "_"
+        ids.add(cid)
+        channel.id = cid
+        channel.params = {k: str(v) for k, v in (channel.params or {}).items()}
+        channel.name = (channel.name or "").strip()[:40]
+        channels.append(channel)
+
+    # 请求里没带哪个键，就沿用文件里的现值：避免「只改一处」的调用把其它项悄悄重置成默认值
+    current = (read_raw().get("notify") or {})
+    payload = {
+        "enabled": body.get("enabled", current.get("enabled", False)),
+        "channels": [c.model_dump() for c in channels],
+        "merge_window_minutes": body.get("merge_window_minutes", current.get("merge_window_minutes", 5)),
+        "max_per_hour": body.get("max_per_hour", current.get("max_per_hour", 30)),
+        "quiet_hours": body.get("quiet_hours", current.get("quiet_hours", "")),
+    }
+    try:
+        notify_cfg = NotifyConfig.model_validate(payload)
+    except Exception as e:  # noqa: BLE001
+        return jsonify({"error": f"通知配置校验失败：{e}"}), 400
+
+    raw = read_raw()
+    raw["notify"] = notify_cfg.model_dump()
+    try:
+        PTBrushConfig.model_validate(raw)
+    except Exception as e:  # noqa: BLE001
+        return jsonify({"error": f"配置校验失败：{e}"}), 400
+    try:
+        atomic_write(raw)
+    except Exception as e:  # noqa: BLE001
+        return jsonify({"error": f"保存失败：{e}"}), 500
+
+    # 保存后立刻让发送侧按新配置走（缓存 10 秒，这里主动失效）
+    invalidate_config_cache()
+    enabled_count = len([c for c in channels if c.enabled])
+    return jsonify({
+        "ok": True,
+        "message": (
+            "通知已开启，共 {} 个渠道生效".format(enabled_count)
+            if notify_cfg.enabled and enabled_count
+            else ("通知已保存但总开关是关的，不会发送" if not notify_cfg.enabled else "通知已保存，但没有启用的渠道")
+        ),
+        "notify": _serialize_notify(PTBrushConfig().notify or NotifyConfig()),
+    })
+
+
+@api_notify_bp.route("/api/notify/test", methods=["POST"])
+@login_required
+def test_channel():
+    body = request.get_json(silent=True) or {}
+    try:
+        channel = NotifyChannelConfig.model_validate(body.get("channel") or body)
+    except Exception as e:  # noqa: BLE001
+        return jsonify({"ok": False, "message": f"渠道配置有误：{e}"}), 200
+    if not channel.type:
+        return jsonify({"ok": False, "message": "请先选择渠道类型"}), 200
+    result = send_test(channel)
+    return jsonify(result), 200
+
+
+@api_notify_bp.route("/api/notify/sample", methods=["POST"])
+@login_required
+def test_sample():
+    body = request.get_json(silent=True) or {}
+    event = str(body.get("event") or "delete").strip()
+    return jsonify(send_sample(event)), 200
+
+
+@api_notify_bp.route("/api/notify/history", methods=["GET"])
+@login_required
+def get_history():
+    try:
+        limit = int(request.args.get("limit", 50) or 50)
+    except (TypeError, ValueError):
+        limit = 50
+    return jsonify({"history": history(limit), "status": notify_status()})
+
+
+@api_notify_bp.route("/api/notify/history/clear", methods=["POST"])
+@login_required
+def clear_notify_history():
+    clear_history()
+    return jsonify({"ok": True, "message": "发送历史已清空"})

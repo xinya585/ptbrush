@@ -17,7 +17,7 @@ from xml.etree import ElementTree as ET
 from loguru import logger
 
 from model import Torrent
-from ptsite.base import BaseSiteSpider, strip_tags
+from ptsite.base import BaseSiteSpider, opt_number, strip_tags
 
 ID_RE = re.compile(r"(?:id|torrent_id|tid)=(\d+)", re.I)
 SIZE_RE = re.compile(r"^(\d+(?:\.\d+)?)\s*(TiB|GiB|MiB|KiB|TB|GB|MB|KB|B)$", re.I)
@@ -38,9 +38,13 @@ class RssSpider(BaseSiteSpider):
         self.rss_urls: List[str] = [u for u in ([single] if single else []) + list(multi) if u]
         if not self.rss_urls:
             raise ValueError(f"[{self.site_name}] rss 适配器需要在 options 里填 rss_url")
-        self.default_free_hours = float(opts.get("default_free_hours", 24))
-        self.assume_seeders = int(opts.get("assume_seeders", 1))
-        self.assume_leechers = int(opts.get("assume_leechers", 1))
+        self.default_free_hours = max(
+            0.0, opt_number(opts.get("default_free_hours", 24), 24, "default_free_hours", self.site_name)
+        )
+        self.assume_seeders = max(0, int(opt_number(opts.get("assume_seeders", 1), 1, "assume_seeders", self.site_name)))
+        self.assume_leechers = max(
+            0, int(opt_number(opts.get("assume_leechers", 1), 1, "assume_leechers", self.site_name))
+        )
         self.keep_all = bool(opts.get("keep_all", False))
         if self.keep_all:
             # 老参数 keep_all=True 等价于「不挑促销类型」

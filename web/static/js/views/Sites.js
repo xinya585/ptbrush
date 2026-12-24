@@ -59,6 +59,8 @@ function emptySite() {
         save_path: '',
         // 本站种子写入 qB 的单种上传限速，单位 MiB/s；0 表示跟随全局
         upload_limit: 100,
+        // 站点优先级：数字越小越优先，候选比下载位多时先挑这个站的种；默认 5
+        priority: 5,
         proxy: false,
         public: false,
         note: '',
@@ -537,6 +539,8 @@ export default defineComponent({
                 save_path: (d.save_path || '').trim(),
                 // 上传限速：单位 MiB/s，0 = 不限速，留空按默认 100
                 upload_limit: (d.upload_limit === '' || d.upload_limit === null || d.upload_limit === undefined) ? 100 : Number(d.upload_limit),
+                // 站点优先级：0-999，数字小的先挑
+                priority: Math.max(0, Math.min(999, Math.round(Number(d.priority) || 5))),
                 cookie: d.cookie || '',
                 api_key: d.api_key || '',
                 // proxy 是站点开关：打开后走系统设置里的全局代理
@@ -1215,6 +1219,21 @@ export default defineComponent({
                                 <div class="st-help">域名键由地址自动推导，改地址会重建键；图标/统计/账号快照都按域名存。</div>
                             </div>
                             <div class="st-field">
+                                <div class="st-label">优先级</div>
+                                <el-input-number
+                                    v-model="draft.priority"
+                                    :min="0"
+                                    :max="999"
+                                    :step="1"
+                                    step-strictly
+                                    controls-position="right"
+                                    style="width:100%;" />
+                                <div class="st-help">数字越小越优先，默认 5。候选种子比下载位多时，先挑优先级高的站；关闭「下载位轮值」才生效，同优先级按评分排。</div>
+                            </div>
+                        </div>
+
+                        <div class="st-grid">
+                            <div class="st-field span2">
                                 <div class="st-label">上传限速（MiB/s）</div>
                                 <el-input-number
                                     v-model="draft.upload_limit"

@@ -25,7 +25,7 @@ from xml.etree import ElementTree as ET
 from loguru import logger
 
 from model import Torrent
-from ptsite.base import BaseSiteSpider, human_size, strip_tags, to_int
+from ptsite.base import BaseSiteSpider, human_size, opt_number, strip_tags, to_int
 
 TR_OPEN_RE = re.compile(r"<tr\b[^>]*>", re.I)
 # 必须排除 userdetails.php?id=xxx（页头"欢迎回来"里的用户链接），它的尾巴
@@ -233,10 +233,13 @@ class NexusPhpSpider(BaseSiteSpider):
         if paths == "torrents.php" and "totheglory" in self.base_url:
             paths = "browse.php"
         self.browse_paths = [paths] if isinstance(paths, str) else list(paths)
-        self.pages = int(opts.get("pages", 1))
+        self.pages = max(1, int(opt_number(opts.get("pages", 1), 1, "pages", self.site_name)))
         self.page_param = opts.get("page_param", "page")
-        self.page_start = int(opts.get("page_start", 0))
-        self.default_free_hours = float(opts.get("default_free_hours", 24))
+        self.page_start = max(0, int(opt_number(opts.get("page_start", 0), 0, "page_start", self.site_name)))
+        self.default_free_hours = max(
+            0.0,
+            opt_number(opts.get("default_free_hours", 24), 24, "default_free_hours", self.site_name),
+        )
         self.download_url_template = opts.get("download_url_template") or ""
         self.free_texts = list(opts.get("free_texts") or ["免费", "限时免费", "促销", "２Ｘ免费", "2X免费"])
         # HR 判定位置：list=按列表页标记（默认）；detail=列表页没有标记，逐条查详情页
@@ -257,11 +260,11 @@ class NexusPhpSpider(BaseSiteSpider):
         # 站点默认只给 10 条，新种几分钟就把免费种挤出窗口，抓种会整段漏掉
         # （彩虹岛、高清杜比实测：rows=10 只抓到 6 条免费种，调到 50 条同一个站抓到 33 条）。
         # 所以 0/不填一律按 50 处理，不再有「按地址原样」这个容易踩坑的分支。
-        self.rss_rows = int(opts.get("rss_rows") or 0)
+        self.rss_rows = int(opt_number(opts.get("rss_rows") or 0, 0, "rss_rows", self.site_name))
         if self.rss_rows <= 0:
             self.rss_rows = self.DEFAULT_RSS_ROWS
         # 单轮最多产出多少条（0 表示不限）
-        self.rss_max = int(opts.get("rss_max") or 0)
+        self.rss_max = int(opt_number(opts.get("rss_max") or 0, 0, "rss_max", self.site_name))
         # RSS 里带的直链（多数带 passkey），优先用它下载，避免再拼 download.php 被站点当 404
         self._link_cache: Dict[str, str] = {}
 

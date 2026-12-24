@@ -74,6 +74,10 @@ site_rotate_download = false
 seed_time = 12
 hr_seed_time = 72
 seed_ratio = 1.0
+# 条件删种每轮上限：把保种时间改小后的整批删除摊成多轮（按做种时长从长到短排队），
+# 0 = 不限制。只约束「做种时长」和「分享率」，止损类规则（免费到期、促销失效、
+# 黑车慢车、低速、添加超时）不受影响。
+condition_delete_max_per_round = 20
 
 # 命中这些 qB 标签或分类的种子不参与任何自动删种，逗号分隔。
 keep_tags = ""
@@ -187,3 +191,26 @@ download_node = "cf"
 # type = "rss"
 # base_url = "https://pt.example.com/"
 # options = { rss_url = "https://pt.example.com/torrentrss.php?passkey=xxxxx" }
+
+# ---------------- 消息通知（可选，Web 界面上也能配，这里只是示例） ----------------
+#
+# [notify]
+# enabled = true                 # 总开关
+# merge_window_minutes = 5       # 同类高频事件合并窗口，0 = 不合并
+# max_per_hour = 30              # 每小时最多发几条，0 = 不限
+# quiet_hours = "23:30-07:30"    # 静默时段，留空表示全天可发
+#
+# 渠道可以配多个，type 决定参数：
+# wecom_app（企业微信自建应用）/ wechat（企业微信群机器人）/ telegram / feishu
+#
+# [[notify.channels]]
+# type = "telegram"
+# name = "TG"
+# enabled = true
+# events = ["brush_add", "delete", "hr", "site_error"]   # 留空 = 默认那几类
+# [notify.channels.params]
+# bot_token = "123456789:AA..."
+# chat_id = "-1001234567890"
+#
+# 事件值：brush_add 加种 / brush_blocked 刷流被挡 / delete 删种 /
+#        hr H&R 保护 / site_error 站点异常 / system 系统 / daily 每日汇总

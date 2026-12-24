@@ -104,9 +104,109 @@ if is_frozen():
     # 便携版没有 docker logs，控制台留一份镜像，方便看启动情况
     logger.add(sys.stderr, level="INFO", format="{time:HH:mm:ss} | {level: <8} | {message}")
 
+def _lan_url(port: int) -> str:
+    """当前机器在局域网里的访问地址；拿不到就退回 127.0.0.1。
+
+    启动通知里写 127.0.0.1 对容器/局域网用户没用，点也点不开，
+    这里用「连一下网关」的 UDP trick 拿到本机出口 IP，不发包也不依赖外网可达。
+    """
+    import socket
+
+    for probe in ("192.168.1.1", "223.5.5.5"):
+        try:
+            s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            s.settimeout(0.3)
+            s.connect((probe, 80))
+            ip = s.getsockname()[0]
+            s.close()
+            if ip and not ip.startswith("127."):
+                return f"http://{ip}:{port}"
+        except Exception:
+            continue
+    return f"http://127.0.0.1:{port}"
+
+
+def _startup_marker() -> Path:
+    return data_dir() / "startup_marker.json"
+
+
+def _startup_notice_allowed(window: int = 1800) -> bool:
+    """启动通知 30 分钟内只报一次。
+
+    升级、换配置、热更都会重启进程，进程内的去重表随重启清空，
+    所以这里落一个时间戳文件，避免连着几次重启把「已启动」刷成一片。
+    """
+    import json
+    import time
+
+    try:
+        info = json.loads(_startup_marker().read_text(encoding="utf-8"))
+        last = float(info.get("last") or 0)
+    except Exception:  # noqa: BLE001
+        last = 0.0
+    return (time.time() - last) >= window
+
+
+def _mark_startup_notice() -> None:
+    import json
+    import time
+
+    try:
+        _startup_marker().write_text(
+            json.dumps({"last": time.time()}, ensure_ascii=False), encoding="utf-8"
+        )
+    except Exception as e:  # noqa: BLE001
+        logger.debug(f"写启动通知时间戳失败（忽略）: {e}")
+
+
+def _discard_upgrade_marker() -> None:
+    """把升级记号删掉（读完、并且真的报出去之后才调用）。"""
+    try:
+        (data_dir() / "upgrade_marker.json").unlink()
+    except OSError:
+        pass
+
+
+def _upgrade_notice(consume: bool = True) -> tuple:
+    """启动时检查有没有「升级完起来」的记号，返回 (标题后缀标记, 附加说明, 级别)。
+
+    记号由 update.apply() 在换文件前写进 data/upgrade_marker.json：
+    版本对上了说明升级成功；版本还停在旧的那就是升级没生效（杀软拦、目录占用等），
+    这两种情况都值得说一句，剩下的情况（版本既不是新也不是旧）只当日志，不打扰。
+
+    consume=False 时只读不删：通知没发出去（总开关关着、没有渠道订阅 system）就先留着，
+    等真能发的时候再报一次，不然这条「升级没生效」永久丢失。
+    """
+    import json
+
+    marker = data_dir() / "upgrade_marker.json"
+    if not marker.exists():
+        return ("", [], "info")
+    try:
+        info = json.loads(marker.read_text(encoding="utf-8"))
+    except Exception:  # noqa: BLE001
+        info = {}
+    if consume:
+        try:
+            marker.unlink()
+        except OSError:
+            pass
+
+    current = get_version()
+    target = str(info.get("to") or "").strip()
+    origin = str(info.get("from") or "").strip()
+    if target and target == current:
+        return ("已升级", [f"升级前版本：{origin or '未知'}"], "info")
+    if origin and origin == current:
+        return ("", [f"上次升级到 {target or '新版本'} 未生效，当前仍是 {current}"], "warn")
+    # 既不是「升到新版本」也不是「还停在旧版本」：没什么可报的，留着只会一直挂在那儿
+    if not consume:
+        _discard_upgrade_marker()
+    return ("", [], "info")
+
+
 def check_work_time(brush_config:BrushConfig):
-    """检查当前是否在工作时间内"""
-    
+    """检查当前是否在工作时间内"""    
     if not brush_config.is_work_time():
         logger.info("当前不在工作时间范围内，跳过任务执行")
         return False
@@ -121,6 +221,53 @@ def run_if_work_time(func):
         if check_work_time(config.brush):
             func()
     return wrapper
+
+
+# 定时任务的中文名。任务异常退出时 APScheduler 只给 job_id，通知里写中文名才认得出是谁挂了。
+JOB_LABELS = {
+    BRUSH_JOB_ID: "刷流任务",
+    CHECK_JOB_ID: "删种与状态检查",
+    TRACKER_JOB_ID: "Tracker 状态扫描",
+    COOKIECLOUD_JOB_ID: "CookieCloud 同步",
+    "history_purge": "历史表清理",
+    "fetch_qb_status": "下载器速率采样",
+    "fetch_qb_torrents": "种子状态采样",
+    "fetch_pt_torrents": "站点抓种",
+    "qb_site_tags": "qB 站点标签补齐",
+    "disk_cleanup": "日志与缓存清理",
+    "vacuum_database": "数据库瘦身",
+    "site_data_refresh": "站点账号数据刷新",
+    "brush_site_refresh": "刷流站点账号刷新",
+    "predessert_update": "站点配置库更新",
+    "predessert_first_sync": "站点配置库首次同步",
+    "notify_daily_summary": "每日汇总通知",
+}
+
+
+def notify_job_error(event) -> None:
+    """定时任务抛异常时推一条系统事件。
+
+    任务自身大多会吞掉异常打日志，所以这里只能抓到「真跑挂了」的那些；
+    同一个任务 1 小时内只提醒一次，否则每 15 秒采样的任务能把通知刷爆。
+    """
+    try:
+        from notify import notify_event
+
+        job_id = str(getattr(event, "job_id", "") or "")
+        label = JOB_LABELS.get(job_id, job_id or "未知任务")
+        exc = getattr(event, "exception", None)
+        detail = f"{type(exc).__name__}: {exc}" if exc is not None else "未知异常"
+        notify_event(
+            "system",
+            f"后台任务异常：{label}",
+            fields={"任务": label, "任务 ID": job_id or "未知", "异常": detail[:120]},
+            blocks=[detail[:200], "任务会在下个周期自动重试，程序仍在运行。"],
+            level="error",
+            dedup_key=f"joberr:{job_id}",
+            dedup_seconds=3600,
+        )
+    except Exception as e:  # noqa: BLE001
+        logger.debug(f"发送任务异常通知失败（忽略）: {e}")
 
 def main():
     # 便携版：把 _internal 藏起来，用户翻目录时不至于误删一堆运行库
@@ -164,6 +311,36 @@ def main():
     host = f"http://127.0.0.1:{web_port}"
     logger.info(f"Web界面已启动: {host}")
     logger.info(f"数据目录: {data_dir()}")
+
+    # 系统事件通知：默认不订阅（NOTIFY_EVENTS 里 system 的 default=False），
+    # 想在重启后收到提示的话，在「系统设置 → 通知」里给渠道勾上即可。
+    try:
+        from notify import notify_event
+        from version import get_version
+
+        version_text = get_version()
+        # 升级/热更时可能连着重启几次，30 分钟内只报第一次，免得同一条「已启动」刷屏。
+        # 注意：被压掉时不能去读升级标记——读了就删，下次启动就再也不知道升没升成功。
+        if _startup_notice_allowed():
+            # 先只读不删：没渠道订阅 system 时还要留着，等能发的时候再报
+            upgraded, blocks, level = _upgrade_notice(consume=False)
+            sent = notify_event(
+                "system",
+                f"PTBrush {version_text} {upgraded or '已启动'}",
+                # 容器/局域网部署时 127.0.0.1 对用户没意义，这里尽量换成局域网地址
+                fields={"访问地址": _lan_url(web_port), "数据目录": str(data_dir())},
+                blocks=blocks,
+                level=level,
+            )
+            # 总开关关着 / 没渠道订阅时 notify_event 返回 False，这种情况不算「报过」，
+            # 否则用户刚打开通知反而收不到启动提示
+            if sent:
+                _mark_startup_notice()
+                _discard_upgrade_marker()
+        else:
+            logger.info("30 分钟内已经报过启动通知，这次跳过")
+    except Exception as e:  # noqa: BLE001
+        logger.debug(f"发送启动通知失败（忽略）: {e}")
 
     if is_windows_desktop:
         remember_port(web_port)
@@ -304,14 +481,18 @@ def main():
     scheduler.add_job(
         tasks.fetch_qb_status, 
         "cron", 
-        second="*/15"
+        second="*/15",
+        id="fetch_qb_status",
+        replace_existing=True
     )
     
     # 每分钟记录一次QB中的种子状态
     scheduler.add_job(
         tasks.fetch_qb_torrents, 
         "cron", 
-        minute="*"
+        minute="*",
+        id="fetch_qb_torrents",
+        replace_existing=True
     )
     
     # 每 10 分钟抓一次 PT 站的种子（候选库）。
@@ -425,8 +606,34 @@ def main():
         )
         logger.info("站点库尚未同步过，启动 1 分钟后自动同步一次")
 
+    # 每天 09:05 发一条「每日汇总」：近 24 小时的加种、删种、累计上传。
+    # 通知总开关没开、或没有渠道勾「每日汇总」时，这个任务只是空转一次（不做查询）。
+    try:
+        from notify.summary import daily_summary as _daily_summary
+
+        scheduler.add_job(
+            _daily_summary,
+            "cron",
+            hour=9,
+            minute=5,
+            id="notify_daily_summary",
+            replace_existing=True
+        )
+        logger.info("每日汇总通知: 每天 09:05")
+    except Exception as e:  # noqa: BLE001
+        logger.warning(f"注册每日汇总任务失败（通知功能仍可用）: {e}")
+
     logger.info(f"开始运行，稍后你可以在日志文件中查看日志，观察运行情况...")
     logger.info(f"Web界面访问地址: {host}")
+
+    # 任务抛异常时推一条「系统事件」：以前只在日志里留 Traceback，夜里挂掉要等第二天才被发现。
+    try:
+        from apscheduler.events import EVENT_JOB_ERROR
+
+        scheduler.add_listener(notify_job_error, EVENT_JOB_ERROR)
+    except Exception as e:  # noqa: BLE001
+        logger.warning(f"注册任务异常通知失败（任务照常运行）: {e}")
+
     scheduler.start()
 
 if __name__ == "__main__":

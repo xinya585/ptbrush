@@ -166,16 +166,31 @@ class MTeamSpider(BaseSiteSpider):
                 sleep(60)
                 continue
             if data:
+                skipped = 0
                 for item in data:
-                    promotion = self._promotion_of(item)
-                    if not self._promotion_allowed(promotion):
-                        continue
-                    free_end = self._parse_free_end_time(item)
-                    if promotion in ("free", "free_2x") and not free_end:
+                    try:
+                        promotion = self._promotion_of(item)
+                        if not self._promotion_allowed(promotion):
+                            continue
+                        free_end = self._parse_free_end_time(item)
                         # 免费种却拿不到结束时间，按默认小时数估算，避免被当成永久免费
-                        yield self._parse_torrent(item, promotion=promotion, fallback_hours=True)
-                        continue
-                    yield self._parse_torrent(item, promotion=promotion)
+                        torrent = self._parse_torrent(
+                            item,
+                            promotion=promotion,
+                            fallback_hours=promotion in ("free", "free_2x") and not free_end,
+                        )
+                        if torrent is None:
+                            skipped += 1
+                            continue
+                        yield torrent
+                    except Exception as e:  # noqa: BLE001
+                        # 单条坏数据只丢这一条，整轮抓种继续
+                        skipped += 1
+                        logger.warning(
+                            f"mt 种子解析失败，跳过这一条（id={item.get('id')}）：{e}"
+                        )
+                if skipped:
+                    logger.warning(f"mt 本轮共跳过 {skipped} 条无法解析的种子（其余已正常返回）")
 
             # 睡会，别请求太快
             sleep(60)
@@ -237,22 +252,50 @@ class MTeamSpider(BaseSiteSpider):
         return None
         
 
-    def _parse_torrent(self, item: dict, promotion: str = "free", fallback_hours: bool = False) -> Torrent:
+    def _parse_torrent(self, item: dict, promotion: str = "free", fallback_hours: bool = False) -> Optional[Torrent]:
+        """把 mt 接口的一条记录转成 Torrent；关键字段缺失就返回 None（跳过这一条）。
+
+        这里以前是「裸解析」：`item.get("status").get(...)` 遇到没有 status 的条目直接
+        AttributeError，`int(item.get("size"))` 遇到空值/非纯数字直接 ValueError，
+        而它是在 free_torrents 的生成器里被 yield 的——一颗坏条目会把整轮抓种打断，
+        站点看着像「抓取失败」。抓种宁可少一条，也不能让整站停摆。
+        """
+        tid = item.get("id")
+        if tid in (None, ""):
+            logger.warning("mt 条目缺少 id，跳过")
+            return None
+        try:
+            size = int(item.get("size"))
+        except (TypeError, ValueError):
+            logger.warning(f"mt 种子体积解析失败，跳过这一条（id={tid} size={item.get('size')!r}）")
+            return None
+
+        status = item.get("status") or {}
+        free_end_time = None
         free_end_time_str = self._parse_free_end_time(item)
         if free_end_time_str:
-            free_end_time = datetime.strptime(free_end_time_str, "%Y-%m-%d %H:%M:%S")
-        elif fallback_hours:
-            free_end_time = datetime.now() + timedelta(hours=self.default_free_hours)
-        else:
-            free_end_time = datetime.now() + timedelta(days=7)
+            raw = str(free_end_time_str).strip()
+            for fmt in ("%Y-%m-%d %H:%M:%S", "%Y-%m-%d %H:%M", "%Y-%m-%dT%H:%M:%S"):
+                try:
+                    free_end_time = datetime.strptime(raw[:19], fmt)
+                    break
+                except ValueError:
+                    continue
+            if free_end_time is None:
+                logger.warning(f"mt 免费结束时间格式认不出（id={tid}：{raw[:32]!r}），按默认时长估算")
+        if free_end_time is None:
+            if fallback_hours:
+                free_end_time = datetime.now() + timedelta(hours=self.default_free_hours)
+            else:
+                free_end_time = datetime.now() + timedelta(days=7)
 
         published = self._created_time(item)
         torrent = Torrent(
             name=item.get("name"),
-            id=item.get("id"),
-            seeders=item.get("status").get("seeders"),
-            leechers=item.get("status").get("leechers"),
-            size=int(item.get("size")),
+            id=tid,
+            seeders=self._int(status.get("seeders")),
+            leechers=self._int(status.get("leechers")),
+            size=size,
             created_time=published or datetime.now(),
             pub_time=published,
             free_end_time=free_end_time,
@@ -262,6 +305,14 @@ class MTeamSpider(BaseSiteSpider):
         )
 
         return torrent
+
+    @staticmethod
+    def _int(value) -> int:
+        """接口里的计数可能是 "1,234" / 空 / None，别让 int() 把整轮抓种炸掉。"""
+        try:
+            return int(str(value).replace(",", "").strip() or 0)
+        except (TypeError, ValueError):
+            return 0
 
     @staticmethod
     def _created_time(item: dict) -> Optional[datetime]:
@@ -313,8 +364,8 @@ class MTeamSpider(BaseSiteSpider):
                 "subtitle": (item.get("smallDescr") or "").strip()[:220],
                 "size": size,
                 "size_text": human_size(size),
-                "seeders": int(status.get("seeders") or 0),
-                "leechers": int(status.get("leechers") or 0),
+                "seeders": self._int(status.get("seeders")),
+                "leechers": self._int(status.get("leechers")),
                 "promotion": self._promotion_of(item),
                 "hr": self._is_hit_and_run(item),
                 "created": str(item.get("createdDate") or "")[:16],

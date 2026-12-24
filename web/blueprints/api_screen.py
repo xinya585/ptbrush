@@ -123,6 +123,13 @@ SCREEN_TASKS = [
         "hint": "新装机器开局补一次站点库",
         "accent": "sky",
     },
+    {
+        "id": "notify_daily_summary",
+        "name": "每日汇总通知",
+        "group": "维护",
+        "hint": "每天 09:05 推近 24 小时加种、删种与累计上传",
+        "accent": "violet",
+    },
 ]
 
 _WEEKDAY_CN = {

@@ -103,6 +103,28 @@ def strip_tags(html: str) -> str:
     return _SPACE_RE.sub(" ", _TAG_RE.sub(" ", html or "")).strip()
 
 
+def opt_number(value: Any, default: float, label: str, site_name: str = "") -> float:
+    """
+    站点 options 里的数字取值。
+
+    options 是自由字典（站点编辑、参数广场导入、手改 config.toml 都能写进来），
+    写错一个值（"30s" / "abc" / null / 列表）不该让整个适配器构造失败——
+    那样这个站连抓种、抓账号、下种子全会挂，而且报错是「could not convert string to float」，
+    用户根本定位不到是哪个字段。这里统一退回默认值并留一条 WARNING。
+    """
+    if value is None or value == "":
+        return float(default)
+    try:
+        if isinstance(value, bool):
+            raise TypeError("bool")
+        return float(value)
+    except (TypeError, ValueError):
+        logger.warning(
+            f"[{site_name or '站点'}] 站点参数 {label}={value!r} 不是有效数字，按默认 {default} 处理"
+        )
+        return float(default)
+
+
 def to_int(text: str, default: int = 0) -> int:
     if text is None:
         return default
@@ -163,19 +185,46 @@ class BaseSiteSpider(ABC):
         if not str(self.headers.get("user-agent") or "").strip():
             self.headers["user-agent"] = DEFAULT_UA
 
-        self.timeout = float(self.options.get("timeout", 30))
-        if self.timeout < 0:
-            self.timeout = 0.0
-        self.request_interval = float(self.options.get("request_interval", 3))
-        self.retries = int(self.options.get("retries", 3))
+        self.timeout = max(
+            0.0, opt_number(self.options.get("timeout", 30), 30, "timeout", self.site_name)
+        )
+        self.request_interval = max(
+            0.0,
+            opt_number(self.options.get("request_interval", 3), 3, "request_interval", self.site_name),
+        )
+        # 重试次数：0 或负数会让 fetch 的 range(1, retries+1) 一次都不跑，
+        # 于是每一次请求都直接抛「请求失败：（None）」，整个站点彻底不可用。
+        retries = int(opt_number(self.options.get("retries", 3), 3, "retries", self.site_name))
+        if retries < 1:
+            logger.warning(f"[{self.site_name}] 站点参数 retries={retries} 无效（至少 1 次），按 1 次处理")
+            retries = 1
+        elif retries > 10:
+            retries = 10
+        self.retries = retries
         self.verify = bool(self.options.get("verify", True))
         # 选种策略：允许的促销类型 / 免费剩余小时估算 / 免费剩余不足多久不下载
-        self.promotions = [
-            str(p).strip().lower()
-            for p in (self.options.get("promotions") or ["free", "free_2x"])
-        ]
-        self.default_free_hours = float(self.options.get("default_free_hours", 24))
-        self.min_free_hours = float(self.options.get("min_free_hours", 3))
+        raw_promotions = self.options.get("promotions")
+        if raw_promotions is None or raw_promotions == []:
+            raw_promotions = ["free", "free_2x"]
+        elif isinstance(raw_promotions, str):
+            # 手写成 promotions = "free" 时不能按字符拆开，否则得到 f/r/e/e 一个都匹配不上
+            raw_promotions = [p for p in re.split(r"[,，\s]+", raw_promotions) if p.strip()]
+        else:
+            raw_promotions = list(raw_promotions)
+        cleaned: list = []
+        for item in raw_promotions:
+            if item is None:
+                continue  # 列表里混了 None 时 str(None) 会变成 "none" 这个假促销类型
+            text = str(item).strip().lower()
+            if text:
+                cleaned.append(text)
+        self.promotions = cleaned
+        self.default_free_hours = max(
+            0.0, opt_number(self.options.get("default_free_hours", 24), 24, "default_free_hours", self.site_name)
+        )
+        self.min_free_hours = max(
+            0.0, opt_number(self.options.get("min_free_hours", 3), 3, "min_free_hours", self.site_name)
+        )
         self._last_request_at = 0.0
         self._session = requests.Session()
 
