@@ -108,6 +108,16 @@ def _load_pending() -> List[dict]:
 
 
 # --------------------------------------------------------------- 消息对象
+#: Telegram sendMessage 的正文上限是 4096，而且按 UTF-16 码元算：
+#: emoji / 生僻字占 2 个码元，按 Python 字符数算会超限。留一点余量取 4000。
+TELEGRAM_TEXT_LIMIT = 4000
+
+
+def _utf16_len(text: str) -> int:
+    """按 Telegram 的口径数长度（UTF-16 码元），不要用 len()。"""
+    return len(str(text or "").encode("utf-16-le")) // 2
+
+
 def _html_escape(text: str) -> str:
     return (
         str(text or "")
@@ -164,8 +174,7 @@ class NotifyMessage:
         lines.append(f"<font color=\"comment\">{self.time_text}</font>")
         return "\n".join(lines)
 
-    @property
-    def telegram_html(self) -> str:
+    def _telegram_html_raw(self) -> str:
         lines = [f"<b>{_html_escape(self.title)}</b>"]
         for key, value in (self.fields or {}).items():
             if value in (None, ""):
@@ -177,7 +186,37 @@ class NotifyMessage:
                 lines.append(f"· {_html_escape(block)}")
         lines.append("")
         lines.append(f"<i>{self.time_text}</i>")
-        return "\n".join(lines)[:4000]
+        return "\n".join(lines)
+
+    @property
+    def telegram_html(self) -> str:
+        html = self._telegram_html_raw()
+        if _utf16_len(html) <= TELEGRAM_TEXT_LIMIT:
+            return html
+        # 超长（合并了几十条事件、或日报明细很长）要截断，但不能像以前那样直接 html[:4000]：
+        # 1) Telegram 的 4096 是按 UTF-16 单元算的，emoji / 生僻字占 2 个，按字符切会超限；
+        # 2) 切在 `&amp;` 中间、或把 `<b>` 切开，parse_mode=HTML 会整条回 400
+        #    can't parse entities / unsupported start tag —— 一条都发不出去，比截断更糟。
+        kept: List[str] = []
+        used = 0
+        budget = TELEGRAM_TEXT_LIMIT - 16          # 给省略号和补的收尾标签留余量
+        for ch in html:
+            width = 2 if ord(ch) > 0xFFFF else 1
+            if used + width > budget:
+                break
+            kept.append(ch)
+            used += width
+        cut = "".join(kept)
+        amp = cut.rfind("&")                        # 半个 HTML 实体：退到 & 之前
+        if amp != -1 and ";" not in cut[amp:]:
+            cut = cut[:amp]
+        lt = cut.rfind("<")                         # 半个标签：退到 < 之前
+        if lt != -1 and ">" not in cut[lt:]:
+            cut = cut[:lt]
+        for tag in ("b", "i"):                      # 补上被截掉的收尾标签
+            if cut.count(f"<{tag}>") > cut.count(f"</{tag}>"):
+                cut += f"</{tag}>"
+        return cut + "…"
 
 
 # --------------------------------------------------------------- 配置与缓存

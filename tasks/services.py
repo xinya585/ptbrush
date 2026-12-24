@@ -1015,23 +1015,44 @@ class QBTorrentService():
 
 
     def fetch_qb_status(self):
+        """采集 QB 采样：绑了多台下载器时按「合计」写一条。
+
+        以前只采主下载器（self._qb）。站点可以各自绑下载器，副盘上跑满、
+        主盘闲着的时候，仪表盘的上传/下载速度、累计流量、剩余空间全都不动，
+        看着像整台机器没在传。现在逐台累加：单下载器时数值与以前完全一致，
+        一台都问不到就不写样本（别拿 0 盖掉上一份真实采样）。
         """
-        获取qb状态
-        """
-        if not self._qb:
+        if not self._qbs:
             logger.warning("没有配置任何下载器，跳过QB状态采集")
             return
-        qb_status = self._qb.status
-        logger.info(f"正在记录QB状态 - 上传速度: {qb_status.upspeed/1024/1024:.2f}MiB/s, 下载速度: {qb_status.dlspeed/1024/1024:.2f}MiB/s, 剩余空间: {qb_status.free_space_size/1024/1024/1024:.2f}GiB")
-        QBStatus.create(
-            dlspeed=qb_status.dlspeed,
-            upspeed=qb_status.upspeed,
-            free_space_size=qb_status.free_space_size,
-            up_total_size=qb_status.up_total_size,
-            dl_total_size=qb_status.dl_total_size,
-
+        dlspeed = upspeed = up_total = dl_total = free_space = 0
+        answered = 0
+        for qb in self._qbs:
+            try:
+                st = qb.status
+            except Exception as e:  # noqa: BLE001
+                logger.warning(f"读取下载器状态失败，这一台本次跳过: {e}")
+                continue
+            answered += 1
+            dlspeed += int(st.dlspeed or 0)
+            upspeed += int(st.upspeed or 0)
+            up_total += int(st.up_total_size or 0)
+            dl_total += int(st.dl_total_size or 0)
+            free_space += int(st.free_space_size or 0)
+        if not answered:
+            logger.warning("所有下载器状态都读取失败，本次不写QB状态样本")
+            return
+        logger.info(
+            f"正在记录QB状态（{answered} 台下载器合计）- 上传速度: {upspeed/1024/1024:.2f}MiB/s, "
+            f"下载速度: {dlspeed/1024/1024:.2f}MiB/s, 剩余空间: {free_space/1024/1024/1024:.2f}GiB"
         )
-        pass
+        QBStatus.create(
+            dlspeed=dlspeed,
+            upspeed=upspeed,
+            free_space_size=free_space,
+            up_total_size=up_total,
+            dl_total_size=dl_total,
+        )
 
     @staticmethod
     def _record_deletion(torrent, reason, rule="", detail=""):
