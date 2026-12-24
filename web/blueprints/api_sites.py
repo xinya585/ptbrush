@@ -647,12 +647,12 @@ def sites_delete(key: str):
     except Exception as e:
         logger.exception("删除站点失败")
         return _bad_request(f"删除站点失败：{e}", 500)
-    # 键的算法必须和 site_store._domain_of 一致：显式 domain 优先，其次从地址推导。
+    # 键的算法必须和 site_store._domain_of / _raw_domain 一致：显式 domain 优先，
+    # 其次从 base_url（没有就用 rss_url）推导，最后才退回站点名。
     # 以前这里先按 base_url 推导，配了显式 domain（换镜像但仍用旧域名当键）的站点
     # 删掉后，它在「参与刷流的站点」里的旧键不会被清掉，留一条对不上任何站点的悬空项，
     # 接口回的 removed.domain 也和前端卡片上的键不一致。
-    explicit = str(removed.get("domain") or "").strip()
-    domain = (site_domain_of(explicit) or explicit) if explicit else site_domain_of(removed.get("base_url") or "")
+    domain = _raw_domain(removed) or str(removed.get("name") or "")
     _sync_references(domain, str(removed.get("name") or ""))
     logger.info(f"已删除站点：{removed.get('name')}（{domain or key}）")
     return jsonify({"ok": True, "removed": {"name": removed.get("name"), "domain": domain}})
