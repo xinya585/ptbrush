@@ -203,22 +203,22 @@ try {
 catch {
     Write-Log "更新失败: $_"
     if ((Test-Path -LiteralPath $Old) -and (Test-Path -LiteralPath (Join-Path $Old "PTBrush.exe"))) {
-        if (-not (Test-Path -LiteralPath (Join-Path $Target "PTBrush.exe"))) {
-            $flat = Move-WithRetry $Old $Target
-            if ($flat) { Write-Log "已回滚到旧版本" }
-            else {
-                foreach ($n in @("PTBrush.exe", "_internal", "使用说明.txt")) {
-                    $src = Join-Path $Old $n
-                    if (Test-Path -LiteralPath $src) { Move-WithRetry $src (Join-Path $Target $n) | Out-Null }
-                }
-                Write-Log "已回滚到旧版本（原地）"
-            }
+        # 整目录搬回只在「安装目录已经完全不存在」时才能用：Move-Item 的 Destination
+        # 若已存在，是把 Old 塞成 $Target\PTBrush.old，程序本体被埋进子目录，
+        # 回滚看着成功、PTBrush.exe 却不在原位，升级后程序再也起不来。
+        # 原地替换半途失败时安装目录一定还在，所以这里必须走逐项搬回。
+        if ((-not (Test-Path -LiteralPath $Target)) -and (Move-WithRetry $Old $Target)) {
+            Write-Log "已回滚到旧版本"
         }
         else {
+            if (-not (Test-Path -LiteralPath $Target)) {
+                New-Item -ItemType Directory -Path $Target -Force | Out-Null
+            }
             foreach ($n in @("PTBrush.exe", "_internal", "使用说明.txt")) {
                 $src = Join-Path $Old $n
                 if (Test-Path -LiteralPath $src) { Move-WithRetry $src (Join-Path $Target $n) | Out-Null }
             }
+            Write-Log "已回滚到旧版本（原地）"
         }
     }
     Restore-Data
