@@ -925,7 +925,11 @@ class PtTorrentService():
             payload["skipped"] = skipped
         try:
             path = data_dir() / "fetch_round.json"
-            path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+            # 原子替换：Web 端随时可能读它，直接 write_text 是先截断再写，
+            # 撞上读的瞬间就拿到半份 JSON（仪表盘「本轮抓取站点」整块消失一轮）。
+            tmp = path.with_suffix(".json.tmp")
+            tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+            os.replace(tmp, path)
         except Exception as e:
             logger.warning(f"写抓种轮次记录失败（不影响抓种）: {e}")
 
@@ -4029,7 +4033,11 @@ class BrushService():
             data["fetch"] = fetch
         try:
             path = data_dir() / "brush_report.json"
-            path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+            # 原子替换：仪表盘每次刷新都读这份，直接 write_text 会先截断再写，
+            # 撞上读的瞬间拿到半份 JSON，诊断卡整块空白一轮。
+            tmp = path.with_suffix(".json.tmp")
+            tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+            os.replace(tmp, path)
         except Exception as e:
             logger.warning(f"写刷流诊断报告失败（不影响刷流）: {e}")
         # 一轮结束只有一个收口：通知就挂在这里，各种「为什么没加种」的分支

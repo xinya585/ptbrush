@@ -634,9 +634,15 @@ def parse_time_ranges(time_ranges: str) -> list[tuple[time, time]]:
         return []
         
     result = []
-    ranges = time_ranges.split(',')
-    
-    for time_range in ranges:
+    # 分隔符同时认中英文逗号/分号，并容忍空格与末尾多写的分隔符。
+    # 以前只按英文逗号硬切、不 strip：`1-4, 12-18`（逗号后顺手打了空格）、
+    # `1-4，12-18`（中文逗号）、`1-4,`（末尾多一个逗号）都会抛
+    # 「Invalid time range format」，而这条校验挂在 work_time / delete_window 的
+    # 字段校验上，等于手改 config.toml 多打一个空格整份配置就加载不起来。
+    for raw in re.split(r"[,，;；]+", str(time_ranges)):
+        time_range = raw.replace(" ", "").replace("\u3000", "").strip()
+        if not time_range:
+            continue
         if not re.match(r'^\d{1,2}-\d{1,2}$', time_range):
             raise ValueError(f"Invalid time range format: {time_range}")
             
