@@ -825,10 +825,14 @@ def sites_probe():
         "promotions": promo_stat,
         "free": free_stat,
         "reasons": reasons,
+        # 这里报「本次判定实际用的策略」：站点 options 里配了促销/免费时长就以站点为准，
+        # 只看全局 [brush] 会让人对不上——页面明明写着只刷免费，模拟结果却按全局拦。
         "filter": {
-            "promotions": list(brush.promotions or []),
+            "promotions": list(site_promos or []),
             "exclude_hr": exclude_hr,
             "min_free_hours": min_free_hours,
+            "global_promotions": list(brush.promotions or []),
+            "global_min_free_hours": float(getattr(brush, "min_free_hours", 0) or 0),
         },
         "items": items,
     })

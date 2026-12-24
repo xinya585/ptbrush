@@ -738,6 +738,12 @@ def _search_keywords() -> list:
 
 
 def _relevance_tokens(keywords: list) -> list:
+    """切出「像片名」的比对串：3 字母以上的英文/数字词 + 汉字的二字组。
+
+    只用来排序和粗过滤。切不出任何 token 时（「Up」「It」这类两三个字母的片名、
+    单个汉字）返回空列表，调用方据此**关闭**过滤——否则站点明明搜到了结果，
+    也会因为「一条都不命中」被全部丢掉。
+    """
     tokens = set()
     for kw in keywords:
         low = kw.lower()
@@ -752,6 +758,18 @@ def _relevance_tokens(keywords: list) -> list:
 def _score_name(name: str, tokens: list) -> int:
     low = (name or "").lower()
     return sum(1 for t in tokens if t in low)
+
+
+def _to_int(value, default: int = 0) -> int:
+    """做种数可能是 int、也可能带千分位的字符串，排序时不能因为一条脏数据整页 500。"""
+    if isinstance(value, bool):
+        return default
+    if isinstance(value, int):
+        return value
+    try:
+        return int(str(value).replace(",", "").strip() or default)
+    except (TypeError, ValueError):
+        return default
 
 
 # 站内种子的字幕标记：标题里的写法五花八门，这里按常见缩写/中英写法兜一层
@@ -894,12 +912,12 @@ def search_resources():
         pool.shutdown(wait=False)
 
     total = 0
+    strict = bool(tokens)
     for sp in site_payloads:
         raw_items = sp.get("results") or []
         sp["raw_count"] = len(raw_items)
         kept = []
         for item in raw_items:
-            score = _score_name(str(item.get("name") or ""), tokens)
             subtitle = str(item.get("subtitle") or "")
             # 副标题里常写中文片名/别名，纳入匹配能把「英文主标题 + 中文副标题」这类行救回来
             score = _score_name(f"{item.get('name') or ''} {subtitle}", tokens)
@@ -908,9 +926,10 @@ def search_resources():
                                    str(item.get("tags") or "")))
             item.update(_media_tags(str(item.get("name") or ""), subtitle))
             item["promo"] = _promo_bucket(str(item.get("promotion") or ""))
-            if score > 0:
+            # 关键词太短切不出 token 时不做命中过滤：站点已经按关键词搜过了
+            if score > 0 or not strict:
                 kept.append(item)
-        kept.sort(key=lambda x: (-x["match"], -int(x.get("seeders") or 0)))
+        kept.sort(key=lambda x: (-x["match"], -_to_int(x.get("seeders"))))
         sp["results"] = kept
         sp["count"] = len(kept)
         total += len(kept)
