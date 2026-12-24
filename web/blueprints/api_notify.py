@@ -13,6 +13,7 @@
 from flask import Blueprint, jsonify, request
 
 from config.config import (
+    validate_config_dict,
     NOTIFY_CHANNEL_META,
     NOTIFY_EVENTS,
     NotifyChannelConfig,
@@ -110,7 +111,7 @@ def update_notify():
     raw = read_raw()
     raw["notify"] = notify_cfg.model_dump()
     try:
-        PTBrushConfig.model_validate(raw)
+        validate_config_dict(raw)
     except Exception as e:  # noqa: BLE001
         return jsonify({"error": f"配置校验失败：{e}"}), 400
     try:

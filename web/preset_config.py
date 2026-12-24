@@ -7,7 +7,7 @@ from __future__ import annotations
 
 from typing import Any, Dict, List, Tuple
 
-from config.config import PROMOTION_META, PTBrushConfig, parse_size
+from config.config import PROMOTION_META, PTBrushConfig, parse_size, validate_config_dict
 from web.config_io import atomic_write, read_raw
 from web.presets import PRESETS, saved_custom_presets
 from web.runtime import reschedule_brush, reschedule_check
@@ -344,11 +344,13 @@ def apply_preset(pack: Dict[str, Any]) -> Dict[str, Any]:
     raw["brush"] = brush
 
     # 写入前跑一遍完整校验，避免套餐值把 config.toml 写坏
-    PTBrushConfig.model_validate(raw)
+    cfg = validate_config_dict(raw)
     atomic_write(raw)
 
-    applied = reschedule_brush(int(brush.get("brush_interval") or 10))
-    check_applied = reschedule_check(int(brush.get("check_interval") or 5))
+    # 用校验后的「生效值」排期：模型会把 1 分钟这类越界值夹到下限（5 分钟），
+    # 拿 raw 里的原值排期会让页面显示 5 分钟、实际调度按 1 分钟跑。
+    applied = reschedule_brush(int(cfg.brush.brush_interval or 10))
+    check_applied = reschedule_check(int(cfg.brush.check_interval or 5))
     return {
         "ok": True,
         "changed": preview["changed"],

@@ -17,7 +17,7 @@ from flask import Blueprint, jsonify, request
 from loguru import logger
 
 import update
-from config.config import PTBrushConfig
+from config.config import PTBrushConfig, validate_config_dict
 from web import whatsnew
 from web.auth import login_required
 from web.config_io import atomic_write, read_raw
@@ -170,7 +170,7 @@ def update_node():
     section["download_node"] = key
     raw["update"] = section
     try:
-        PTBrushConfig.model_validate(raw)
+        validate_config_dict(raw)
     except Exception as e:
         return jsonify({"error": f"配置校验失败：{e}"}), 400
     try:

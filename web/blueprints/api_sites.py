@@ -25,7 +25,7 @@ from datetime import datetime, timedelta
 from flask import Blueprint, Response, jsonify, request
 from loguru import logger
 
-from config.config import PTBrushConfig, site_domain_of
+from config.config import PTBrushConfig, site_domain_of, validate_config_dict
 from ptsite import TorrentFetch, site_type_options, throttle
 from ptsite import store as site_store_db
 from ptsite.profile import clear_cache, fetch_site_icon, fetch_site_profile, fetch_sites_overview, human_bytes
@@ -904,7 +904,7 @@ def sites_toggle_proxy(key: str):
         return _bad_request(f"配置里没有找到站点：{key}", 404)
 
     try:
-        PTBrushConfig.model_validate(raw)
+        validate_config_dict(raw)
     except Exception as e:  # noqa: BLE001
         return _bad_request(f"配置校验失败：{e}", 400)
     try:

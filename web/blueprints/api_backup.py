@@ -245,13 +245,13 @@ def backup_import():
         except ValueError as e:
             return jsonify({"error": str(e)}), 400
 
-        # 1) 校验备份里的配置能解析
-        from config.config import PTBrushConfig
+        # 1) 校验备份里的配置能解析（按备份里的字典校验，不是按当前磁盘上的配置）
+        from config.config import validate_config_dict
 
         try:
             cfg_text = (tmp / "config.toml").read_bytes()
             cfg_dict = tomllib.loads(cfg_text.decode("utf-8"))
-            PTBrushConfig.model_validate(cfg_dict)
+            validate_config_dict(cfg_dict)
         except Exception as e:  # noqa: BLE001
             return jsonify({"error": f"备份里的 config.toml 不合法：{e}"}), 400
 

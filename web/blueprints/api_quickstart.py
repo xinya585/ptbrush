@@ -33,6 +33,15 @@ from web.presets import (
 
 api_quickstart_bp = Blueprint("api_quickstart", __name__)
 
+# 分享文件里必须有的「核心项」：从最早就有的这十几项足以判断这是一套刷流参数。
+# 后面版本新加的参数（黑车 / 慢车 / 加种闸门 / 站点体积配额…）缺失时按「不修改」处理，
+# 否则 1.3.x 存下来的套餐文件在新版本里会被判成「缺少 N 项」直接导不进来。
+CORE_PRESET_KEYS = {
+    "promotions", "exclude_hr", "size", "seeder", "pubtime",
+    "max_downloading_torrents", "seed_time", "hr_seed_time", "seed_ratio",
+    "brush_interval", "check_interval",
+}
+
 
 @api_quickstart_bp.route("/api/presets", methods=["GET"])
 @login_required
@@ -142,18 +151,23 @@ def api_custom_preset_import(slot):
     if not isinstance(raw, dict):
         return jsonify({"error": "文件里没有刷流参数"}), 400
     allowed = set(snapshot_current_brush().keys())
-    # 默认站点体积配额是后加的键：老套餐文件没有它也要能导入，缺省按 0（不限制）
-    required = allowed - {"site_quota"}
-    missing = sorted(required - set(raw.keys()))
+    missing = sorted(CORE_PRESET_KEYS - set(raw.keys()))
     if missing:
-        return jsonify({"error": f"文件缺少 {len(missing)} 项刷流参数，无法导入"}), 400
+        return jsonify({"error": f"文件缺少 {len(missing)} 项关键刷流参数（{'、'.join(missing[:4])}），无法导入"}), 400
     brush = {key: raw[key] for key in allowed if key in raw}
-    brush.setdefault("site_quota", 0)
+    ignored = sorted(set(raw.keys()) - allowed)
+    # 只拿一份副本补默认值去校验：文件里没有的键必须保持「不修改」，
+    # 不能把 site_quota=0 之类默认值写进套餐，否则套用一次就把用户自己设的配额抹成不限制。
+    probe = dict(brush)
+    probe.setdefault("site_quota", 0)
     try:
-        BrushConfig.model_validate(brush)
+        BrushConfig.model_validate(probe)
     except Exception as exc:  # noqa: BLE001
         return jsonify({"error": f"自定义套餐参数不合法：{exc}"}), 400
-    pack = save_custom_preset(slot, name, brush, source="import")
+    try:
+        pack = save_custom_preset(slot, name, brush, source="import")
+    except OSError as exc:
+        return jsonify({"error": f"写入自定义套餐失败：{exc}"}), 500
     return jsonify({
         "ok": True,
         "preset": {
@@ -162,6 +176,9 @@ def api_custom_preset_import(slot):
             "slot": pack["slot"],
             "updated_at": pack["updated_at"],
         },
+        # 老版本导出的文件没有的新参数不会被改动，这里如实告诉用户跳过了哪些键
+        "skipped_keys": ignored,
+        "absent_keys": sorted(allowed - set(raw.keys())),
     })
 
 

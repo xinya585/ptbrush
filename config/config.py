@@ -1,5 +1,6 @@
 from pathlib import Path
 import shutil
+import warnings
 from typing import Any, Dict, List, Literal, Optional, Tuple, Type, Union
 from loguru import logger
 from pydantic import BaseModel, Field, field_validator, model_validator
@@ -1255,7 +1256,7 @@ class PTBrushConfig(BaseSettings):
             logger.info(
                 f"配置文件不存在已为您创建新的配置文件：{CONFIG_FILE_PATH.absolute()}"
             )
-            logger.info(f"请编辑配置文件添加站点信息以及下载器信息后，开始刷流~")
+            logger.info("请编辑配置文件添加站点信息以及下载器信息后，开始刷流~")
         else:
             logger.info(
                 f"配置文件已存在：{CONFIG_FILE_PATH.absolute()}，跳过初始化配置文件"
@@ -1310,6 +1311,44 @@ class PTBrushConfig(BaseSettings):
             return parse_tracker_map((self.tracker_map.rules if self.tracker_map else "") or "")
         except Exception:
             return {}
+
+
+class _DictOnlyConfig(PTBrushConfig):
+    """只吃入参、不读 config.toml 的同款配置模型（校验专用）。
+
+    PTBrushConfig 是 BaseSettings，settings_customise_sources 只保留了 toml 源，
+    于是 `PTBrushConfig.model_validate(某个字典)` 会把字典丢掉、转身去校验磁盘上那份文件。
+    各写入接口（保存配置 / 还原备份 / 改通知 / 站点 / 安全项）原先都靠这一句做「落盘前把关」，
+    实际上一次都没校验到要写的内容：填个非法的体积范围也能写进 toml，下次启动
+    PTBrushConfig() 解析失败，程序直接起不来。这里把源换成入参，校验的才是真正要落盘的东西。
+    """
+
+    # 只吃入参：这里不带 toml_file，免得 pydantic-settings 每次都告警「toml_file 会被忽略」
+    model_config = SettingsConfigDict(extra="ignore")
+
+    @classmethod
+    def settings_customise_sources(
+        cls,
+        settings_cls: Type[BaseSettings],
+        init_settings: PydanticBaseSettingsSource,
+        env_settings: PydanticBaseSettingsSource,
+        dotenv_settings: PydanticBaseSettingsSource,
+        file_secret_settings: PydanticBaseSettingsSource,
+    ) -> Tuple[PydanticBaseSettingsSource, ...]:
+        return (init_settings,)
+
+
+def validate_config_dict(raw: Dict[str, Any]) -> PTBrushConfig:
+    """按传入的整套配置字典做完整校验（不读、不写 config.toml）。
+
+    校验失败抛 pydantic.ValidationError，调用方按需要转成 400。
+    """
+    with warnings.catch_warnings():
+        # 子类继承来的 model_config 里带着 toml_file，但源里没有 toml，
+        # pydantic-settings 会用一次 UserWarning 提醒；这里是刻意的，静掉即可
+        warnings.filterwarnings("ignore", message=r"Config key `toml_file`", category=UserWarning)
+        return _DictOnlyConfig.model_validate(raw or {})
+
 
 if __name__ == "__main__":
     e = PTBrushConfig()

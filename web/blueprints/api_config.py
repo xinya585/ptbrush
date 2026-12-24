@@ -20,6 +20,7 @@ from config.config import (
     parse_tracker_map,
     site_domain_of,
     site_key,
+    validate_config_dict,
 )
 from ptsite import TorrentFetch, normalize_type, site_type_options
 from paths import data_dir
@@ -375,6 +376,19 @@ def _sync_clamped_brush(merged: dict, cfg_obj) -> List[str]:
     return notes
 
 
+def _error_details(exc: ValidationError) -> list:
+    """把 pydantic 的校验错误压成能塞进 JSON 的形态。
+
+    `exc.errors()` 的 ctx 里可能带原始异常对象（比如自定义校验器 raise ValueError），
+    jsonify 一序列化就 500——用户看到的不是「哪一项填错了」，而是「服务器内部错误」。
+    """
+    out = []
+    for item in exc.errors():
+        loc = ".".join(str(part) for part in (item.get("loc") or ())) or "配置"
+        out.append({"loc": loc, "msg": str(item.get("msg") or ""), "type": str(item.get("type") or "")})
+    return out
+
+
 @api_config_bp.route("/api/config", methods=["PUT"])
 @login_required
 def update_config():
@@ -393,7 +407,7 @@ def update_config():
     try:
         payload = ConfigPayload.model_validate(raw_body)
     except ValidationError as e:
-        return jsonify({"error": "请求格式错误", "details": e.errors()}), 400
+        return jsonify({"error": "请求格式错误", "details": _error_details(e)}), 400
 
     try:
         new_dict = _payload_to_toml_dict(payload)
@@ -402,9 +416,9 @@ def update_config():
 
         # 二次校验：跑现有 field_validator（如 parse_size / parse_speed / parse_time_ranges）
         try:
-            cfg_obj = PTBrushConfig.model_validate(merged)
+            cfg_obj = validate_config_dict(merged)
         except ValidationError as e:
-            return jsonify({"error": "配置校验失败", "details": e.errors()}), 400
+            return jsonify({"error": "配置校验失败", "details": _error_details(e)}), 400
 
         # 用「提交上来的原始站点键」校验（normalize 会把不存在的键直接过滤掉，那就查不出来了）：
         # 出现站点列表里没有的键，说明页面拿的是旧列表，直接拒绝而不是静默丢站点
@@ -611,7 +625,7 @@ def update_downloaders():
     try:
         payload = DownloadersPayload.model_validate(request.get_json(silent=True) or {})
     except ValidationError as e:
-        return jsonify({"error": "请求格式错误", "details": e.errors()}), 400
+        return jsonify({"error": "请求格式错误", "details": _error_details(e)}), 400
 
     items: list = []
     aliases: set = set()
@@ -708,7 +722,7 @@ def update_downloaders():
             logger.info("下载器别名迁移：" + "、".join(f"{k} → {v}" for k, v in alias_moves.items()))
         for w in site_warnings:
             logger.warning(w)
-        PTBrushConfig.model_validate(merged)
+        validate_config_dict(merged)
         atomic_write(merged)
         logger.info(
             "下载器列表已保存：" + (", ".join(d["alias"] for d in items) if items else "（空）")
@@ -768,7 +782,7 @@ def test_downloader():
     try:
         payload = TestDownloaderPayload.model_validate(request.get_json(silent=True) or {})
     except ValidationError as e:
-        return jsonify({"error": "请求格式错误", "details": e.errors()}), 400
+        return jsonify({"error": "请求格式错误", "details": _error_details(e)}), 400
 
     cfg = PTBrushConfig()
     # 测试的是哪个下载器：优先按别名取它的历史凭据，取不到就退回主下载器
@@ -860,7 +874,7 @@ def test_site():
     try:
         payload = TestSitePayload.model_validate(request.get_json(silent=True) or {})
     except ValidationError as e:
-        return jsonify({"error": "请求格式错误", "details": e.errors()}), 400
+        return jsonify({"error": "请求格式错误", "details": _error_details(e)}), 400
 
     # 敏感值（cookie/header.value）若为 *** 或空，则从老配置回退
     cfg = PTBrushConfig()

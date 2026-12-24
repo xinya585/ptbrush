@@ -14,7 +14,7 @@ import time
 import requests
 from flask import Blueprint, jsonify, request
 
-from config.config import COOKIECLOUD_TRIGGERS, PTBrushConfig, build_proxy_url
+from config.config import COOKIECLOUD_TRIGGERS, PTBrushConfig, build_proxy_url, validate_config_dict
 from ptsite.cookiecloud_sync import read_state
 from web.auth import is_login_required, login_required
 from web.config_io import atomic_write, read_raw
@@ -148,7 +148,7 @@ def update_proxy():
     raw = read_raw()
     raw["proxy"] = proxy
     try:
-        PTBrushConfig.model_validate(raw)
+        validate_config_dict(raw)
     except Exception as e:
         return jsonify({"error": f"配置校验失败：{e}"}), 400
     try:
@@ -172,7 +172,7 @@ def clear_proxy():
     raw = read_raw()
     removed = raw.pop("proxy", None) is not None
     try:
-        PTBrushConfig.model_validate(raw)
+        validate_config_dict(raw)
     except Exception as e:
         return jsonify({"error": f"配置校验失败：{e}"}), 400
     try:
@@ -260,7 +260,7 @@ def update_cookiecloud():
     }
 
     try:
-        PTBrushConfig.model_validate(raw)
+        validate_config_dict(raw)
     except Exception as e:
         return jsonify({"error": f"配置校验失败：{e}"}), 400
 
@@ -294,7 +294,7 @@ def clear_cookiecloud():
     raw = read_raw()
     removed = raw.pop("cookiecloud", None) is not None
     try:
-        PTBrushConfig.model_validate(raw)
+        validate_config_dict(raw)
     except Exception as e:
         return jsonify({"error": f"配置校验失败：{e}"}), 400
     try:
