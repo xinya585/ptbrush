@@ -56,11 +56,18 @@ SIZE_CELL_RE = re.compile(r"^(\d+(?:\.\d+)?)\s*(TiB|GiB|MiB|KiB|TB|GB|MB|KB|B)$"
 CELL_SPLIT_RE = re.compile(r"<td\b[^>]*>", re.I)
 
 SIZE_UNITS = {
+    # PT 站显示的 "GB" 其实是 1024 进制：NexusPHP 用 /1024/1024/1024 格式化，
+    # 只是把 GiB 写成了 GB（TTG 详情页同一个种子写 "23.22 GB (24,935,589,932 字节)"，
+    # 24,935,589,932 / 1024³ = 23.22，按 1000³ 算则是 24.94，对不上）。
+    # 这里以前按 1000 进制，于是列表页解析出的体积比真实值小 7.4%（GB）/4.9%（TB）：
+    # 体积上限判断偏松（105GiB 的种能过 100GiB 的闸）、站点体积配额统计偏低、
+    # qb 补齐时拿真实字节来比会误报「体积与站内不一致，可能只选了部分文件」。
+    # profile / gazelle / store / 前端的换算一律是 1024 进制，这里跟它们对齐。
     "B": 1,
-    "KB": 1000,
-    "MB": 1000 ** 2,
-    "GB": 1000 ** 3,
-    "TB": 1000 ** 4,
+    "KB": 1024,
+    "MB": 1024 ** 2,
+    "GB": 1024 ** 3,
+    "TB": 1024 ** 4,
     "KIB": 1024,
     "MIB": 1024 ** 2,
     "GIB": 1024 ** 3,
@@ -848,15 +855,9 @@ class NexusPhpSpider(BaseSiteSpider):
             value = float(m.group(1).replace(",", ""))
         except ValueError:
             return 0
+        # SIZE_UNITS 里 GB/TB/MB/KB 本来就按 1024 进制换算（站点是把 GiB 写成 GB），
+        # 不需要再在这里把 GB 改写成 GiB，两处各写一遍只会有一处忘了改
         unit = m.group(2).upper()
-        if unit == "TB":
-            unit = "TIB"
-        elif unit == "GB":
-            unit = "GIB"
-        elif unit == "MB":
-            unit = "MIB"
-        elif unit == "KB":
-            unit = "KIB"
         return int(value * SIZE_UNITS.get(unit, 1))
 
     def _detail_peers(self, body: str) -> tuple:

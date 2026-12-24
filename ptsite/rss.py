@@ -22,7 +22,9 @@ from ptsite.base import BaseSiteSpider, opt_number, strip_tags
 ID_RE = re.compile(r"(?:id|torrent_id|tid)=(\d+)", re.I)
 SIZE_RE = re.compile(r"^(\d+(?:\.\d+)?)\s*(TiB|GiB|MiB|KiB|TB|GB|MB|KB|B)$", re.I)
 SIZE_UNITS = {
-    "B": 1, "KB": 1000, "MB": 1000 ** 2, "GB": 1000 ** 3, "TB": 1000 ** 4,
+    # 同 nexusphp：PT 站/RSS 里写的 "GB" 是 1024 进制（NexusPHP 按 /1024 格式化，
+    # 只是标签写成 GB），按 1000 进制算会系统性低估 7.4%，体积闸与配额都跟着偏。
+    "B": 1, "KB": 1024, "MB": 1024 ** 2, "GB": 1024 ** 3, "TB": 1024 ** 4,
     "KIB": 1024, "MIB": 1024 ** 2, "GIB": 1024 ** 3, "TIB": 1024 ** 4,
 }
 
