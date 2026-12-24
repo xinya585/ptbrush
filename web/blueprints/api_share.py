@@ -178,7 +178,7 @@ def _call(
 ) -> dict:
     url = SHARE_API + path
     last_exc: Optional[Exception] = None
-    for attempt in range(2):  # workers.dev 偶发握手抖动，重试一次再报错
+    for attempt in range(2):  # 接口偶发握手抖动，重试一次再报错
         try:
             resp = requests.request(
                 method,
@@ -213,7 +213,7 @@ def _call(
 
 
 def _proxies() -> Optional[dict]:
-    """跟随系统设置里的全局代理，避免国内网络直接连 workers.dev 失败。"""
+    """跟随系统设置里的全局代理，避免国内网络直连广场接口失败。"""
     try:
         from config.config import PTBrushConfig, build_proxy_url
 
