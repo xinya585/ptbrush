@@ -8,7 +8,7 @@ from __future__ import annotations
 from typing import Any, Dict, List, Tuple
 
 from config.config import PROMOTION_META, PTBrushConfig, parse_size, validate_config_dict
-from web.config_io import atomic_write, read_raw
+from web.config_io import atomic_write, read_raw, with_config_lock
 from web.presets import PRESETS, saved_custom_presets
 from web.runtime import reschedule_brush, reschedule_check
 
@@ -334,6 +334,7 @@ def matching_preset_id(config: PTBrushConfig) -> str:
     return matches[0] if len(matches) == 1 else ""
 
 
+@with_config_lock
 def apply_preset(pack: Dict[str, Any]) -> Dict[str, Any]:
     current = PTBrushConfig()
     preview = preview_preset(pack, current)
@@ -360,3 +361,4 @@ def apply_preset(pack: Dict[str, Any]) -> Dict[str, Any]:
         "check_interval_applied": check_applied,
         "brush": _current_raw(PTBrushConfig()),
     }
+

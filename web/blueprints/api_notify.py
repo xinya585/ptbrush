@@ -23,7 +23,7 @@ from config.config import (
 from notify import clear_history, history, send_sample, send_test, status as notify_status
 from notify.core import invalidate_config_cache
 from web.auth import login_required
-from web.config_io import atomic_write, read_raw
+from web.config_io import atomic_write, read_raw, with_config_lock
 
 api_notify_bp = Blueprint("api_notify", __name__)
 
@@ -69,6 +69,7 @@ def get_notify():
 
 @api_notify_bp.route("/api/notify", methods=["PUT"])
 @login_required
+@with_config_lock
 def update_notify():
     body = request.get_json(silent=True) or {}
     raw_channels = body.get("channels")
@@ -170,3 +171,4 @@ def get_history():
 def clear_notify_history():
     clear_history()
     return jsonify({"ok": True, "message": "发送历史已清空"})
+

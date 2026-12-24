@@ -9,7 +9,6 @@
 """
 
 import re
-import sys
 import time
 
 import requests
@@ -17,10 +16,10 @@ from flask import Blueprint, jsonify, request
 from loguru import logger
 
 import update
-from config.config import PTBrushConfig, validate_config_dict
+from config.config import validate_config_dict
 from web import whatsnew
 from web.auth import login_required
-from web.config_io import atomic_write, read_raw
+from web.config_io import atomic_write, read_raw, with_config_lock
 
 api_update_bp = Blueprint("api_update", __name__)
 
@@ -159,6 +158,7 @@ def update_nodes():
 
 @api_update_bp.route("/api/update/node", methods=["POST"])
 @login_required
+@with_config_lock
 def update_node():
     body = request.get_json(silent=True) or {}
     key = str(body.get("node") or "").strip().lower()
@@ -181,4 +181,5 @@ def update_node():
     label = update.NODES[key]["label"]
     logger.info(f"下载节点已切换为 {label}（{key}）")
     return jsonify({"ok": True, "node": key, "message": f"下载节点已切换为「{label}」"})
+
 

@@ -17,7 +17,7 @@ from flask import Blueprint, jsonify, request
 from config.config import COOKIECLOUD_TRIGGERS, PTBrushConfig, build_proxy_url, validate_config_dict
 from ptsite.cookiecloud_sync import read_state
 from web.auth import is_login_required, login_required
-from web.config_io import atomic_write, read_raw
+from web.config_io import atomic_write, read_raw, with_config_lock
 from web.config_serializer import MASKED_SENTINEL
 from web.runtime import reschedule_cookiecloud
 
@@ -135,6 +135,7 @@ def get_security():
 
 @api_security_bp.route("/api/security/proxy", methods=["PUT"])
 @login_required
+@with_config_lock
 def update_proxy():
     body = request.get_json(silent=True) or {}
     old = read_raw().get("proxy") or {}
@@ -164,6 +165,7 @@ def update_proxy():
 
 @api_security_bp.route("/api/security/proxy", methods=["DELETE"])
 @login_required
+@with_config_lock
 def clear_proxy():
     """整段删除 [proxy]：关闭全局代理并清空地址/端口/账号密码。
 
@@ -232,6 +234,7 @@ def test_proxy():
 
 @api_security_bp.route("/api/security/cookiecloud", methods=["PUT"])
 @login_required
+@with_config_lock
 def update_cookiecloud():
     body = request.get_json(silent=True) or {}
     server = (body.get("server") or "").strip()
@@ -286,6 +289,7 @@ def update_cookiecloud():
 
 @api_security_bp.route("/api/security/cookiecloud", methods=["DELETE"])
 @login_required
+@with_config_lock
 def clear_cookiecloud():
     """整段删除 [cookiecloud]：服务器地址、UUID、密码一起清掉。
 
@@ -307,3 +311,4 @@ def clear_cookiecloud():
         "message": "CookieCloud 凭据已清除（已同步到站点的 cookie 保留）",
         "cookiecloud": _serialize_cookiecloud({}),
     })
+

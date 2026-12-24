@@ -8,7 +8,7 @@ from web.auth import (
     is_login_required,
     login_required,
 )
-from web.config_io import atomic_write, read_raw
+from web.config_io import atomic_write, read_raw, with_config_lock
 from web.config_schemas import ChangePasswordPayload, LoginPayload
 
 api_auth_bp = Blueprint("api_auth", __name__)
@@ -46,6 +46,7 @@ def logout():
 
 @api_auth_bp.route("/api/auth/change-password", methods=["POST"])
 @login_required
+@with_config_lock
 def change_password():
     try:
         payload = ChangePasswordPayload.model_validate(request.get_json(silent=True) or {})
@@ -66,3 +67,4 @@ def change_password():
         session.pop(SESSION_KEY, None)
         return jsonify({"ok": True, "message": "密码已更新，请重新登录", "require_relogin": True})
     return jsonify({"ok": True, "message": "已关闭 Web 登录", "require_relogin": False})
+
