@@ -4514,8 +4514,11 @@ def purge_old_records(days_keep_samples: int = 7, days_keep_daydl: int = 30,
         logger.warning(f"清理加种流水历史失败（跳过）: {e}")
     try:
         if days_keep_delrec > 0:
+            # 按 updated_time 判：退避窗口本身就是按「最近一次失败」算的，
+            # 一颗种子反复失败时 created_time 可能是几十天前，按它删会把
+            # 还在退避窗口里的记录清掉，下一轮又去烧站点请求。
             out["brushfailrecord"] = BrushFailRecord.delete().where(
-                BrushFailRecord.created_time < (now - timedelta(days=days_keep_delrec))
+                BrushFailRecord.updated_time < (now - timedelta(days=days_keep_delrec))
             ).execute()
     except Exception as e:  # noqa: BLE001
         logger.warning(f"清理加种失败记录历史失败（跳过）: {e}")
