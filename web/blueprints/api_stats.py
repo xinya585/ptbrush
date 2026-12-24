@@ -15,6 +15,27 @@ api_stats_bp = Blueprint("api_stats", __name__)
 STATUS_STALE_AFTER = timedelta(minutes=15)
 
 
+def _choose_baseline(today_rows, prev_row, snap):
+    """挑「今日增量」的基线：必须是**有流量**的快照，且不能是拿来当现状的那条。
+
+    站点账号页的快照每次刷新都存一条，刷新失败时也会存一条 upload=0 的空快照。
+    以前直接取「今天最早一条」，当天第一条正好是失败快照时（容器刚重启、站点短时
+    不可达都很常见），基线 upload 恒为 0，这一整天的今日上传/下载都会显示 0，
+    直到第二天才恢复正常。现在按「今天最早一条有流量的 → 今天之前最后一条」退。
+
+    参数都是带 id / upload 的对象（SiteUserData 行），snap 是当前展示的那条。
+    """
+    snap_id = getattr(snap, "id", None)
+    for row in today_rows or []:
+        if row is None or getattr(row, "id", None) == snap_id:
+            continue
+        if int(getattr(row, "upload", 0) or 0) > 0:
+            return row
+    if prev_row is not None and getattr(prev_row, "id", None) != snap_id:
+        return prev_row
+    return None
+
+
 def _empty_status():
     return {
         "upspeed": 0,
@@ -236,35 +257,20 @@ def get_brush_sites():
                     else:
                         stamp = good.updated_day[5:] + " " + good.updated_time
                     stale_note = "刷新失败，显示 {} 的数据".format(stamp)
-            base = (
+            # 今日增量的基线：今天最早一条有流量的快照，其次今天之前最后一条。
+            # 取当天第一条会被「当天第一次刷新失败」的空快照卡住，见 _choose_baseline 的说明。
+            today_rows = list(
                 SiteUserData.select()
                 .where((SiteUserData.domain == domain) & (SiteUserData.updated_day == today))
                 .order_by(SiteUserData.created_time.asc())
+            )
+            prev_row = (
+                SiteUserData.select()
+                .where((SiteUserData.domain == domain) & (SiteUserData.updated_day < today))
+                .order_by(SiteUserData.created_time.desc())
                 .first()
             )
-            # 今天只有一条快照时（或今天还没抓），基线用「今天之前最后一条」，避免今日增量恒为 0
-            if snap is not None and (base is None or base.id == snap.id):
-                base = (
-                    SiteUserData.select()
-                    .where((SiteUserData.domain == domain) & (SiteUserData.updated_day < today))
-                    .order_by(SiteUserData.created_time.desc())
-                    .first()
-                ) or base
-            # 昨天的快照可能是「没拿到流量」的那条（upload=0，比如刚接上 API 的馒头），
-            # 这种基线算出来永远是 0；退一步用今天最早一条有流量的快照当基线
-            if snap is not None and (base is None or not int(base.upload or 0)):
-                alt = (
-                    SiteUserData.select()
-                    .where(
-                        (SiteUserData.domain == domain)
-                        & (SiteUserData.updated_day == today)
-                        & (SiteUserData.upload > 0)
-                    )
-                    .order_by(SiteUserData.created_time.asc())
-                    .first()
-                )
-                if alt is not None and alt.id != snap.id:
-                    base = alt
+            base = _choose_baseline(today_rows, prev_row, snap)
             up = int(snap.upload or 0) if snap else 0
             dl = int(snap.download or 0) if snap else 0
             today_up = today_dl = 0

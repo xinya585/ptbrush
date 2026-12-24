@@ -237,15 +237,19 @@ def test_proxy():
 @with_config_lock
 def update_cookiecloud():
     body = request.get_json(silent=True) or {}
-    server = (body.get("server") or "").strip()
-    uuid = (body.get("uuid") or "").strip()
-    password = (body.get("password") or "").strip()
+    raw = read_raw()
+    old = raw.get("cookiecloud") or {}
+
+    # 请求里没带的键沿用旧值。这条接口也用于「只改同步间隔」「只勾触发条件」这类局部提交，
+    # 以前无条件从 body 取 server/uuid/password，没带的就成了空串 → 服务器地址和 UUID 被一起
+    # 抹掉，自动同步此后每轮只报「还没填 UUID」，站点 cookie 再也不会自动更新。
+    server = (str(body["server"]).strip() if "server" in body else str(old.get("server") or "").strip())
+    uuid = (str(body["uuid"]).strip() if "uuid" in body else str(old.get("uuid") or "").strip())
+    password = (str(body["password"] or "").strip() if "password" in body else (old.get("password", "") or ""))
 
     if server and not server.startswith(("http://", "https://")):
         return jsonify({"error": "CookieCloud 地址必须以 http:// 或 https:// 开头"}), 400
 
-    raw = read_raw()
-    old = raw.get("cookiecloud") or {}
     # 只有显式回传 *** 才表示“沿用旧密码”；空字符串是用户清空了输入框，应当真正清除。
     if password == MASKED_SENTINEL:
         password = old.get("password", "") or ""

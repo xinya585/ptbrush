@@ -663,8 +663,10 @@ def sites_test():
     base = None
     if old_key:
         for item in list_sites_raw():
-            domain = site_domain_of(item.get("base_url") or (item.get("options") or {}).get("rss_url") or "")
-            if domain == old_key or str(item.get("name") or "") == old_key:
+            # 必须和 upsert / 删除一样按「显式 domain 优先」的规则比键：
+            # 站点配了 domain 且和 base_url 推导结果不一致时，按 base_url 比会找不到原站点，
+            # 掩码 cookie（***）就没法还原本地保存的那份，测试结果会被误判成“Cookie 无效”。
+            if _raw_domain(item) == old_key or str(item.get("name") or "") == old_key:
                 base = item
                 break
     try:
