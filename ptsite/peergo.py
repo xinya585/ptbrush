@@ -273,7 +273,7 @@ class PeerGoSpider(BaseSiteSpider):
                     logger.warning(f"[{self.site_name}] 种子解析失败，跳过（id={tid}）：{e}")
             if not fresh:
                 return
-            total = int(data.get("total") or 0)
+            total = self._int(data.get("total"))
             if total and page * self.PAGE_SIZE >= total:
                 return
             sleep(1.5)

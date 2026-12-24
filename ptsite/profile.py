@@ -237,6 +237,21 @@ def human_bytes(value) -> str:
     return f"{int(n)} B"
 
 
+def _count(value) -> int:
+    """做种/下载数转整数：接口偶尔给「1,234」「12 个」「12.0」这类写法。
+
+    以前直接 int(data.get("seeding") or 0)，站点把计数写成带千分位或带小数点的字符串时
+    ValueError 会顺着 _mteam_result 抛出去，整次账号抓取被判失败，站点卡片一直显示未获取。
+    """
+    if isinstance(value, bool):
+        return 0
+    if isinstance(value, (int, float)):
+        return max(0, int(value))
+    text = str(value or "").strip().replace(",", "").replace("，", "")
+    m = re.match(r"^(\d+)", text)
+    return int(m.group(1)) if m else 0
+
+
 def _clean(value: Optional[str]) -> str:
     if not value:
         return ""
@@ -438,8 +453,8 @@ def _mteam_result(data: Dict, note: str = "") -> Dict:
         "uploaded": up,
         "downloaded": down,
         "ratio": f"{ratio}" if ratio not in (None, "") else "",
-        "seeding": int(data.get("seeding") or 0),
-        "leeching": int(data.get("leeching") or 0),
+        "seeding": _count(data.get("seeding")),
+        "leeching": _count(data.get("leeching")),
     }
 
 
