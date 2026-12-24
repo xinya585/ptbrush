@@ -65,7 +65,8 @@ function emptySite() {
         public: false,
         note: '',
         user_agent: '',
-        timeout: 15,
+        // 超时（秒）：0 = 不限制；未填时后端按 30 秒走，新建表单也用 30 对齐
+        timeout: 30,
         // 填了 RSS 地址时，默认用它当种子来源；详情页核对默认打开
         rss_fetch: true,
         rss_detail_check: true,

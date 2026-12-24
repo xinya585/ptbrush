@@ -35,7 +35,18 @@ class RssSpider(BaseSiteSpider):
         opts = self.options
         single = opts.get("rss_url") or ""
         multi = opts.get("rss_urls") or []
-        self.rss_urls: List[str] = [u for u in ([single] if single else []) + list(multi) if u]
+        # rss_urls 是手写 TOML / 套餐文件里的自由项，写成单个字符串时
+        # list("http://…") 会把它拆成几百个单字符「地址」，每个都当 RSS 去请求，
+        # 日志刷满请求失败、这一站永远抓不到种。这里统一按「一条或多条」归一。
+        if isinstance(multi, str):
+            multi = [multi]
+        urls: List[str] = []
+        if isinstance(single, str) and single.strip():
+            urls.append(single.strip())
+        for item_url in multi if isinstance(multi, (list, tuple)) else []:
+            if isinstance(item_url, str) and item_url.strip():
+                urls.append(item_url.strip())
+        self.rss_urls: List[str] = urls
         if not self.rss_urls:
             raise ValueError(f"[{self.site_name}] rss 适配器需要在 options 里填 rss_url")
         self.default_free_hours = max(

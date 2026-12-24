@@ -170,7 +170,9 @@ def _serialize_sites(sites) -> list:
                 "save_path": getattr(site, "save_path", "") or "",
                 "api_key": mask(getattr(site, "api_key", "") or ""),
                 "user_agent": options.get("user_agent") or "",
-                "timeout": options.get("timeout", 15),
+                # 未填时按运行时的真实默认值显示：BaseSiteSpider 用的是 30 秒
+                # （这里以前写 15，站点页的新建表单也是 15，和实际请求超时对不上）
+                "timeout": options.get("timeout", 30),
             }
         )
     return result

@@ -105,6 +105,14 @@ def _site_payload(site, snapshot=None, statistic=None) -> dict:
     _upload_limit = getattr(site, "upload_limit", None)
     upload_limit = 100.0 if _upload_limit is None else float(_upload_limit)
 
+    # 超时：没配这项时回运行时的真实默认值（BaseSiteSpider 用 30 秒）。
+    # 以前回 0，站点卡片上写着「超时 0 = 不限制」，实际请求却在 30 秒后超时。
+    # options 是自由字典，写错值不能把整个列表打成 500，退回默认值即可。
+    try:
+        timeout_value = int(options["timeout"]) if options.get("timeout") is not None else 30
+    except (TypeError, ValueError):
+        timeout_value = 30
+
     return {
         # ---- 配置 ----
         "domain": domain,
@@ -126,7 +134,8 @@ def _site_payload(site, snapshot=None, statistic=None) -> dict:
         "save_path": site.save_path or "",
         "upload_limit": upload_limit,
         "user_agent": options.get("user_agent") or "",
-        "timeout": int(options.get("timeout") or 0),
+        # 见上面的 timeout_value：未配置 = 运行时的 30 秒，不是 0
+        "timeout": timeout_value,
         "request_interval": float(options.get("request_interval") or 0),
         "pages": int(options.get("pages") or 0),
         # RSS 抓种：填了 rss_url 时默认用 RSS 当种子来源，cookie 只用来核对详情
