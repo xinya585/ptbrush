@@ -385,6 +385,35 @@ def _persist(qb_hash: str, site_name: str, torrent_id: str, name: str,
 
 
 # --------------------------------------------------------------- 主流程
+# 旧版本里「站点没配限速」的默认间隔是 3 秒；配置模型后来把默认改成了 0（不限速），
+# 所以这个常量只用来识别「还是旧默认值」的站点，不能再拿它当兜底默认值用。
+LEGACY_DEFAULT_LIMIT = 3.0
+# 手动同步时压到的间隔（秒）
+MANUAL_SYNC_LIMIT = 1.0
+
+
+def _loosen_default_limit(spider) -> None:
+    """手动同步的提速：把「还是旧默认 3 秒」的站点压到 1 秒。
+
+    只动 3 秒这一种情况：
+    - 0 表示站点没配限速（配置默认就是 0），压不压都一样，别去改；
+    - 1 / 2 秒是用户自己设的、比同步提速更严格的间隔，必须尊重，不能借着
+      「手动点的一次性动作」把用户的站点限速设置悄悄放宽。
+    """
+    if spider is None:
+        return
+    try:
+        current = float(getattr(spider, "limit_seconds", 0) or 0)
+    except (TypeError, ValueError):
+        return
+    if current != LEGACY_DEFAULT_LIMIT:
+        return
+    try:
+        spider.limit_seconds = MANUAL_SYNC_LIMIT
+    except Exception as e:  # noqa: BLE001
+        logger.debug(f"调整同步间隔失败（保持原值）: {e}")
+
+
 def _free_end_for(detail: Optional[Dict[str, Any]], now: datetime) -> Tuple[datetime, str]:
     """按详情页结果给免费截止时间；返回 (时间, 依据说明)。"""
     if not detail:
@@ -449,15 +478,7 @@ def sync_unknown_torrents(apply: bool = True, limit: int = MAX_ITEMS,
             fetchers[key] = None
             return None
         fetchers[key] = fetcher
-        # 同步是用户手动点的一次性动作，把默认 3 秒间隔压到 1 秒；
-        # 站点自己配了更严格的限速（>3 秒）就照旧，不去突破用户的设置
-        spider = getattr(fetcher, "_spider", None)
-        try:
-            current = float(getattr(spider, "limit_seconds", 3) or 0)
-            if 0 < current <= 3:
-                spider.limit_seconds = 1.0
-        except Exception:  # noqa: BLE001
-            pass
+        _loosen_default_limit(getattr(fetcher, "_spider", None))
         return fetcher
 
     try:

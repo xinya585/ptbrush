@@ -138,7 +138,7 @@ def purge_backups(keep_days: int = BACKUP_KEEP_DAYS, min_keep: int = BACKUP_MIN_
     if not folder.exists():
         return {"files": 0, "mb": 0.0}
     files = sorted((p for p in folder.glob("*.zip") if _is_file(p)),
-                   key=lambda p: p.stat().st_mtime, reverse=True)
+                   key=_mtime, reverse=True)
     freed, count = 0, 0
     for p in files[min_keep:]:
         if _older_than(p, keep_days):
@@ -155,7 +155,7 @@ def purge_snapshots(keep: int = SNAPSHOT_KEEP) -> Dict[str, float]:
     if not folder.exists():
         return {"files": 0, "mb": 0.0}
     files = sorted((p for p in folder.glob("*.json") if _is_file(p)),
-                   key=lambda p: p.stat().st_mtime, reverse=True)
+                   key=_mtime, reverse=True)
     freed, count = 0, 0
     for p in files[keep:]:
         size = _unlink(p)
