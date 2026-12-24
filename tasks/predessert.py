@@ -14,7 +14,9 @@
 """
 import json
 import shutil
+import threading
 import time
+import uuid
 import zipfile
 from datetime import datetime
 from pathlib import Path
@@ -54,18 +56,26 @@ def _norm_domain(value) -> str:
 def _download(dest: Path, timeout: int = 60) -> int:
     """下载库压缩包；返回字节数（失败抛异常，由调用方兜底）。"""
     dest.parent.mkdir(parents=True, exist_ok=True)
-    tmp = dest.with_suffix(".part")
-    with requests.get(LIB_URL, timeout=timeout, stream=True, allow_redirects=True) as resp:
-        resp.raise_for_status()
-        with open(tmp, "wb") as fh:
-            for chunk in resp.iter_content(chunk_size=256 * 1024):
-                if chunk:
-                    fh.write(chunk)
-    size = tmp.stat().st_size
-    if size < 2 * 1024 * 1024:
-        raise ValueError(f"下载内容过小（{size} 字节），可能不是有效的压缩包")
-    tmp.replace(dest)
-    return size
+    # 下载中的临时文件带上线程/随机后缀：两个下载同时写同一个 .part 会互相截断
+    tmp = dest.with_name(f"{dest.name}.part.{uuid.uuid4().hex[:8]}")
+    try:
+        with requests.get(LIB_URL, timeout=timeout, stream=True, allow_redirects=True) as resp:
+            resp.raise_for_status()
+            with open(tmp, "wb") as fh:
+                for chunk in resp.iter_content(chunk_size=256 * 1024):
+                    if chunk:
+                        fh.write(chunk)
+        size = tmp.stat().st_size
+        if size < 2 * 1024 * 1024:
+            raise ValueError(f"下载内容过小（{size} 字节），可能不是有效的压缩包")
+        tmp.replace(dest)
+        return size
+    finally:
+        if tmp.exists():
+            try:
+                tmp.unlink()
+            except OSError:
+                pass
 
 
 def _extract(zip_path: Path, dest: Path) -> None:
@@ -73,26 +83,50 @@ def _extract(zip_path: Path, dest: Path) -> None:
 
     先解到 tmp、再整体换掉 dest：以前是先 rmtree(dest) 再解压，压缩包坏了或磁盘满了
     就会把现有的图标库和适配快照一起清空，等于一次失败把上一次的成果也丢了。
+    换目录时先把旧的改名挪开、失败再挪回来，任何时刻 dest 都不会「不存在」。
     """
-    tmp = dest.parent / "_extract_tmp"
-    if tmp.exists():
-        shutil.rmtree(tmp, ignore_errors=True)
-    tmp.mkdir(parents=True, exist_ok=True)
+    base = dest.parent
+    tag = uuid.uuid4().hex[:8]
+    # 上一次跑挂掉留下的半成品目录，顺手清掉（不然后面会一直叠着）
+    for stale in base.glob("_extract_*"):
+        shutil.rmtree(stale, ignore_errors=True)
+    tmp = base / f"_extract_tmp-{tag}"
     with zipfile.ZipFile(zip_path) as zf:
-        zf.extractall(tmp)
+        # 先开包再建目录：包本身是坏的时候，不该在 data/predessert 里留下一个空目录
+        tmp.mkdir(parents=True, exist_ok=True)
+        try:
+            # extractall 自己会剥掉绝对路径和 ".."，不会写出 tmp 之外
+            zf.extractall(tmp)
+        except Exception:
+            shutil.rmtree(tmp, ignore_errors=True)
+            raise
     roots = list(tmp.iterdir())
     src = roots[0] if len(roots) == 1 and roots[0].is_dir() else tmp
 
-    staging = dest.parent / "_extract_new"
-    if staging.exists():
-        shutil.rmtree(staging, ignore_errors=True)
+    staging = base / f"_extract_new-{tag}"
     staging.mkdir(parents=True, exist_ok=True)
     for item in src.iterdir():
         shutil.move(str(item), str(staging / item.name))
 
+    old = base / f"_extract_old-{tag}"
+    moved_aside = False
     if dest.exists():
-        shutil.rmtree(dest, ignore_errors=True)
-    staging.replace(dest)
+        try:
+            dest.rename(old)
+            moved_aside = True
+        except OSError:
+            # 改名失败（被占用之类）就退回原来的做法
+            shutil.rmtree(dest, ignore_errors=True)
+    try:
+        staging.replace(dest)
+    except OSError:
+        if moved_aside and not dest.exists():
+            try:
+                old.rename(dest)
+            except OSError as e:
+                logger.warning(f"[pre-dessert-sites] 回滚旧站点库失败：{e}")
+        raise
+    shutil.rmtree(old, ignore_errors=True)
     shutil.rmtree(tmp, ignore_errors=True)
 
 
@@ -317,7 +351,33 @@ def read_report() -> dict:
         return {}
 
 
+_UPDATE_LOCK = threading.Lock()
+
+
 def update_library(reason: str = "计划任务") -> dict:
+    """站点库更新的唯一入口：计划任务 / 启动首次同步 / 手动「立即更新」都走这里。
+
+    三个入口共用 data/predessert 下的 main.zip 和解压目录，同一进程里并发跑会互相
+    删掉对方正在解压或正在读的目录（表现为图标库忽然变空、报告写着解压失败）。
+    所以这里用非阻塞锁：撞上了就直接返回「正在更新」，不排队也不覆盖对方的报告。
+    """
+    if not _UPDATE_LOCK.acquire(blocking=False):
+        logger.info(f"[pre-dessert-sites] 已有一次更新在进行，本次跳过（{reason}）")
+        return {
+            "time": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+            "reason": reason,
+            "ok": False,
+            "busy": True,
+            "message": "已经有一次站点库更新在进行，本次跳过，稍后看结果即可",
+            "seconds": 0,
+        }
+    try:
+        return _do_update(reason)
+    finally:
+        _UPDATE_LOCK.release()
+
+
+def _do_update(reason: str) -> dict:
     """下载 → 解压 → 同步图标 → 对比适配 → 写报告。整个流程失败不影响刷流。"""
     started = time.time()
     DATA_DIR.mkdir(parents=True, exist_ok=True)
@@ -335,11 +395,14 @@ def update_library(reason: str = "计划任务") -> dict:
         report["zip_bytes"] = size
 
         # 解压后立刻删包：不再让 26MB 的 main.zip 常驻，需要时会自动重下
-        _extract(zip_path, REPO_DIR)
         try:
-            zip_path.unlink()
-        except OSError:
-            pass
+            _extract(zip_path, REPO_DIR)
+        finally:
+            # 解压失败（包是坏的）也要把包删掉，否则 26MB 会一直躺到下次成功为止
+            try:
+                zip_path.unlink()
+            except OSError:
+                pass
 
         site_map = _site_map(REPO_DIR)
         used = _used_sites()

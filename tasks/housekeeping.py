@@ -32,8 +32,8 @@ POSTER_MAX_MB = 200
 # 备份包（backups/*.zip）：14 天过期，但至少留最新一份，避免用户一份备份都没有
 BACKUP_KEEP_DAYS = 14
 BACKUP_MIN_KEEP = 1
-# 站点库快照（predessert/snapshots/*.json）：留最近 10 份
-SNAPSHOT_KEEP = 10
+# 站点库快照（predessert/snapshots/*.json）：每站一份、同步时原地覆盖，
+# 所以按「只清已删除站点」处理，不设份数上限（见 purge_snapshots）
 # SQLite WAL：超过这个体积就做一次 TRUNCATE 检查点
 WAL_TRIGGER_MB = 32
 
@@ -149,15 +149,31 @@ def purge_backups(keep_days: int = BACKUP_KEEP_DAYS, min_keep: int = BACKUP_MIN_
     return {"files": count, "mb": _mb(freed)}
 
 
-def purge_snapshots(keep: int = SNAPSHOT_KEEP) -> Dict[str, float]:
-    """站点库快照只留最近 N 份（单份 10KB 级，属于防目录无限长）。"""
+def purge_snapshots() -> Dict[str, float]:
+    """站点库快照只清「已经不在配置里的站点」。
+
+    这里的快照是「每站一份、每次同步原地覆盖」（predessert._sync_adapters 写
+    snapshots/<域名>.json），历史版本并不留多份。以前按「留最近 10 份」删，
+    用了 10 个以上站点的用户会被删掉一部分站的比对基线，下次同步时没有旧版可比，
+    适配规则明明变了也报「无变化」——等于静默失去变更提醒。所以改成按站点列表清理：
+    站点删掉后快照才会被回收，配置读不到就一个都不删。
+    """
     folder = data_dir() / "predessert" / "snapshots"
     if not folder.exists():
         return {"files": 0, "mb": 0.0}
-    files = sorted((p for p in folder.glob("*.json") if _is_file(p)),
-                   key=_mtime, reverse=True)
+    try:
+        from config.config import PTBrushConfig, site_key
+
+        used = {site_key(s) for s in (PTBrushConfig().sites or []) if site_key(s)}
+    except Exception as e:  # noqa: BLE001
+        logger.warning(f"站点库快照清理跳过（读不到站点配置）：{e}")
+        return {"files": 0, "mb": 0.0}
+    if not used:
+        return {"files": 0, "mb": 0.0}
     freed, count = 0, 0
-    for p in files[keep:]:
+    for p in folder.glob("*.json"):
+        if p.stem in used or not _is_file(p):
+            continue
         size = _unlink(p)
         if size:
             freed += size
