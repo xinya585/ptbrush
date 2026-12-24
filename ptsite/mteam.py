@@ -284,7 +284,10 @@ class MTeamSpider(BaseSiteSpider):
             if free_end_time is None:
                 logger.warning(f"mt 免费结束时间格式认不出（id={tid}：{raw[:32]!r}），按默认时长估算")
         if free_end_time is None:
-            if fallback_hours:
+            # 免费 / 2X免费 却拿不到（或认不出）结束时间：一律按站点配置的默认时长估算，
+            # 绝不能退回下面那条「按 7 天永久免费」——那等于替站点担保这颗种能白下 7 天，
+            # 免费其实早就结束的话，多下的每一个字节都记进下载量、白烧分享率。
+            if fallback_hours or promotion in ("free", "free_2x"):
                 free_end_time = datetime.now() + timedelta(hours=self.default_free_hours)
             else:
                 free_end_time = datetime.now() + timedelta(days=7)
