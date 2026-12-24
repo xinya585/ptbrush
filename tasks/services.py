@@ -1900,14 +1900,19 @@ class QBTorrentService():
         return None
 
     @staticmethod
-    def _set_day_promo(hash_value, site_name, is_free):
+    def _set_day_promo(hash_value, site_name, is_free, last_size=None):
         """把某个种子今天的促销状态记进下载流水表，后面按它把流量分到免费/计费桶。"""
         try:
             today = datetime.now().strftime("%Y-%m-%d")
             row = TorrentDayDl.get_or_none(hash=hash_value, day=today)
             if row is None:
+                # 这里新建行时必须把「当前已下载量」当基线（与 _track_day_download 一致）：
+                # 留 0 的话，下一分钟的采样会把这颗种子从加种至今的全部下载量都算成今天的增量，
+                # 仪表盘「今日免费下载」和日报就会凭空多出几十上百 GB。
+                size = max(0, int(last_size or 0))
                 TorrentDayDl.create(
                     hash=hash_value, day=today, site=str(site_name or ""), is_free=bool(is_free),
+                    base_size=size, last_size=size,
                 )
             elif bool(row.is_free) != bool(is_free):
                 row.is_free = bool(is_free)
@@ -1984,6 +1989,7 @@ class QBTorrentService():
                 self._set_day_promo(
                     torrent.hash, torrent.site,
                     keep_this_site or promo in allowed_site,
+                    int(getattr(torrent, "dl_total_size", 0) or 0),
                 )
                 if keep_this_site or promo in allowed_site:
                     continue
