@@ -425,13 +425,17 @@ def sync_unknown_torrents(apply: bool = True, limit: int = MAX_ITEMS,
     try:
         known = {str(row.hash) for row in SeedMeta.select(SeedMeta.hash)}
     except Exception as e:  # noqa: BLE001
-        logger.warning(f"读取已有 hash 映射失败：{e}")
+        # 读不到已有映射时不能当成「一颗都不认识」继续跑：那样会把分类里所有种子
+        # 当成新种子重新认站点、重写免费截止时间，等于把已有的 H&R/免费期信息洗掉
+        logger.error(f"读取已有 hash 映射失败，本轮同步中止：{e}")
+        return {"ok": False, "error": f"读取已有种子映射失败：{str(e)[:120]}", "items": []}
 
     fetchers: Dict[str, TorrentFetch] = {}
     items: List[Dict[str, Any]] = []
     seen = set()
     total = 0
     recognized = 0
+    truncated = 0
     error = ""
 
     def fetcher_of(row: Dict[str, Any]) -> Optional[TorrentFetch]:
@@ -478,6 +482,7 @@ def sync_unknown_torrents(apply: bool = True, limit: int = MAX_ITEMS,
                     continue
                 seen.add(qb_hash)
                 if len(items) >= limit:
+                    truncated += 1
                     continue
 
                 name = str(info.get("name") or "").split("__meta.")[0]
@@ -641,6 +646,7 @@ def sync_unknown_torrents(apply: bool = True, limit: int = MAX_ITEMS,
     logger.info(
         f"qB 种子同步：分类内 {total} 颗，已识别 {recognized}，"
         f"新识别 {ready}（写入 {applied}），站点未配置/无 ID {blocked}，失败 {failed}"
+        + (f"，本轮上限 {limit} 颗，还剩 {truncated} 颗下轮再同步" if truncated else "")
     )
     return {
         "ok": not error,
@@ -653,6 +659,7 @@ def sync_unknown_torrents(apply: bool = True, limit: int = MAX_ITEMS,
         "ready": ready,
         "blocked": blocked,
         "failed": failed,
+        "truncated": truncated,
         "elapsed": round(time.time() - started, 1),
         "items": items,
     }

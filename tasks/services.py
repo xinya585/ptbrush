@@ -1306,7 +1306,9 @@ class QBTorrentService():
         if minutes <= 0 or threshold_mbps <= 0:
             return 0
         window = minutes * 60
-        hr_keys = self._hit_and_run_keys()
+        hr_keys = self._hr_keys_or_skip("低速删种")
+        if hr_keys is None:
+            return 0
         keep = self._keep_tokens()
         if not self._in_delete_window():
             logger.info(
@@ -1414,7 +1416,9 @@ class QBTorrentService():
             _SLOW_UP_SINCE.clear()
             return 0
         window = minutes * 60
-        hr_keys = self._hit_and_run_keys()
+        hr_keys = self._hr_keys_or_skip("低速上传清理")
+        if hr_keys is None:
+            return 0
         keep = self._keep_tokens()
         if not self._in_delete_window():
             logger.info("当前不在删种时间窗，本轮跳过低速上传清理")
@@ -1485,7 +1489,9 @@ class QBTorrentService():
         # 截止时间戳：免费结束前 N 分钟
         expire_timestamp = current_timestamp + minutes * 60
         # H&R 种子不能按这个逻辑删，否则会吃站点的 H&R 处罚
-        hr_keys = self._hit_and_run_keys()
+        hr_keys = self._hr_keys_or_skip("免费到期删种")
+        if hr_keys is None:
+            return 0
         keep = self._keep_tokens()
         for qb in self._qbs:
             for torrent in qb.torrents:
@@ -1734,6 +1740,9 @@ class QBTorrentService():
 
         返回 dict 也能直接当 set 用（`key in hr_keys` 行为不变），只是多带了小时数，
         彩虹岛的 5day 种才不会被 72 小时规则提前删掉。
+
+        注意：读库失败时返回空集合是「fail-open」——删种规则会以为这批里没有 H&R 种。
+        自动删种路径请改用 `_hr_keys_or_skip()`，读不到就整条规则不删。
         """
         try:
             rows = TorrentDB.select().where(TorrentDB.hit_and_run == True)  # noqa: E712
@@ -1744,6 +1753,25 @@ class QBTorrentService():
         except Exception as e:
             logger.warning(f"读取 H&R 标记失败: {e}")
             return {}
+
+    def _hit_and_run_keys_strict(self) -> Dict[tuple, float]:
+        """严格版：读失败直接抛异常，绝不把「读不到」当成「没有 H&R 种」。"""
+        rows = TorrentDB.select().where(TorrentDB.hit_and_run == True)  # noqa: E712
+        return {
+            (r.site, str(r.torrent_id)): float(r.hit_and_run_hours or 0)
+            for r in rows
+        }
+
+    def _hr_keys_or_skip(self, rule: str) -> Optional[Dict[tuple, float]]:
+        """自动删种前取 H&R 名单；读不到就返回 None，让调用方整条规则跳过。
+
+        删错 H&R 种会被站点记处罚，比这一轮少删几颗严重得多，所以这里一律 fail-closed。
+        """
+        try:
+            return self._hit_and_run_keys_strict()
+        except Exception as e:
+            logger.warning(f"{rule}：读取 H&R 标记失败，本轮跳过该规则（不删任何种子）: {e}")
+            return None
 
     @staticmethod
     def _rule_of_reason(reason: str) -> str:
@@ -1978,7 +2006,9 @@ class QBTorrentService():
         if not enabled:
             logger.info("条件删种全部为 0（未启用），跳过本次")
             return 0
-        hr_keys = self._hit_and_run_keys()
+        hr_keys = self._hr_keys_or_skip("条件删种")
+        if hr_keys is None:
+            return 0
         keep = self._keep_tokens()
         if not self._in_delete_window():
             logger.info("当前不在删种时间窗，本轮跳过条件删种")
@@ -2171,7 +2201,9 @@ class QBTorrentService():
         if not self._in_delete_window():
             logger.info("当前不在删种时间窗，本轮跳过黑车/慢车清理")
             return 0
-        hr_keys = self._hit_and_run_keys()
+        hr_keys = self._hr_keys_or_skip("黑车/慢车清理")
+        if hr_keys is None:
+            return 0
         keep = self._keep_tokens()
         now = time.time()
         count = 0
@@ -2254,7 +2286,9 @@ class QBTorrentService():
         if not self._in_delete_window():
             logger.info("当前不在删种时间窗，本轮跳过添加超时清理")
             return 0
-        hr_keys = self._hit_and_run_keys()
+        hr_keys = self._hr_keys_or_skip("添加超时清理")
+        if hr_keys is None:
+            return 0
         keep = self._keep_tokens()
         limit = hours * 3600
         count = 0
@@ -3642,14 +3676,15 @@ class BrushService():
             try:
                 if not re.search(cfg.include, name, re.I):
                     return False, "不符合包含规则"
-            except re.error:
-                pass
+            except re.error as e:
+                # 正则写错时按不限制处理，但不能一声不响：否则用户以为「包含规则」在生效
+                logger.warning(f"包含规则不是合法正则（{cfg.include!r}），本轮跳过它: {e}")
         if cfg.exclude:
             try:
                 if re.search(cfg.exclude, name, re.I):
                     return False, "命中排除规则"
-            except re.error:
-                pass
+            except re.error as e:
+                logger.warning(f"排除规则不是合法正则（{cfg.exclude!r}），本轮跳过它: {e}")
         size_range = self._num_range(cfg.size)
         if size_range:
             gb = float(getattr(row, "size", 0) or 0) / 1024 ** 3

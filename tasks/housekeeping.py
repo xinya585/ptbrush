@@ -49,6 +49,22 @@ def _older_than(path: Path, days: int) -> bool:
         return False
 
 
+def _mtime(path: Path) -> float:
+    """取修改时间；文件刚好被别的进程删掉/换掉时给 0，别让整轮清理因为一行排序崩掉。"""
+    try:
+        return path.stat().st_mtime
+    except OSError:
+        return 0.0
+
+
+def _is_file(path: Path) -> bool:
+    """glob 出来的路径可能刚好被别的进程删掉，is_file() 会抛 OSError，这里统一吞掉。"""
+    try:
+        return path.is_file()
+    except OSError:
+        return False
+
+
 def _unlink(path: Path) -> int:
     """删一个文件，返回释放的字节数；失败只记日志不抛，别让一个坏文件挡住整轮清理。"""
     try:
@@ -64,7 +80,7 @@ def purge_logs(keep_days: int = LOG_KEEP_DAYS) -> Dict[str, float]:
     """清掉过期的轮转日志；正在写的 ptbrush.log 永远不动。"""
     freed, count = 0, 0
     for p in data_dir().glob("ptbrush*.log*"):
-        if p.name == "ptbrush.log" or not p.is_file():
+        if p.name == "ptbrush.log" or not _is_file(p):
             continue
         if _older_than(p, keep_days):
             size = _unlink(p)
@@ -79,7 +95,7 @@ def purge_poster_cache(keep_days: int = POSTER_KEEP_DAYS, max_mb: int = POSTER_M
     folder = data_dir() / "cache" / "poster"
     if not folder.exists():
         return {"files": 0, "mb": 0.0}
-    files = [p for p in folder.glob("*.img") if p.is_file()]
+    files = [p for p in folder.glob("*.img") if _is_file(p)]
     freed, count = 0, 0
     alive = []
     for p in files:
@@ -91,17 +107,28 @@ def purge_poster_cache(keep_days: int = POSTER_KEEP_DAYS, max_mb: int = POSTER_M
         else:
             alive.append(p)
 
-    total = sum(p.stat().st_size for p in alive if p.exists())
+    total = 0
+    for p in alive:
+        try:
+            total += p.stat().st_size
+        except OSError:
+            continue
     if total > max_mb * 1024 * 1024:
-        alive.sort(key=lambda p: p.stat().st_mtime)
+        alive.sort(key=_mtime)
+        limit = max_mb * 1024 * 1024
         for p in alive:
-            if total <= max_mb * 1024 * 1024:
+            if total <= limit:
                 break
-            size = _unlink(p)
+            try:
+                size = p.stat().st_size
+            except OSError:
+                continue
+            _unlink(p)
+            if p.exists():      # 删失败就别把 total 算掉，否则会多删后面的文件
+                continue
             total -= size
-            if size:
-                freed += size
-                count += 1
+            freed += size
+            count += 1
     return {"files": count, "mb": _mb(freed)}
 
 
@@ -110,7 +137,7 @@ def purge_backups(keep_days: int = BACKUP_KEEP_DAYS, min_keep: int = BACKUP_MIN_
     folder = data_dir() / "backups"
     if not folder.exists():
         return {"files": 0, "mb": 0.0}
-    files = sorted((p for p in folder.glob("*.zip") if p.is_file()),
+    files = sorted((p for p in folder.glob("*.zip") if _is_file(p)),
                    key=lambda p: p.stat().st_mtime, reverse=True)
     freed, count = 0, 0
     for p in files[min_keep:]:
@@ -127,7 +154,7 @@ def purge_snapshots(keep: int = SNAPSHOT_KEEP) -> Dict[str, float]:
     folder = data_dir() / "predessert" / "snapshots"
     if not folder.exists():
         return {"files": 0, "mb": 0.0}
-    files = sorted((p for p in folder.glob("*.json") if p.is_file()),
+    files = sorted((p for p in folder.glob("*.json") if _is_file(p)),
                    key=lambda p: p.stat().st_mtime, reverse=True)
     freed, count = 0, 0
     for p in files[keep:]:
@@ -154,19 +181,31 @@ def checkpoint_wal(trigger_mb: int = WAL_TRIGGER_MB) -> bool:
 def purge_stale_files() -> Dict[str, Dict[str, float]]:
     """每日清理入口：日志 / 海报缓存 / 备份包 / 站点库快照 + WAL 检查点。"""
     started = datetime.now()
+
+    def _one(name, fn):
+        # 单项失败（权限、文件被别人换掉…）不许拖累其余几项，也不许连 WAL 都不截
+        try:
+            return fn()
+        except Exception as e:  # noqa: BLE001
+            logger.warning(f"磁盘清理：{name} 这一项失败，其余照常: {e}")
+            return {"files": 0, "mb": 0.0, "error": str(e)}
+
     result = {
-        "logs": purge_logs(),
-        "poster_cache": purge_poster_cache(),
-        "backups": purge_backups(),
-        "snapshots": purge_snapshots(),
+        "logs": _one("日志", purge_logs),
+        "poster_cache": _one("海报缓存", purge_poster_cache),
+        "backups": _one("备份包", purge_backups),
+        "snapshots": _one("站点库快照", purge_snapshots),
     }
     wal_done = checkpoint_wal()
-    total_files = sum(v["files"] for v in result.values())
-    total_mb = round(sum(v["mb"] for v in result.values()), 1)
-    detail = " / ".join(f"{k} {v['files']}个{v['mb']}MB" for k, v in result.items() if v["files"])
+    total_files = sum(v.get("files", 0) for v in result.values())
+    total_mb = round(sum(v.get("mb", 0.0) for v in result.values()), 1)
+    failed = [k for k, v in result.items() if v.get("error")]
+    detail = " / ".join(f"{k} {v['files']}个{v['mb']}MB" for k, v in result.items() if v.get("files"))
     logger.info(
         f"磁盘清理完成（{started.strftime('%H:%M')}）：释放 {total_mb}MB（{total_files} 个文件）"
         + (f"，{detail}" if detail else "，无过期文件")
+        + (f"，失败项 {','.join(failed)}" if failed else "")
         + ("，WAL 已截断" if wal_done else "")
     )
     return result
+

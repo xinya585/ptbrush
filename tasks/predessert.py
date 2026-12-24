@@ -69,19 +69,30 @@ def _download(dest: Path, timeout: int = 60) -> int:
 
 
 def _extract(zip_path: Path, dest: Path) -> None:
-    """解压并去掉压缩包里的顶层目录（xxx-main/）。"""
-    if dest.exists():
-        shutil.rmtree(dest, ignore_errors=True)
-    dest.mkdir(parents=True, exist_ok=True)
+    """解压并去掉压缩包里的顶层目录（xxx-main/）。
+
+    先解到 tmp、再整体换掉 dest：以前是先 rmtree(dest) 再解压，压缩包坏了或磁盘满了
+    就会把现有的图标库和适配快照一起清空，等于一次失败把上一次的成果也丢了。
+    """
     tmp = dest.parent / "_extract_tmp"
     if tmp.exists():
         shutil.rmtree(tmp, ignore_errors=True)
+    tmp.mkdir(parents=True, exist_ok=True)
     with zipfile.ZipFile(zip_path) as zf:
         zf.extractall(tmp)
     roots = list(tmp.iterdir())
     src = roots[0] if len(roots) == 1 and roots[0].is_dir() else tmp
+
+    staging = dest.parent / "_extract_new"
+    if staging.exists():
+        shutil.rmtree(staging, ignore_errors=True)
+    staging.mkdir(parents=True, exist_ok=True)
     for item in src.iterdir():
-        shutil.move(str(item), str(dest / item.name))
+        shutil.move(str(item), str(staging / item.name))
+
+    if dest.exists():
+        shutil.rmtree(dest, ignore_errors=True)
+    staging.replace(dest)
     shutil.rmtree(tmp, ignore_errors=True)
 
 
