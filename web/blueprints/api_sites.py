@@ -780,9 +780,21 @@ def sites_probe():
     options["rss_max"] = limit
     site.options = options
 
-    mode = "rss" if (options.get("rss_url") and _truthy(options.get("rss_fetch"), True)) else "page"
-    if (site.type or "").lower() in ("mteam", "peergo", "rss"):
-        mode = (site.type or "").lower()
+    # 报给界面的「来源」必须和真正跑起来的适配器一致：以前只看 site.type 显式值，
+    # type 留空（「自动（按凭证推断）」）的站点一律显示「站点列表页」——
+    # 只填了 API Key 的 M-Team 站明明是走 x-api-key 接口，却被说成网页抓取。
+    # 显式类型优先，其次按凭证推断（和 TorrentFetch.resolve_type 同口径），
+    # 都没命中再按「有 rss_url 且开着 rss_fetch 就是 RSS」的老规则。
+    explicit_type = str(getattr(site, "type", "") or "").strip().lower()
+    inferred_type = explicit_type
+    if not inferred_type and str(getattr(site, "api_key", "") or "").strip():
+        inferred_type = "mteam"
+    if inferred_type in ("mteam", "peergo"):
+        mode = inferred_type
+    elif inferred_type == "rss" or (options.get("rss_url") and _truthy(options.get("rss_fetch"), True)):
+        mode = "rss"
+    else:
+        mode = "page"
 
     allowed = {str(p).lower() for p in site_promos} or {"free", "free_2x"}
     exclude_hr = bool(site_exclude_hr)

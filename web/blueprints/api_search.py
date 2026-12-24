@@ -89,7 +89,6 @@ def search_site_list():
     搜片页只需要「名字 + 域名 + 类型」，单开一个快接口。
     """
     from config.config import site_domain_of
-    from ptsite import normalize_type
     from web.site_store import list_sites_raw
 
     def _resolved_type(raw: dict) -> str:
@@ -97,18 +96,29 @@ def search_site_list():
 
         「自动（按凭证推断）」的站点配置里 type 是空的，直接回传空串会让前端
         以为它是 Cookie 站，UI 上就少了「API」标签。
+
+        推断必须和抓种时同一口径（TorrentFetch.resolve_type）：这里以前自己写了一套，
+        只看 options.api_key —— 而界面的标准配置是把 API Key 存在站点顶层 api_key
+        字段上，于是 M-Team 站被标成 NexusPHP，搜片页那颗「API」标签就没了。
         """
-        kind = normalize_type(str(raw.get("type") or ""))
-        if kind:
-            return kind
-        options = raw.get("options") or {}
-        if str(options.get("api_key") or "").strip():
-            return "mteam"
-        if raw.get("base_url"):
-            return "nexusphp"
-        if options.get("rss_url") or options.get("rss_urls"):
-            return "rss"
-        return ""
+        from ptsite import TorrentFetch
+
+        options = dict(raw.get("options") or {})
+        api_key = str(raw.get("api_key") or "").strip()
+        if api_key and not str(options.get("api_key") or "").strip():
+            options["api_key"] = api_key
+        token = str(raw.get("token") or "").strip()
+        if token and not str(options.get("token") or "").strip():
+            options["token"] = token
+        try:
+            return TorrentFetch.resolve_type(
+                str(raw.get("name") or ""),
+                str(raw.get("type") or ""),
+                str(raw.get("base_url") or ""),
+                options,
+            )
+        except Exception:  # noqa: BLE001 - 推断不出来就当「未指定」，交给前端原样显示
+            return ""
 
     sites = []
     for raw in list_sites_raw():
