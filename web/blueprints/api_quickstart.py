@@ -16,6 +16,7 @@ from config.config import BrushConfig, PTBrushConfig
 from web.auth import login_required
 from web.preset_config import (
     GROUPS,
+    SHARE_KEYS,
     apply_preset,
     matching_preset_id,
     preview_preset,
@@ -150,7 +151,9 @@ def api_custom_preset_import(slot):
         return jsonify({"error": "套餐名称不能为空"}), 400
     if not isinstance(raw, dict):
         return jsonify({"error": "文件里没有刷流参数"}), 400
-    allowed = set(snapshot_current_brush().keys())
+    # 别人的分享文件只认对外白名单：不能借一个 json 把接收方的站点分类名、保护标签、
+    # 时间窗这些本机环境项改掉（这些只在「存为我的套餐」的本机快照里出现）。
+    allowed = set(SHARE_KEYS)
     missing = sorted(CORE_PRESET_KEYS - set(raw.keys()))
     if missing:
         return jsonify({"error": f"文件缺少 {len(missing)} 项关键刷流参数（{'、'.join(missing[:4])}），无法导入"}), 400

@@ -389,14 +389,25 @@ def rename_custom_preset(slot: int, name: str) -> Dict[str, Any]:
 
 
 def export_custom_preset(slot: int) -> Optional[Dict[str, Any]]:
-    """导出一个可分享的自定义套餐文件内容；空位返回 None。"""
+    """导出一个可分享的自定义套餐文件内容；空位返回 None。
+
+    导出的是「能给别人用」的那部分：只保留对外白名单里的键。自定义位里还存着
+    qB 分类名、保护标签、时间窗、关键词这些本机环境项（个人快照比分享白名单多
+    12 项），它们会随文件流到别人机器上，所以导出时剔除，并如实告诉用户剔了哪些。
+    """
     pack = get_preset(f"{CUSTOM_ID_PREFIX}{slot}")
     if not pack:
         return None
+    from web.preset_config import SHARE_KEYS
+
+    brush = dict(pack.get("brush") or {})
+    shared = {key: brush[key] for key in SHARE_KEYS if key in brush}
+    omitted = sorted(key for key in brush if key not in shared)
     return {
         "format": "ptbrush-custom-preset",
-        "version": 1,
+        "version": 2,
         "exported_at": datetime.now().astimezone().isoformat(timespec="seconds"),
         "name": pack["name"],
-        "brush": dict(pack.get("brush") or {}),
+        "brush": shared,
+        "omitted_keys": omitted,
     }

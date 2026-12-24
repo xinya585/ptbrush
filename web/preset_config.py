@@ -1,7 +1,15 @@
 """快速开始套餐 -> 刷流配置参数。
 
-套餐只覆盖刷流配置里的简单数值/开关，不创建额外数据，也不动站点、
-下载器、保存路径、工作时间、qBittorrent 分类名等用户自己的设置。
+这里有两份白名单，用途不同，别混着改：
+
+- SHARE_KEYS（对外）：能进参数广场、能进导出的分享文件。只放「换个环境也成立」的刷流
+  参数，站点名单、下载器分类、保存目录这类一律不进去，别人套用不会碰到你的环境。
+- PERSONAL_KEYS（对内）：「存为我的套餐」的快照范围，= SHARE_KEYS + PERSONAL_ONLY_GROUPS。
+  只在本机保存与套用，多出来的 12 项是纯刷流规则（删种上限、时间窗、关键词、保护标签、
+  分类名、退避、上下行周期、轮值开关），存了就该能原样恢复。
+
+两份都不含 target_sites / target_none：站点名单属于「站点配置」域，旧套餐把已删站点
+复活会让刷流静默空转，这类改动应在站点页明确做一次。套餐也不动下载器、保存路径。
 """
 from __future__ import annotations
 
@@ -60,6 +68,41 @@ MERGED_KEYS: Dict[str, Tuple[str, ...]] = {
     "reannounce": ("auto_reannounce", "reannounce_minutes"),
 }
 
+# 只进「我的套餐」、不进对外分享的纯刷流规则项。
+# 这些键换个环境依然成立，但带着别人的站点分类名、时间段套到自己机器上容易让人意外，
+# 所以分享文件（含广场）一律剔除，本机快照照存。
+PERSONAL_ONLY_GROUPS: List[Tuple[str, str]] = [
+    ("condition_delete_max_per_round", "每轮最多删种"),
+    ("delete_window", "删种时间窗"),
+    ("work_time", "工作时间"),
+    ("include", "包含关键词"),
+    ("exclude", "排除关键词"),
+    ("keep_tags", "保护标签 / 分类"),
+    ("qb_category", "qB 分类名"),
+    ("fail_backoff_minutes", "失败退避"),
+    ("site_rotate_fetch", "抓种轮值"),
+    ("site_rotate_download", "加种轮值"),
+    ("download_cycle", "下载限速周期"),
+    ("upload_cycle", "上传限速周期"),
+]
+
+
+def _flatten(keys: List[str]) -> List[str]:
+    """把分组名展开成真实配置键（合并展示的分组展开成它的成员键）。"""
+    out: List[str] = []
+    for key in keys:
+        out.extend(MERGED_KEYS.get(key, (key,)))
+    return list(dict.fromkeys(out))
+
+
+# 对外：广场分享、导出分享文件、导入别人的分享文件都只认这份
+SHARE_KEYS: List[str] = _flatten([key for key, _ in GROUPS])
+# 对内：存为我的套餐 / 套用我的套餐
+PERSONAL_ONLY_KEYS: List[str] = _flatten([key for key, _ in PERSONAL_ONLY_GROUPS])
+PERSONAL_KEYS: List[str] = list(dict.fromkeys(SHARE_KEYS + PERSONAL_ONLY_KEYS))
+# 预览里按顺序展示的全部分组
+PREVIEW_GROUPS: List[Tuple[str, str]] = list(GROUPS) + list(PERSONAL_ONLY_GROUPS)
+
 _SIZE_KEYS = {"min_disk_space"}
 _NUMBER_KEYS = {
     "max_downloading_torrents", "min_free_hours", "slow_delete_minutes",
@@ -67,9 +110,12 @@ _NUMBER_KEYS = {
     "hr_seed_time", "seed_ratio", "brush_interval", "check_interval",
     "add_timeout_hours", "fetch_max_sleep_minutes", "max_add_per_hour",
     "site_quota",
+    # 只在「我的套餐」里出现的数值项
+    "condition_delete_max_per_round", "fail_backoff_minutes",
+    "download_cycle", "upload_cycle",
 }
 _SPEED_KEYS = {"download_speed_min", "slow_delete_speed", "slow_up_delete_speed"}
-_BOOL_KEYS = {"exclude_hr", "slow_up_delete_enabled"}
+_BOOL_KEYS = {"exclude_hr", "slow_up_delete_enabled", "site_rotate_fetch", "site_rotate_download"}
 
 
 def _num(value: Any) -> str:
@@ -159,6 +205,40 @@ def _fmt_value(key: str, value: Any) -> str:
         return "关闭" if int(value or 0) <= 0 else f"{_num(value)} 分钟"
     if key == "max_add_per_hour":
         return "关闭" if int(value or 0) <= 0 else f"{_num(value)} 个 / 小时"
+    if key == "condition_delete_max_per_round":
+        return "不限制" if int(value or 0) <= 0 else f"每轮最多 {_num(value)} 颗"
+    if key == "fail_backoff_minutes":
+        return "不等待" if int(value or 0) <= 0 else f"失败后等 {_num(value)} 分钟"
+    if key == "download_cycle":
+        return "跟随 qB" if int(value or 0) <= 0 else f"{_num(value)} 秒"
+    if key == "upload_cycle":
+        return "跟随 qB" if int(value or 0) <= 0 else f"{_num(value)} 秒"
+    if key in ("delete_window", "work_time"):
+        text = str(value or "").strip()
+        if not text:
+            return "全天"
+        parts = []
+        for piece in text.split(","):
+            piece = piece.strip()
+            if "-" not in piece:
+                parts.append(piece)
+                continue
+            start, _, end = piece.partition("-")
+            try:
+                parts.append("%02d:00-%02d:59" % (int(start), int(end)))
+            except (TypeError, ValueError):
+                parts.append(piece)
+        return "、".join(parts)
+    if key in ("include", "exclude"):
+        text = str(value or "").strip()
+        return text if text else "不限"
+    if key == "keep_tags":
+        text = str(value or "").strip()
+        return text if text else "无"
+    if key == "qb_category":
+        return str(value or "") or "默认分类"
+    if key in ("site_rotate_fetch", "site_rotate_download"):
+        return "开启" if bool(value) else "关闭"
     return str(value)
 
 
@@ -264,6 +344,19 @@ def _current_raw(config: PTBrushConfig) -> Dict[str, Any]:
         "max_global_up_speed": float(b.max_global_up_speed or 0),
         "auto_reannounce": bool(b.auto_reannounce),
         "reannounce_minutes": int(b.reannounce_minutes or 0),
+        # 只在「我的套餐」里存的纯刷流规则项（对外分享白名单不含这些）
+        "condition_delete_max_per_round": int(b.condition_delete_max_per_round or 0),
+        "delete_window": str(b.delete_window or ""),
+        "work_time": str(b.work_time or ""),
+        "include": str(b.include or ""),
+        "exclude": str(b.exclude or ""),
+        "keep_tags": str(b.keep_tags or ""),
+        "qb_category": str(b.qb_category or ""),
+        "fail_backoff_minutes": int(b.fail_backoff_minutes or 0),
+        "site_rotate_fetch": bool(b.site_rotate_fetch),
+        "site_rotate_download": bool(b.site_rotate_download),
+        "download_cycle": int(b.download_cycle or 0),
+        "upload_cycle": int(b.upload_cycle or 0),
     }
 
 
@@ -299,9 +392,10 @@ def preview_preset(pack: Dict[str, Any], config: PTBrushConfig) -> Dict[str, Any
     current = _current_raw(config)
     target = dict(pack.get("brush") or {})
     items = []
-    for key, label in GROUPS:
+    for key, label in PREVIEW_GROUPS:
         # 套餐里没写的键就是「不修改」：老版本存下来的自定义套餐只有 19 项，
-        # 不能因为缺新键就在预览里报成「开启 -> 关闭」，应用时其实不会动它。
+        # 对外分享文件也只有 SHARE_KEYS，不能因为缺新键就在预览里报成「开启 -> 关闭」，
+        # 应用时其实不会动它。
         if key in MERGED_KEYS:
             members = tuple(m for m in MERGED_KEYS[key] if m in target)
             if not members:
@@ -320,7 +414,7 @@ def preview_preset(pack: Dict[str, Any], config: PTBrushConfig) -> Dict[str, Any
         "preset": {"id": pack["id"], "name": pack["name"]},
         "items": items,
         "changed": len(items),
-        "total": len(GROUPS),
+        "total": len(PREVIEW_GROUPS),
     }
 
 

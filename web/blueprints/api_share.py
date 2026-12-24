@@ -30,7 +30,7 @@ from flask import Blueprint, jsonify, request
 
 from config.config import BrushConfig, PTBrushConfig
 from web.auth import login_required
-from web.preset_config import GROUPS, MERGED_KEYS, apply_preset, preview_preset
+from web.preset_config import GROUPS, MERGED_KEYS, SHARE_KEYS, apply_preset, preview_preset
 from web.presets import (
     CUSTOM_SLOT_COUNT,
     export_custom_preset,
@@ -45,12 +45,9 @@ SHARE_API = (os.environ.get("PTBRUSH_SHARE_API") or "https://share.133132131.xyz
 TIMEOUT = 12
 MINE_LIMIT = 30
 
-# 允许出现在分享包里的键：套餐分组 + 合并分组成员
-# （站点体积配额已经在 GROUPS 里了，不要再单独 append，否则重复）
-SHARED_KEYS: List[str] = [key for key, _ in GROUPS if key not in MERGED_KEYS]
-for _members in MERGED_KEYS.values():
-    SHARED_KEYS.extend(_members)
-SHARED_KEYS = list(dict.fromkeys(SHARED_KEYS))
+# 允许出现在分享包里的键：直接用 preset_config 里那份对外白名单（唯一来源，
+# 和「存为我的套餐」的个人快照区分开——个人快照多出来的 12 项规则不对外）。
+SHARED_KEYS: List[str] = list(SHARE_KEYS)
 SHARED_KEY_SET = set(SHARED_KEYS)
 
 
