@@ -251,6 +251,7 @@ from config.config import (
     parse_time_ranges,
     parse_tracker_map,
     resolve_tracker_site,
+    site_domain_of,
     site_key,
     target_site_names,
 )
@@ -1160,8 +1161,20 @@ class QBTorrentService():
         """
         mapping: Dict[str, str] = {}
         try:
-            sites = [(str(s.name), _norm_domain(getattr(s, "domain", "") or ""))
-                     for s in enabled_sites(self._config.sites)]
+            # 域名键不能只取显式 domain：手写 config.toml / 老配置里通常只有 base_url
+            # （甚至只有 rss_url），那样 d 会是空串、整站被后面的过滤丢掉，
+            # 「tracker.totheglory.im → totheglory.im」这条自动匹配就永远不生效，
+            # 老种子与手工种的站点标签一直补不上（仪表盘按标签统计做种数/量少算）。
+            sites = []
+            for s in enabled_sites(self._config.sites):
+                raw_domain = (
+                    getattr(s, "domain", "")
+                    or getattr(s, "base_url", "")
+                    or ((getattr(s, "options", None) or {}).get("rss_url") or "")
+                )
+                d = _norm_domain(site_domain_of(raw_domain) or raw_domain)
+                if d:
+                    sites.append((str(s.name), d))
         except Exception as e:  # noqa: BLE001
             logger.warning(f"读取站点配置失败，跳过 tracker 兜底: {e}")
             return mapping
