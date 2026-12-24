@@ -230,15 +230,20 @@ export default defineComponent({
         // 开关立即保存，不用再点「保存」：和刷流页的手感保持一致
         async function toggleSite(site, on) {
             const key = String(site.key || site.domain || '').toLowerCase();
-            const next = { ...(settings.value.sites || {}) };
+            const before = settings.value.sites || {};
+            const prev = before[key];
+            const next = { ...before };
             next[key] = !!on;
             settings.value = { ...settings.value, sites: next };
             try {
                 await api.post('/api/search/sites', { domain: key, enabled: !!on });
             } catch (e) {
-                // 存失败就回滚，避免界面显示的和磁盘上的不一致
-                const rolled = { ...next };
-                delete rolled[key];
+                // 存失败要回滚到「这一次改动之前」的取值，不能直接删键：
+                // 没记录的站点按「参与」算（flagOf），删键等于把开关显示成开着的，
+                // 磁盘上却还是关着 —— 用户以为这个站参与了搜片，实际一条都搜不到。
+                const rolled = { ...before };
+                if (prev === undefined) delete rolled[key];
+                else rolled[key] = prev;
                 settings.value = { ...settings.value, sites: rolled };
                 ElMessage.error(e.message || '保存站点开关失败');
             }
