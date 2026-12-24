@@ -640,90 +640,101 @@ class NexusPhpSpider(BaseSiteSpider):
         skipped_promo = 0
         skipped_known = 0
         detail_failed = 0
+        item_errors = 0
         skip_ids = getattr(self, "skip_detail_ids", None) or set()
         for item in items:
             if self.rss_max and emitted >= self.rss_max:
                 break
-            fields = self._rss_fields(item)
-            title = strip_tags(fields.get("title", ""))
-            link = fields.get("link", "")
-            enclosure = fields.get("enclosure", "")
-            torrent_id = self._rss_id(enclosure, link, fields.get("guid", ""))
-            if torrent_id is None or not title:
-                continue
-            # 已经刷过的条目不再读详情页：它们不可能再被选中，白白给站点加 1 次请求。
-            # 一轮 50 条里通常只有几条是新的，全部核对等于每 10 分钟给站点刷 50 个详情页。
-            if str(torrent_id) in skip_ids:
-                skipped_known += 1
-                continue
-            if enclosure:
-                self._link_cache[str(torrent_id)] = enclosure
-
-            created = self._rss_time(fields.get("pubdate", "") or fields.get("date", ""))
-            size = 0
+            # 逐条兜异常：一条 RSS 条目解析崩（站点改版、详情页字段怪值、时间格式不认识）
+            # 不该把整轮 RSS 全部赔掉——外层是「按站点 try」，抛出等于整站被标抓取失败，
+            # 本轮所有条目一起丢，而且每 10 分钟重复一次。列表页模式已是逐行 try，这里对齐。
             try:
-                size = int(fields.get("enclosure_length") or 0)
-            except ValueError:
+                fields = self._rss_fields(item)
+                title = strip_tags(fields.get("title", ""))
+                link = fields.get("link", "")
+                enclosure = fields.get("enclosure", "")
+                torrent_id = self._rss_id(enclosure, link, fields.get("guid", ""))
+                if torrent_id is None or not title:
+                    continue
+                # 已经刷过的条目不再读详情页：它们不可能再被选中，白白给站点加 1 次请求。
+                # 一轮 50 条里通常只有几条是新的，全部核对等于每 10 分钟给站点刷 50 个详情页。
+                if str(torrent_id) in skip_ids:
+                    skipped_known += 1
+                    continue
+                if enclosure:
+                    self._link_cache[str(torrent_id)] = enclosure
+
+                created = self._rss_time(fields.get("pubdate", "") or fields.get("date", ""))
                 size = 0
-            promotion = self._promotion_of(title, title)
-            seeders = leechers = 0
-            free_end: Optional[datetime] = None
-            hit_and_run = False
-            hr_hours = 0.0
+                try:
+                    size = int(fields.get("enclosure_length") or 0)
+                except ValueError:
+                    size = 0
+                promotion = self._promotion_of(title, title)
+                seeders = leechers = 0
+                free_end: Optional[datetime] = None
+                hit_and_run = False
+                hr_hours = 0.0
 
-            if self.rss_detail_check:
-                status = self._detail_status(torrent_id, title)
-                if status:
-                    checked += 1
-                    promotion = status.get("promotion") or promotion
-                    size = size or int(status.get("size") or 0)
-                    seeders = int(status.get("seeders") or 0)
-                    leechers = int(status.get("leechers") or 0)
-                    hit_and_run = bool(status.get("hit_and_run"))
-                    hr_hours = float(status.get("hr_hours") or 0)
-                    created = status.get("created") or created
-                    free_end = status.get("free_end")
+                if self.rss_detail_check:
+                    status = self._detail_status(torrent_id, title)
+                    if status:
+                        checked += 1
+                        promotion = status.get("promotion") or promotion
+                        size = size or int(status.get("size") or 0)
+                        seeders = int(status.get("seeders") or 0)
+                        leechers = int(status.get("leechers") or 0)
+                        hit_and_run = bool(status.get("hit_and_run"))
+                        hr_hours = float(status.get("hr_hours") or 0)
+                        created = status.get("created") or created
+                        free_end = status.get("free_end")
+                    else:
+                        detail_failed += 1
+
+                if not self._promotion_allowed(promotion):
+                    skipped_promo += 1
+                    continue
+                if size <= 0:
+                    logger.debug(f"[{self.site_name}] RSS 条目 {torrent_id} 拿不到体积，跳过：{title[:40]}")
+                    continue
+
+                if promotion in ("free", "free_2x"):
+                    if free_end is None:
+                        free_end = datetime.now() + timedelta(hours=self.default_free_hours)
                 else:
-                    detail_failed += 1
+                    free_end = datetime.now() + timedelta(days=7)
 
-            if not self._promotion_allowed(promotion):
-                skipped_promo += 1
+                logger.debug(
+                    f"[{self.site_name}] RSS 命中 {torrent_id} 促销={promotion} "
+                    f"做种={seeders} 体积={size / 1024 / 1024:.0f}MiB HR={'是' if hit_and_run else '否'} {title[:50]}"
+                )
+                yield Torrent(
+                    id=torrent_id,
+                    name=title,
+                    size=size,
+                    seeders=seeders,
+                    leechers=leechers,
+                    created_time=created or datetime.now(),
+                    pub_time=created,
+                    free_end_time=free_end,
+                    site=self.site_name,
+                    promotion=promotion,
+                    hit_and_run=hit_and_run,
+                    hr_hours=hr_hours,
+                )
+                emitted += 1
+            except Exception as e:  # noqa: BLE001
+                item_errors += 1
+                if item_errors <= 3:
+                    logger.warning(f"[{self.site_name}] RSS 条目解析失败，跳过这一条：{e}")
                 continue
-            if size <= 0:
-                logger.debug(f"[{self.site_name}] RSS 条目 {torrent_id} 拿不到体积，跳过：{title[:40]}")
-                continue
-
-            if promotion in ("free", "free_2x"):
-                if free_end is None:
-                    free_end = datetime.now() + timedelta(hours=self.default_free_hours)
-            else:
-                free_end = datetime.now() + timedelta(days=7)
-
-            logger.debug(
-                f"[{self.site_name}] RSS 命中 {torrent_id} 促销={promotion} "
-                f"做种={seeders} 体积={size / 1024 / 1024:.0f}MiB HR={'是' if hit_and_run else '否'} {title[:50]}"
-            )
-            yield Torrent(
-                id=torrent_id,
-                name=title,
-                size=size,
-                seeders=seeders,
-                leechers=leechers,
-                created_time=created or datetime.now(),
-                pub_time=created,
-                free_end_time=free_end,
-                site=self.site_name,
-                promotion=promotion,
-                hit_and_run=hit_and_run,
-                hr_hours=hr_hours,
-            )
-            emitted += 1
 
         logger.info(
             f"[{self.site_name}] RSS 模式完成：条目 {len(items)}，详情核对 {checked}，"
             f"促销不符 {skipped_promo}，产出 {emitted}"
             + (f"，已刷过跳过 {skipped_known}" if skipped_known else "")
             + (f"，详情页没取到 {detail_failed}" if detail_failed else "")
+            + (f"，条目解析失败 {item_errors}" if item_errors else "")
         )
 
     def _detail_status(self, torrent_id: int, title: str = "") -> Optional[Dict[str, Any]]:
@@ -742,7 +753,13 @@ class NexusPhpSpider(BaseSiteSpider):
         if not page.strip():
             logger.warning(f"[{self.site_name}] 详情页 {torrent_id} 返回空内容")
             return None
-        status = self._parse_detail_page(page, int(torrent_id), title)
+        try:
+            status = self._parse_detail_page(page, int(torrent_id), title)
+        except Exception as e:  # noqa: BLE001
+            # 详情页解析炸掉只影响这一条：调用方会退回 RSS 元数据判断促销，
+            # 不能让一个版式怪异的页面把整轮 RSS 抓取带走。
+            logger.warning(f"[{self.site_name}] 详情页 {torrent_id} 解析失败，本条按 RSS 元数据判断：{e}")
+            return None
         if len(_DETAIL_STATUS_CACHE) > 8000:
             _DETAIL_STATUS_CACHE.clear()
         _DETAIL_STATUS_CACHE[key] = (status, now)

@@ -25,7 +25,7 @@ from config.config import (
 from ptsite import TorrentFetch, normalize_type, site_type_options
 from paths import data_dir
 from web.auth import login_required
-from web.config_io import atomic_write, merge_with_mask, read_raw
+from web.config_io import atomic_write, merge_with_mask, read_raw, with_config_lock
 from web.config_schemas import (
     ConfigPayload,
     DownloadersPayload,
@@ -391,6 +391,7 @@ def _error_details(exc: ValidationError) -> list:
 
 @api_config_bp.route("/api/config", methods=["PUT"])
 @login_required
+@with_config_lock
 def update_config():
     raw_body = request.get_json(silent=True) or {}
     page_rev = str(raw_body.pop("rev", "") or "")
@@ -620,6 +621,7 @@ def get_downloaders():
 
 @api_config_bp.route("/api/downloaders", methods=["PUT"])
 @login_required
+@with_config_lock
 def update_downloaders():
     """整体保存下载器列表：新增 / 改别名 / 改地址 / 删除，都只动 downloaders 段。"""
     try:

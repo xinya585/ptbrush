@@ -14,7 +14,6 @@
 站点配置页的卡片上直接展示，不用翻日志。
 """
 import re
-from datetime import datetime
 from typing import Any, Dict, List, Tuple
 
 from loguru import logger
@@ -31,7 +30,7 @@ from ptsite.cookiecloud_sync import (
     site_host,
     write_state,
 )
-from web.config_io import atomic_write, read_raw
+from web.config_io import atomic_write, locked_update, read_raw
 
 # 站点抓取失败时，只有这类提示才算「Cookie 失效」，网络超时之类的别瞎同步
 _AUTH_HINT = re.compile(r"cookie|登录|失效|401|403|unauthor|forbidden", re.I)
@@ -158,14 +157,24 @@ def auto_sync() -> int:
         record_check(hash_value=fp, skip_reason="还没有配置任何站点")
         return 0
 
-    result = merge_into_sites(raw_sites, cookie_data)
+    # 在配置锁内基于最新配置合并：这里只写 cookie 字段，但整份写回时若用早前的旧快照，
+    # 用户这一分钟内在页面上保存的任何改动都会被抹掉。
+    def _apply(latest):
+        sites = latest.get("sites") or []
+        if not sites:
+            return {"synced": [], "unchanged": [], "skipped": []}
+        result = merge_into_sites(sites, cookie_data)
+        if result["synced"]:
+            latest["sites"] = sites
+            atomic_write(latest)
+        return result
+
+    result = locked_update(_apply)
     synced = len(result["synced"])
     unchanged = len(result["unchanged"])
     skipped = len(result["skipped"])
 
     if synced:
-        raw["sites"] = raw_sites
-        atomic_write(raw)
         message = f"已同步 {synced} 个站点"
         if unchanged:
             message += f"（{unchanged} 个无变化）"

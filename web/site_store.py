@@ -14,7 +14,7 @@
 from typing import Any, Dict, List, Optional
 
 from config.config import SiteModel, site_domain_of
-from web.config_io import atomic_write, read_raw
+from web.config_io import atomic_write, read_raw, with_config_lock
 from web.config_serializer import is_masked
 
 
@@ -157,6 +157,7 @@ def _check_unique(sites: List[Dict[str, Any]], candidate: SiteModel, skip_index:
             raise SiteStoreError(f"站点名「{candidate.name}」已存在，请换一个名字（站点名在数据库里是唯一键）")
 
 
+@with_config_lock
 def upsert_site(payload: Dict[str, Any], old_domain: str = "") -> Dict[str, Any]:
     """
     新增或更新一个站点。
@@ -195,6 +196,7 @@ def upsert_site(payload: Dict[str, Any], old_domain: str = "") -> Dict[str, Any]
     return dumped
 
 
+@with_config_lock
 def delete_site(domain: str) -> Dict[str, Any]:
     """删掉一个站点，返回被删的原始字典（调用方拿它的名字去清理引用）。"""
     sites = list_sites_raw()

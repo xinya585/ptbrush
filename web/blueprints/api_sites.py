@@ -30,7 +30,7 @@ from ptsite import TorrentFetch, site_type_options, throttle
 from ptsite import store as site_store_db
 from ptsite.profile import clear_cache, fetch_site_icon, fetch_site_profile, fetch_sites_overview, human_bytes
 from web.auth import login_required
-from web.config_io import atomic_write, read_raw
+from web.config_io import atomic_write, config_lock, read_raw
 from web.config_serializer import mask
 
 from web.site_store import (
@@ -474,14 +474,15 @@ def _migrate_site_name(old_name: str, new_name: str) -> None:
         return
     # 1) 配置：参与刷流的站点列表
     try:
-        raw = read_raw()
-        brush = dict(raw.get("brush") or {})
-        targets = [str(t) for t in (brush.get("target_sites") or [])]
-        if old_name in targets:
-            brush["target_sites"] = [new_name if t == old_name else t for t in targets]
-            raw["brush"] = brush
-            atomic_write(raw)
-            logger.info(f"站点改名迁移：参与刷流列表 {old_name} → {new_name}")
+        with config_lock():
+            raw = read_raw()
+            brush = dict(raw.get("brush") or {})
+            targets = [str(t) for t in (brush.get("target_sites") or [])]
+            if old_name in targets:
+                brush["target_sites"] = [new_name if t == old_name else t for t in targets]
+                raw["brush"] = brush
+                atomic_write(raw)
+                logger.info(f"站点改名迁移：参与刷流列表 {old_name} → {new_name}")
     except Exception as e:  # noqa: BLE001
         logger.warning(f"站点改名迁移「参与刷流列表」失败（跳过）: {e}")
 
@@ -555,15 +556,16 @@ def _retag_site_async(old_name: str, new_name: str) -> None:
 
 def _sync_references(domain: str, name: str) -> None:
     """删站点后清掉引用：刷流选择项里如果有它，一并剔除（引用清理）。"""
-    raw = read_raw()
-    brush = dict(raw.get("brush") or {})
-    targets = list(brush.get("target_sites") or [])
-    cleaned = [t for t in targets if str(t) not in (domain, name)]
-    if cleaned != targets:
-        brush["target_sites"] = cleaned
-        raw["brush"] = brush
-        atomic_write(raw)
-        logger.info(f"已从「参与刷流的站点」里移除 {domain or name}（剩 {len(cleaned)} 个）")
+    with config_lock():
+        raw = read_raw()
+        brush = dict(raw.get("brush") or {})
+        targets = list(brush.get("target_sites") or [])
+        cleaned = [t for t in targets if str(t) not in (domain, name)]
+        if cleaned != targets:
+            brush["target_sites"] = cleaned
+            raw["brush"] = brush
+            atomic_write(raw)
+            logger.info(f"已从「参与刷流的站点」里移除 {domain or name}（剩 {len(cleaned)} 个）")
 
 
 @api_sites_bp.route("/api/sites/<path:key>", methods=["DELETE"])
@@ -893,24 +895,25 @@ def sites_toggle_proxy(key: str):
     if site is None:
         return _bad_request(f"没有找到站点：{key}", 404)
 
-    raw = read_raw()
-    found = False
-    for item in raw.get("sites") or []:
-        if _raw_domain(item) == key or str(item.get("name") or "") == key:
-            item["proxy"] = value
-            found = True
-            break
-    if not found:
-        return _bad_request(f"配置里没有找到站点：{key}", 404)
+    with config_lock():
+        raw = read_raw()
+        found = False
+        for item in raw.get("sites") or []:
+            if _raw_domain(item) == key or str(item.get("name") or "") == key:
+                item["proxy"] = value
+                found = True
+                break
+        if not found:
+            return _bad_request(f"配置里没有找到站点：{key}", 404)
 
-    try:
-        validate_config_dict(raw)
-    except Exception as e:  # noqa: BLE001
-        return _bad_request(f"配置校验失败：{e}", 400)
-    try:
-        atomic_write(raw)
-    except Exception as e:  # noqa: BLE001
-        return _bad_request(f"保存失败：{e}", 500)
+        try:
+            validate_config_dict(raw)
+        except Exception as e:  # noqa: BLE001
+            return _bad_request(f"配置校验失败：{e}", 400)
+        try:
+            atomic_write(raw)
+        except Exception as e:  # noqa: BLE001
+            return _bad_request(f"保存失败：{e}", 500)
 
     logger.info(f"站点 {site.name}（{key}）代理开关 → {'开' if value else '关'}")
     return jsonify({
@@ -966,19 +969,30 @@ def sites_bulk_delete():
             message = f"没有刷新失败的站点；另有 {skipped_unknown} 个站点还没抓取过，不计入无效"
         return jsonify({"ok": True, "count": 0, "removed": [], "message": message})
 
-    keys = {_raw_domain(t) for t in targets if _raw_domain(t)}
-    names = {str(t.get("name") or "") for t in targets if t.get("name")}
-
-    raw = read_raw()
-    raw["sites"] = remaining
-    brush = dict(raw.get("brush") or {})
-    old_targets = list(brush.get("target_sites") or [])
-    new_targets = [t for t in old_targets if str(t) not in keys and str(t) not in names]
-    if new_targets != old_targets:
-        brush["target_sites"] = new_targets
-        raw["brush"] = brush
-        logger.info(f"批量删除时顺带从「参与刷流的站点」移除 {len(old_targets) - len(new_targets)} 个")
-    atomic_write(raw)
+    with config_lock():
+        keys = {_raw_domain(t) for t in targets if _raw_domain(t)}
+        names = {str(t.get("name") or "") for t in targets if t.get("name")}
+        # 上面读站点列表到这一行之间可能又有请求增删过站点，这里按锁内最新内容重算，
+        # 否则整份写回时会把刚新增的站点一起抹掉
+        latest = list_sites_raw()
+        if mode == "all":
+            remaining = []
+        else:
+            remaining = [
+                item
+                for item in latest
+                if not (_raw_domain(item) in keys or str(item.get("name") or "") in names)
+            ]
+        raw = read_raw()
+        raw["sites"] = remaining
+        brush = dict(raw.get("brush") or {})
+        old_targets = list(brush.get("target_sites") or [])
+        new_targets = [t for t in old_targets if str(t) not in keys and str(t) not in names]
+        if new_targets != old_targets:
+            brush["target_sites"] = new_targets
+            raw["brush"] = brush
+            logger.info(f"批量删除时顺带从「参与刷流的站点」移除 {len(old_targets) - len(new_targets)} 个")
+        atomic_write(raw)
 
     from ptsite.profile import clear_cache
     from ptsite import throttle

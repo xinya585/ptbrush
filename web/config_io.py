@@ -3,11 +3,18 @@
 
 配置备份能力已下线：保存时不再往 backups/ 落快照，也不再写 config.toml.bak。
 写盘仍走 `.tmp` + `os.replace()` 的原子替换，中途失败不会留下半份配置。
+
+**整段「读-改-写」都要在 `config_lock()` 里做**：只锁写入的话，两个写者
+（页面保存 / CookieCloud 同步 / 站点改名迁移）各自先读到旧内容再整份写回，
+后写的那个会把前一个刚写进去的改动整段抹掉——典型症状是「刚保存完配置，
+站点的 cookie 又变回旧值，站点直接登录失效」。
 """
+import functools
 import os
 import threading
+from contextlib import contextmanager
 from pathlib import Path
-from typing import Any, Dict
+from typing import Any, Callable, Dict, TypeVar
 
 import tomli_w
 
@@ -19,8 +26,39 @@ except ImportError:  # pragma: no cover
 from config.config import CONFIG_FILE_PATH, site_domain_of
 from web.config_serializer import is_masked
 
-_LOCK = threading.Lock()
+# 可重入：一个请求里往往是「进锁 → 改 → atomic_write（内部也要进同一把锁）」
+_LOCK = threading.RLock()
 _TMP_PATH = Path(str(CONFIG_FILE_PATH) + ".tmp")
+
+T = TypeVar("T")
+
+
+@contextmanager
+def config_lock():
+    """整段读-改-写用的可重入锁；所有写 config.toml 的路径都要经过它。"""
+    with _LOCK:
+        yield
+
+
+def with_config_lock(func: Callable[..., T]) -> Callable[..., T]:
+    """给「整份读进内存、再整份写回」的视图函数加锁（路由上加装饰器即可）。"""
+
+    @functools.wraps(func)
+    def wrapper(*args, **kwargs):
+        with _LOCK:
+            return func(*args, **kwargs)
+
+    return wrapper
+
+
+def locked_update(mutator: Callable[[Dict[str, Any]], T]) -> T:
+    """持锁读最新配置 → 交给 mutator(read-modify)，mutator 内部自行 atomic_write。
+
+    用于后台/辅助写者（CookieCloud 同步、站点改名迁移等）：它们不能拿着几秒前
+    读到的旧快照整份覆盖，必须基于锁内的最新内容再改。
+    """
+    with _LOCK:
+        return mutator(read_raw())
 
 
 def read_raw() -> Dict[str, Any]:

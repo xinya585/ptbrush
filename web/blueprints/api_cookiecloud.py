@@ -15,7 +15,6 @@ from ptsite.cookiecloud import (
     cookie_domains,
     cookie_string_for_site,
     fetch_cookie_cloud,
-    host_of,
     match_domain,
     normalize_domain,
 )
@@ -23,7 +22,7 @@ from ptsite.cookiecloud_sync import fingerprint, merge_into_sites, record_sync, 
 from ptsite import ptnames
 from ptsite.ptlist import count_pt, get_lists, lookup, skip_reason
 from web.auth import login_required
-from web.config_io import atomic_write, read_raw
+from web.config_io import atomic_write, locked_update, read_raw
 from web.config_serializer import is_masked
 
 api_cookiecloud_bp = Blueprint("api_cookiecloud", __name__)
@@ -160,19 +159,24 @@ def sync():
     if not cookie_data:
         return jsonify({"ok": False, "message": "CookieCloud 里没有 cookie_data，插件可能还没上传过数据"}), 200
 
-    raw = read_raw()
-    sites = raw.get("sites") or []
-    if not sites:
-        return jsonify({"ok": False, "message": "还没有配置任何站点，先把站点加进来再同步"}), 200
+    # 必须在配置锁内「读最新配置 → 合并 → 写回」：这里拿着请求进来时的旧快照整份覆盖，
+    # 会把用户同时保存的其他字段（包括站点 cookie 之外的一切）一起抹掉。
+    def _apply(raw):
+        sites = raw.get("sites") or []
+        if not sites:
+            return None
+        result = merge_into_sites(sites, cookie_data)
+        if result["synced"]:
+            raw["sites"] = sites
+            atomic_write(raw)
+        return result
 
-    result = merge_into_sites(sites, cookie_data)
+    result = locked_update(_apply)
+    if result is None:
+        return jsonify({"ok": False, "message": "还没有配置任何站点，先把站点加进来再同步"}), 200
     synced = result["synced"]
     unchanged = result["unchanged"]
     skipped = result["skipped"]
-
-    if synced:
-        raw["sites"] = sites
-        atomic_write(raw)
 
     message = f"已同步 {len(synced)} 个站点" if synced else "没有站点被更新"
     if unchanged:
@@ -220,56 +224,61 @@ def add_pt_sites():
 
     lists = get_lists(force=bool(body.get("refresh_list")))
     names = ptnames.get_names(force=bool(body.get("refresh_list")))
-    raw = read_raw()
-    sites = raw.get("sites") or []
-    existing_hosts = [h for h in (site_host(s) for s in sites) if h]
 
-    added = []
-    skipped = []
-    # 父域先处理（短的先来），子域后加时会被判成"已有站点覆盖"
-    for domain in sorted(cookie_data.keys(), key=lambda d: len(normalize_domain(d))):
-        host = normalize_domain(domain)
-        info = _pt_info(host, lists, names)
-        if not info.get("pt"):
-            continue
-        reason = info.get("skip") or ""
-        if reason:
-            skipped.append({"domain": host, "reason": reason})
-            continue
-        if any(match_domain(eh, host) or match_domain(host, eh) for eh in existing_hosts):
-            skipped.append({"domain": host, "reason": "已有站点覆盖这个域名，用「同步到站点」更新 cookie 即可"})
-            continue
-        # 新建站点也合并所有相关 cookie 域，别只拿浏览器分组里最具体的那一个
-        value, _domains, _count = cookie_string_for_site(host, cookie_data)
-        if not value:
-            skipped.append({"domain": host, "reason": "这个域名下没有可用的 cookie（可能全过期了）"})
-            continue
+    def _apply(raw):
+        sites = raw.get("sites") or []
+        existing_hosts = [h for h in (site_host(s) for s in sites) if h]
+        added = []
+        skipped = []
+        # 父域先处理（短的先来），子域后加时会被判成"已有站点覆盖"
+        for domain in sorted(cookie_data.keys(), key=lambda d: len(normalize_domain(d))):
+            host = normalize_domain(domain)
+            info = _pt_info(host, lists, names)
+            if not info.get("pt"):
+                continue
+            reason = info.get("skip") or ""
+            if reason:
+                skipped.append({"domain": host, "reason": reason})
+                continue
+            if any(match_domain(eh, host) or match_domain(host, eh) for eh in existing_hosts):
+                skipped.append({"domain": host, "reason": "已有站点覆盖这个域名，用「同步到站点」更新 cookie 即可"})
+                continue
+            # 新建站点也合并所有相关 cookie 域，别只拿浏览器分组里最具体的那一个
+            value, _domains, _count = cookie_string_for_site(host, cookie_data)
+            if not value:
+                skipped.append({"domain": host, "reason": "这个域名下没有可用的 cookie（可能全过期了）"})
+                continue
 
-        name = _unique_name(_suggest_name(host, info.get("name", "")), host, sites)
-        sites.append(
-            {
-                "name": name,
-                "type": "nexusphp",
-                "base_url": f"https://{host}",
-                "cookie": value,
-                "headers": [],
-                "options": {},
-            }
-        )
-        existing_hosts.append(host)
-        added.append(
-            {
-                "site": name,
-                "domain": domain,
-                "cookies": len(cookie_data[domain]),
-                "group": info.get("group", "") or info.get("source", ""),
-                "name_source": "savept" if info.get("name") else "domain",
-            }
-        )
+            name = _unique_name(_suggest_name(host, info.get("name", "")), host, sites)
+            sites.append(
+                {
+                    "name": name,
+                    "type": "nexusphp",
+                    "base_url": f"https://{host}",
+                    "cookie": value,
+                    "headers": [],
+                    "options": {},
+                }
+            )
+            existing_hosts.append(host)
+            added.append(
+                {
+                    "site": name,
+                    "domain": domain,
+                    "cookies": len(cookie_data[domain]),
+                    "group": info.get("group", "") or info.get("source", ""),
+                    "name_source": "savept" if info.get("name") else "domain",
+                }
+            )
 
-    if added:
-        raw["sites"] = sites
-        atomic_write(raw)
+        if added:
+            raw["sites"] = sites
+            atomic_write(raw)
+        return added, skipped, len(sites)
+
+    # 在配置锁内基于最新配置追加站点：这段要循环几十个域名并逐个写站点，
+    # 拿请求进来时的旧快照写回会把用户同时保存的改动整段抹掉。
+    added, skipped, total_sites = locked_update(_apply)
 
     return jsonify(
         {
@@ -277,6 +286,6 @@ def add_pt_sites():
             "message": f"新增 {len(added)} 个 PT 站点" if added else "没有新的 PT 站可以添加",
             "added": added,
             "skipped": skipped,
-            "total_sites": len(sites),
+            "total_sites": total_sites,
         }
     )
