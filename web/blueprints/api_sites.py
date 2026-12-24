@@ -86,6 +86,33 @@ def _status_of(site, snapshot) -> str:
     return "ok" if snapshot.get("ok") else "error"
 
 
+def _opt_int(options: dict, key: str, default: int = 0) -> int:
+    """options 里的任意值转 int；写错值退回默认，别把整个接口打成 500。
+
+    options 是自由字典（toml 里手改、老版本遗留、别的分支写进来的键都算），
+    pages = "10页"、rss_rows = true 这类值以前会直接抛 ValueError，
+    GET /api/sites 整页报「读取站点失败」，用户连改回配置的入口都没有。
+    """
+    value = options.get(key)
+    if value is None or value == "":
+        return default
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return default
+
+
+def _opt_float(options: dict, key: str, default: float = 0.0) -> float:
+    """同上，转 float。"""
+    value = options.get(key)
+    if value is None or value == "":
+        return default
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return default
+
+
 def _site_payload(site, snapshot=None, statistic=None) -> dict:
     """单站返回给前端的完整视图（配置 + 运行数据）。"""
     domain = _key_of(site)
@@ -113,7 +140,6 @@ def _site_payload(site, snapshot=None, statistic=None) -> dict:
         timeout_value = int(options["timeout"]) if options.get("timeout") is not None else 30
     except (TypeError, ValueError):
         timeout_value = 30
-
     return {
         # ---- 配置 ----
         "domain": domain,
@@ -137,14 +163,14 @@ def _site_payload(site, snapshot=None, statistic=None) -> dict:
         "user_agent": options.get("user_agent") or "",
         # 见上面的 timeout_value：未配置 = 运行时的 30 秒，不是 0
         "timeout": timeout_value,
-        "request_interval": float(options.get("request_interval") or 0),
-        "pages": int(options.get("pages") or 0),
+        "request_interval": _opt_float(options, "request_interval", 0.0),
+        "pages": _opt_int(options, "pages", 0),
         # RSS 抓种：填了 rss_url 时默认用 RSS 当种子来源，cookie 只用来核对详情
         "rss_fetch": _truthy(options.get("rss_fetch"), True),
         "rss_detail_check": _truthy(options.get("rss_detail_check"), True),
-        "rss_rows": int(options.get("rss_rows") or 0),
+        "rss_rows": _opt_int(options, "rss_rows", 0),
         # 单站抓种周期（分钟）：0 表示跟随全局抓种节奏
-        "fetch_interval": int(options.get("fetch_interval") or 0),
+        "fetch_interval": _opt_int(options, "fetch_interval", 0),
         "limit_seconds": int(getattr(site, "limit_seconds", 0) or 0),
         "limit_interval": int(getattr(site, "limit_interval", 0) or 0),
         "limit_count": int(getattr(site, "limit_count", 0) or 0),
