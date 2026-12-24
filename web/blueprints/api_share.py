@@ -285,8 +285,10 @@ def _with_quota_row(result: Dict[str, Any], brush: Dict[str, Any], config: PTBru
             {"key": "site_quota", "label": "默认站点体积配额", "current": fmt(current), "target": fmt(target)}
         )
         result["changed"] = len(result["items"])
-    else:
-        result["changed"] = int(result.get("changed") or 0) + 1
+    # else：apply_preset 返回的是统计值（没有 items），而它的 changed 来自
+    # preview_preset —— GROUPS 自 1.4.11 起已含 site_quota，这一行早就被算进去了。
+    # 以前这里再加 1，套用套餐时「本次改动 N 项」会凭空多一项：
+    # 实际只改了站点体积配额，提示却说改了 2 项。
     return result
 
 
