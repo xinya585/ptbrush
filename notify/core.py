@@ -41,7 +41,9 @@ _LOCK = threading.Lock()
 _IO_LOCK = threading.Lock()
 _PENDING: List[dict] = []
 _SENT_AT: List[float] = []
-_DEDUP: Dict[str, float] = {}
+# 去重表：key -> (记录时刻, 到期时刻)。到期时刻按写入时的 dedup_seconds 算好存下来，
+# 清理时就不会被「后来某个窗口更短的事件」提前清掉（以前按调用方窗口清，长窗口会被误删）。
+_DEDUP: Dict[str, Tuple[float, float]] = {}
 _WORKER: Optional[threading.Thread] = None
 _HISTORY: Optional[List[dict]] = None
 _CFG_CACHE: Dict[str, object] = {"at": 0.0, "cfg": None, "proxy": None}
@@ -314,8 +316,9 @@ def notify_event(
     if dedup_on:
         now0 = time.time()
         with _LOCK:
-            last = _DEDUP.get(dedup_key)
-            if last and now0 - last < dedup_seconds:
+            hit = _DEDUP.get(dedup_key)
+            # hit = (记录时刻, 到期时刻)：只看到期时刻，窗口内才算重复
+            if hit and now0 < float(hit[1]):
                 return False
 
     if cfg.quiet_now():
@@ -330,9 +333,10 @@ def notify_event(
     if dedup_on:
         stamp = time.time()
         with _LOCK:
-            _DEDUP[dedup_key] = stamp
-            # 顺手清掉过期键，免得字典长期长着
-            for key in [k for k, v in _DEDUP.items() if stamp - v > max(dedup_seconds, 3600) * 2]:
+            _DEDUP[dedup_key] = (stamp, stamp + float(dedup_seconds))
+            # 只清「自己已经过期」的键：别拿本次调用的窗口去衡量别的键，
+            # 否则一条 6 小时的去重会被后面某条 10 分钟的事件顺手清掉，重复提醒又冒出来。
+            for key in [k for k, v in _DEDUP.items() if float(v[1]) <= stamp]:
                 _DEDUP.pop(key, None)
 
     item = {
