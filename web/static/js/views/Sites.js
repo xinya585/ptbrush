@@ -1144,8 +1144,6 @@ export default defineComponent({
                                 <span class="ptc-sub-domain" :title="site.domain">{{ site.domain || shortHost(site.base_url || site.rss_url) }}</span>
                                 <span class="ptc-sub-sep">·</span>
                                 <span>{{ typeShort(site) }}</span>
-                                <span class="ptc-sub-sep" v-if="site.username">·</span>
-                                <span v-if="site.username">{{ site.username }}</span>
                             </div>
                         </div>
                         <div class="ptc-badges">
