@@ -638,8 +638,24 @@ def fetch_sites_overview(sites: List[SiteModel], ttl: int = _DEFAULT_TTL, force:
 _MAX_ICON_BYTES = 256 * 1024
 
 
+# 只有真的带 <svg 标签的 XML 才算 svg 图标；网页同样以 "<" 开头，不能混为一谈
+_SVG_HINT_RE = re.compile(rb"<svg[\s>]", re.IGNORECASE)
+# 状态码 200 的软 404 / 未登录跳转页：内容仍是网页
+_HTML_HINT_RE = re.compile(
+    rb"^<(?:!doctype\s+html|html|head|body|meta|title|script|div)\b", re.IGNORECASE
+)
+
+
 def _guess_mime(content: bytes, ctype: str = "") -> str:
-    """按文件头判断图片类型：不同站点 favicon 有 ico / png / svg 好几种。"""
+    """按文件头判断图片类型：不同站点 favicon 有 ico / png / svg 好几种。
+
+    认不出就返回空串（调用方据此跳过），**不要把网页当图标**：站点未登录、软 404、
+    维护页都可能是 200 + HTML，以前只凭「内容以 < 开头」就判成 image/svg+xml，
+    于是 HTML 被 base64 存进 SiteIcon、`/api/sites/icon` 按 svg 返回一段网页，
+    站点页显示破图；更糟的是 `has_icon()` 从此为真，这颗站再也不会重抓图标。
+    """
+    if not content:
+        return ""
     head = content[:8]
     if head[:4] == b"\x89PNG":
         return "image/png"
@@ -649,10 +665,16 @@ def _guess_mime(content: bytes, ctype: str = "") -> str:
         return "image/x-icon"
     if head[:3] == b"GIF":
         return "image/gif"
-    if head.lstrip()[:1] == b"<":
+    body = content[:2048]
+    if ctype.startswith(("text/html", "application/xhtml")):
+        return ""
+    if _SVG_HINT_RE.search(body):
         return "image/svg+xml"
+    if _HTML_HINT_RE.match(body.lstrip()):
+        return ""
     if ctype.startswith("image/"):
         return ctype.split(";")[0].strip()
+    # 认不出头的二进制仍按 ico 兜底（有些站点用 \x00\x00\x02\x00 的 cur / 变体 ico）
     return "image/x-icon"
 
 
@@ -680,10 +702,12 @@ def fetch_site_icon(site: SiteModel, timeout: int = 10) -> bool:
         pass
     # 已经有图标就不再抓：站点的 favicon.ico 只有 16×16，
     # 会把 pre-dessert-sites 同步进来的 128×128 图标覆盖掉（22px 下明显更糊）
+    # 例外：库里存的其实是网页/空内容（老版本把 200 的 HTML 当 svg 存过），要重抓自愈，
+    # 否则 has_icon 永远为真，这颗站的破图再也修不回来。
     try:
         from ptsite import store as _icon_store
 
-        if _icon_store.has_icon(domain):
+        if _icon_store.has_icon(domain) and not _icon_store.icon_broken(domain):
             return True
     except Exception:
         pass
@@ -700,6 +724,12 @@ def fetch_site_icon(site: SiteModel, timeout: int = 10) -> bool:
             continue
         ctype = (resp.headers.get("content-type") or "").lower()
         mime = _guess_mime(content, ctype)
+        if not mime:
+            # 200 也可能是网页（未登录跳转 / 软 404 / 维护页）：当图标存进去只会显示破图
+            logger.debug(
+                f"[{site.name}] {path} 返回的不是图片（content-type={ctype or '无'}），跳过"
+            )
+            continue
         if site_store.save_icon(domain, site.name, f"{base}{path}", content, mime):
             return True
     logger.debug(f"[{site.name}] 没有抓到可用图标")

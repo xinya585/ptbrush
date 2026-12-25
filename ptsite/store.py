@@ -256,6 +256,38 @@ def has_icon(domain: str) -> bool:
     return bool(row and row.base64)
 
 
+# 网页/空内容的特征：老版本把 200 + HTML 的 favicon 地址当成 svg 图标存进过库
+_HTML_HEAD_RE = re.compile(rb"^<(?:!doctype\s+html|html|head|body|meta|title)\b", re.IGNORECASE)
+
+
+def icon_broken(domain: str) -> bool:
+    """库里存的图标其实是网页或空内容时返回 True（供抓取侧决定「重抓自愈」）。
+
+    只判「明显不是图片」：内容是空的、以 <!doctype html/<html 开头、mime 不是 image/、
+    mime 写着 svg 但内容里没有 <svg 标签。判不出来的一律当成好图，不折腾。
+    """
+    try:
+        row = SiteIcon.get_or_none(SiteIcon.domain == domain)
+    except Exception:
+        row = None
+    if row is None:
+        return False
+    try:
+        body = base64.b64decode(row.base64 or "")
+    except Exception:
+        return True
+    if not body:
+        return True
+    mime = str(row.mime or "").lower()
+    if not mime.startswith("image/"):
+        return True
+    if _HTML_HEAD_RE.match(body[:2048].lstrip()):
+        return True
+    if mime == "image/svg+xml" and b"<svg" not in body[:2048].lower():
+        return True
+    return False
+
+
 def rename_domain(old: str, new: str) -> None:
     """站点换了域名键：快照 / 健康统计 / 图标三张表里的旧键并到新键上。
 
