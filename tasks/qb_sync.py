@@ -422,6 +422,13 @@ def _free_end_for(detail: Optional[Dict[str, Any]], now: datetime) -> Tuple[date
     free_end = detail.get("free_end")
     if promotion in ("free", "free_2x"):
         if isinstance(free_end, datetime):
+            # 详情页给的是「已经过去的免费截止」，说明这颗种子早就不免费了。
+            # 适配器的 _parse_free_end 返回过去时间是故意的（选种时要按「免费时间不足」
+            # 拦掉），但这里不能照抄：这些种子是已经在 qB 里的（多半是手工加的），
+            # 直接写一个过去的 free_end，下一轮「免费到期」规则会立刻把它连文件删掉，
+            # 白烧下载量还可能踩 H&R。按非免费兜底，只交给保种/分享率规则处理。
+            if free_end <= now:
+                return now + timedelta(days=UNKNOWN_FREE_DAYS), "免费期已结束（按非免费处理）"
             return free_end, "详情页"
         return now + timedelta(days=DEFAULT_FREE_DAYS), "免费但无截止时间"
     return now + timedelta(days=UNKNOWN_FREE_DAYS), "非免费"
