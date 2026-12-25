@@ -732,6 +732,14 @@ export default defineComponent({
             return bulkDelete('all');
         }
 
+        // 顶部「更多」下拉：低频/危险操作收进去，免得一排红按钮抢视线
+        function onMore(cmd) {
+            if (cmd === 'qbsync') return openQbSync();
+            if (cmd === 'del-invalid') return removeInvalid();
+            if (cmd === 'del-all') return removeAll();
+            return undefined;
+        }
+
         async function removeSite(site) {
             menuKey.value = '';
             try {
@@ -797,6 +805,41 @@ export default defineComponent({
             const v = Number(site && site.upload_limit);
             if (!Number.isFinite(v) || v <= 0) return '跟随全局';
             return `${v} MiB/s`;
+        }
+
+        // 卡片副标题用：类型短名（配置里没写 type 时按凭据给个大类，别显示空）
+        const TYPE_SHORT = { nexusphp: 'NexusPHP', mteam: 'M-Team', peergo: 'PeerGo', gazelle: 'Gazelle', rss: 'RSS' };
+        function typeShort(site) {
+            const t = String((site && site.type) || '');
+            if (t) return TYPE_SHORT[t] || t;
+            if (site && site.has_api_key) return 'API';
+            return '自动识别';
+        }
+        // 抓种来源：填了 RSS 且没关「用 RSS 抓种」就是 RSS 模式，否则按列表页
+        function isRssSite(site) {
+            return !!(site && String(site.rss_url || '').trim()) && site.rss_fetch !== false;
+        }
+        // 近 24 小时已加种 / 每日上限；上限为 0 时只显示已加数
+        function dailyText(site) {
+            const used = Math.max(0, Number(site && site.daily_add_used) || 0);
+            const lim = Math.max(0, Number(site && site.daily_add_limit) || 0);
+            return lim > 0 ? `${used} / ${lim}` : `${used}`;
+        }
+        function gbText(v) {
+            const n = Number(v);
+            if (!Number.isFinite(n) || n < 0) return '—';
+            if (n >= 1024) return `${(n / 1024).toFixed(2)} TiB`;
+            return `${n >= 100 ? n.toFixed(0) : n.toFixed(1)} GiB`;
+        }
+        // 站点体积：三态。只有明确配了上限才显示「已占 / 上限」，否则只报已占
+        function quotaText(site) {
+            const mode = String((site && site.site_quota_mode) || '');
+            const used = site ? site.site_used_gb : null;
+            const usedTxt = (used === null || used === undefined) ? '—' : gbText(used);
+            if (mode === 'unlimited') return '不限';
+            const q = Number(site && site.site_quota) || 0;
+            if (mode === 'custom' && q > 0) return `${usedTxt} / ${gbText(q)}`;
+            return (used === null || used === undefined) ? '' : usedTxt;
         }
 
         // ---- 模拟抓取：单站跑一次抓种，结果显示在抽屉里，不落库、不动下载器 ----
@@ -994,8 +1037,9 @@ export default defineComponent({
             headerValue, setHeaderValue, secretPlaceholder, secretBusy, secretError, loadSecret,
             saveDraft, testDraft, removeSite,
             downloaders, shortHost, savePathPlaceholder,
-            bulkDeleting, removeInvalid, removeAll,
+            bulkDeleting, removeInvalid, removeAll, onMore,
             noticeOpen, noticeAck, openNotice, ackNotice, limitText,
+            typeShort, isRssSite, dailyText, quotaText,
             toggleLimitPanel,
             probeOpen, probeBusy, probeSite, probeResult, probeError, probeLimit,
             openProbe, runProbe, probeLeftText, probeSizeText,
@@ -1035,24 +1079,19 @@ export default defineComponent({
                         <el-option value="upload" label="按上传量" />
                     </el-select>
                     <el-button :loading="refreshing" title="每整点自动刷新一次，也可手动点" @click="refreshAll">刷新数据</el-button>
-                    <el-button
-                        plain
-                        title="扫描 qB 分类里手工添加的种子：读 .torrent 的 comment 反推站点与种子 ID，再补免费截止、促销、H&R"
-                        @click="openQbSync">同步 qB 种子</el-button>
                     <el-button type="primary" @click="openNew">新增站点</el-button>
-                    <el-button
-                        plain
-                        type="danger"
-                        :disabled="!counts.bad"
-                        :loading="bulkDeleting === 'invalid'"
-                        title="只删最近一次刷新失败（异常）的站点；待抓取、已停用的保留"
-                        @click="removeInvalid">删除无效站点</el-button>
-                    <el-button
-                        type="danger"
-                        :disabled="!sites.length"
-                        :loading="bulkDeleting === 'all'"
-                        title="删除配置里的全部站点，不可撤销"
-                        @click="removeAll">删除全部站点</el-button>
+                    <el-dropdown trigger="click" @command="onMore">
+                        <el-button plain title="低频与批量操作">更多</el-button>
+                        <template #dropdown>
+                            <el-dropdown-menu>
+                                <el-dropdown-item command="qbsync">同步 qB 种子</el-dropdown-item>
+                                <el-dropdown-item command="del-invalid" :disabled="!counts.bad">
+                                    删除无效站点{{ counts.bad ? '（' + counts.bad + '）' : '' }}
+                                </el-dropdown-item>
+                                <el-dropdown-item command="del-all" divided :disabled="!sites.length">删除全部站点</el-dropdown-item>
+                            </el-dropdown-menu>
+                        </template>
+                    </el-dropdown>
                 </div>
             </div>
 
@@ -1101,6 +1140,17 @@ export default defineComponent({
                         </div>
                         <div class="ptc-title-wrap">
                             <div class="ptc-title" :title="site.base_url || site.rss_url">{{ site.name }}</div>
+                            <div class="ptc-sub">
+                                <span class="ptc-sub-domain" :title="site.domain">{{ site.domain || shortHost(site.base_url || site.rss_url) }}</span>
+                                <span class="ptc-sub-sep">·</span>
+                                <span>{{ typeShort(site) }}</span>
+                                <span class="ptc-sub-sep" v-if="site.username">·</span>
+                                <span v-if="site.username">{{ site.username }}</span>
+                            </div>
+                        </div>
+                        <div class="ptc-badges">
+                            <span class="ptc-badge" :class="{ 'is-rss': isRssSite(site) }">{{ isRssSite(site) ? 'RSS' : '列表页' }}</span>
+                            <span class="ptc-badge is-proxy" v-if="site.proxy">代理</span>
                         </div>
                     </div>
 
@@ -1121,6 +1171,15 @@ export default defineComponent({
                         <span class="ptc-foot-item">分享率 {{ ratioText(site) }}</span>
                         <span class="ptc-foot-item">做种 {{ seedingText(site) }}</span>
                         <span class="ptc-foot-item" title="本站种子写入 qB 的单种上传限速，请按站点规则设置">限速 {{ limitText(site) }}</span>
+                    </div>
+
+                    <div class="ptc-extra">
+                        <span class="ptc-extra-item" title="近 24 小时本站已加种数 / 每日加种上限（上限 0 = 不限制）">
+                            24h 加种 <b>{{ dailyText(site) }}</b>
+                        </span>
+                        <span class="ptc-extra-item" v-if="quotaText(site)" title="本站种子在下载器里已占体积 / 站点体积上限（未设上限时只显示已占）">
+                            体积 <b>{{ quotaText(site) }}</b>
+                        </span>
                     </div>
 
                     <div v-if="site.message" class="ptc-msg" :class="{ 'ptc-msg-info': site.status !== 'error' }">

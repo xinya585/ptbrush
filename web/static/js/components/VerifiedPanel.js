@@ -48,86 +48,107 @@ export default defineComponent({
                 .join('.');
         }
 
-        return { sites: SITES, maskDomain };
+        // 顶部四个统计：站点数、解析器类型数、抽样免费种合计、带 2X 免费的站数
+        const totalFree = SITES.reduce((acc, row) => acc + (Number(row.free) || 0), 0);
+        const free2xCnt = SITES.filter(row => Number(row.free2x) > 0).length;
+        const typeCnt = new Set(SITES.map(row => row.type)).size;
+        const maxFree = Math.max(1, ...SITES.map(row => Number(row.free) || 0));
+        // 免费种数字后面的迷你条：按行内最大值取比例，一眼看出哪个站抽样量大
+        function freePct(row) {
+            const v = Math.max(0, Number(row.free) || 0);
+            return Math.max(4, Math.round((v / maxFree) * 100));
+        }
+
+        return { sites: SITES, maskDomain, totalFree, free2xCnt, typeCnt, freePct };
     },
     template: `
         <div class="verified-panel">
-            <el-card shadow="hover" style="margin-bottom:16px;">
-                <template #header>
-                    <strong>适配概括</strong>
-                </template>
-                <div style="line-height:1.95;color:#4b5563;">
-                    <p style="margin:0 0 8px;">
-                        PTBrush 的促销识别按站点分别适配：先读列表页自己的促销标记（图标、class、文案各站不同），
-                        种子真正下载后再回查详情页，确认促销是否仍然有效。能稳定识别
+            <div class="vx-summary">
+                <div class="vx-summary-main">
+                    <div class="vx-summary-title">促销识别按站点分别适配</div>
+                    <p class="vx-summary-text">
+                        先读各站列表页自己的促销标记（图标、class、文案各不相同），种子真正下载后再回查详情页，确认促销是否仍然有效。
+                        只有能稳定识别
                         <el-tag size="small" type="success" effect="plain" disable-transitions>免费</el-tag>
                         <el-tag size="small" type="success" effect="plain" disable-transitions>2X免费</el-tag>
-                        的站点才列入下表；2X上传、50%/30%下载和 1/3/14 日返还种不参与刷流。
-                    </p>
-                    <p style="margin:0 0 8px;">
-                        下表是已实际跑通并纳入维护的站点，共 {{ sites.length }} 个。核对以列表页和详情页能对上为准，
-                        不同站点、不同时间段的表现会有差异；表内数字是核对当天首页抽样，会随发种变化，不代表固定配额。
-                    </p>
-                    <p style="margin:0;">
-                        站点改版或促销规则调整后，适配结果可能变化，以最近一次实际核对为准。
+                        的站点才列入下表；2X上传、50%/30% 下载和 1/3/14 日返还种不参与刷流。
                     </p>
                 </div>
-            </el-card>
+                <div class="vx-stats">
+                    <div class="vx-stat"><b>{{ sites.length }}</b><span>已适配站点</span></div>
+                    <div class="vx-stat"><b>{{ typeCnt }}</b><span>解析器类型</span></div>
+                    <div class="vx-stat"><b>{{ totalFree }}</b><span>抽样免费种</span></div>
+                    <div class="vx-stat"><b>{{ free2xCnt }}</b><span>带 2X 免费</span></div>
+                </div>
+            </div>
 
-            <el-card shadow="hover" style="margin-bottom:16px;">
+            <el-card shadow="never" class="vx-card">
                 <template #header>
-                    <div class="card-header-row">
-                        <strong>已适配站点</strong>
-                        <span style="color:#909399;font-size:13px;">共 {{ sites.length }} 个</span>
+                    <div class="vx-card-head">
+                        <div>
+                            <strong>已适配站点</strong>
+                            <span class="vx-card-sub">数字是核对当天首页抽样，会随发种变化，不代表固定配额</span>
+                        </div>
+                        <el-tag size="small" type="success" effect="plain" disable-transitions>全部已适配</el-tag>
                     </div>
                 </template>
-                <el-table :data="sites" size="small" stripe style="width:100%;" class="verified-table">
-                    <el-table-column label="站点" min-width="230">
+                <el-table :data="sites" size="small" style="width:100%;" class="verified-table vx-table">
+                    <el-table-column label="站点" min-width="210">
                         <template #default="{ row }">
-                            <div class="verified-site-name">{{ row.name }}</div>
-                            <div class="verified-site-note">{{ row.note }}</div>
+                            <div class="vx-site">
+                                <span class="vx-site-name">{{ row.name }}</span>
+                                <span class="vx-type">{{ row.type }}</span>
+                            </div>
+                            <div class="vx-site-domain">{{ maskDomain(row.domain) }}</div>
                         </template>
                     </el-table-column>
-                    <el-table-column label="域名" min-width="165">
+                    <el-table-column label="列表页 / 接口" min-width="190">
                         <template #default="{ row }">
-                            <span class="verified-domain">{{ maskDomain(row.domain) }}</span>
+                            <code class="vx-path">{{ row.list }}</code>
                         </template>
                     </el-table-column>
-                    <el-table-column label="类型 / 列表页" min-width="150">
+                    <el-table-column label="实测免费" width="150">
                         <template #default="{ row }">
-                            <div>{{ row.type }}</div>
-                            <div class="verified-site-note">{{ row.list }}</div>
+                            <div class="vx-free">
+                                <span class="vx-free-num">{{ row.free }}</span>
+                                <span class="vx-free-bar"><i :style="{ width: freePct(row) + '%' }"></i></span>
+                            </div>
                         </template>
                     </el-table-column>
-                    <el-table-column label="实测免费" width="90" align="center">
-                        <template #default="{ row }">{{ row.free }}</template>
+                    <el-table-column label="2X免费" width="90" align="center">
+                        <template #default="{ row }">
+                            <span v-if="row.free2x" class="vx-2x">{{ row.free2x }}</span>
+                            <span v-else class="vx-none">—</span>
+                        </template>
                     </el-table-column>
-                    <el-table-column label="实测 2X免费" width="105" align="center">
-                        <template #default="{ row }">{{ row.free2x }}</template>
-                    </el-table-column>
-                    <el-table-column label="适配状态" width="95" align="center">
-                        <template #default>
-                            <el-tag size="small" type="success" effect="plain" disable-transitions>已适配</el-tag>
+                    <el-table-column label="适配说明" min-width="300">
+                        <template #default="{ row }">
+                            <span class="vx-note" :title="row.note">{{ row.note }}</span>
                         </template>
                     </el-table-column>
                 </el-table>
+
+                <div class="vx-foot">
+                    站点改版或促销规则调整后，适配结果可能变化，以最近一次实际核对为准；
+                    发现本站识别有偏差，可在 GitHub Issue 反馈站点与种子的截图。
+                </div>
+
                 <div class="verified-cards">
                     <div class="verified-card" v-for="row in sites" :key="'m-' + row.domain">
                         <div class="verified-card-head">
                             <div class="verified-card-title">
-                                <div class="verified-site-name">{{ row.name }}</div>
+                                <div class="vx-site">
+                                    <span class="vx-site-name">{{ row.name }}</span>
+                                    <span class="vx-type">{{ row.type }}</span>
+                                </div>
                                 <div class="verified-card-note">{{ row.note }}</div>
                             </div>
-                            <el-tag size="small" type="success" effect="plain" disable-transitions>已适配</el-tag>
+                            <span class="vx-free-num">{{ row.free }}</span>
                         </div>
                         <div class="verified-card-meta">
                             <span class="verified-domain">{{ maskDomain(row.domain) }}</span>
-                            <span>{{ row.type }}</span>
-                            <span class="verified-site-note">{{ row.list }}</span>
-                        </div>
-                        <div class="verified-card-stats">
-                            <span>实测免费 {{ row.free }}</span>
-                            <span>实测 2X免费 {{ row.free2x }}</span>
+                            <code class="vx-path">{{ row.list }}</code>
+                            <span v-if="row.free2x" class="vx-2x">2X {{ row.free2x }}</span>
                         </div>
                     </div>
                 </div>
