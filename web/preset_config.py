@@ -15,6 +15,8 @@ from __future__ import annotations
 
 from typing import Any, Dict, List, Tuple
 
+from loguru import logger
+
 from config.config import (
     PROMOTION_META,
     PTBrushConfig,
@@ -445,6 +447,19 @@ def apply_preset(pack: Dict[str, Any]) -> Dict[str, Any]:
 
     # 写入前跑一遍完整校验，避免套餐值把 config.toml 写坏
     cfg = validate_config_dict(raw)
+    # 校验器会把越界值静默夹到合法范围（brush_interval 填 1 → 5、下载位填 0 → 1），
+    # 但这里落盘的 raw 是夹之前的值：config.toml 留着 1/0，页面回读走模型却是 5/1
+    # （GET 读模型、调度也按模型跑），用户对着文件核对时永远对不上，还会误以为
+    # 「填 1 真能一分钟刷一次」。保存配置接口早就把夹过的值回写了，套餐套用这条
+    # 路径漏了同一步，这里补上。函数放在 api_config 里（它 import 本模块，反向
+    # import 只能在调用时做，模块加载期会循环）。
+    clamped: List[str] = []
+    try:
+        from web.blueprints.api_config import _sync_clamped_brush
+
+        clamped = _sync_clamped_brush(raw, cfg)
+    except Exception as e:  # noqa: BLE001
+        logger.warning(f"套餐套用：越界值回写失败（按原值落盘）: {e}")
     atomic_write(raw)
 
     # 用校验后的「生效值」排期：模型会把 1 分钟这类越界值夹到下限（5 分钟），
@@ -458,6 +473,8 @@ def apply_preset(pack: Dict[str, Any]) -> Dict[str, Any]:
         "preset": {"id": pack["id"], "name": pack["name"]},
         "brush_interval_applied": applied,
         "check_interval_applied": check_applied,
+        # 被夹到边界的字段说明（如 brush_interval 1 → 5），前端拼在成功提示后面
+        "clamped": clamped,
         "brush": _current_raw(PTBrushConfig()),
     }
 

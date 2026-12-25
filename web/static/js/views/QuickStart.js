@@ -96,7 +96,12 @@ export default defineComponent({
             try {
                 const res = await api.post(`/api/presets/${pack.id}/import`, {});
                 const changed = res.changed ? `更新 ${res.changed} 项` : '当前配置本来就一致';
-                ElMessage.success(`已套用「${res.preset.name}」：${changed}（共 ${res.total} 项）`);
+                // 套餐里的越界值（如刷流间隔填 1、下载位填 0）由后端夹到边界后写入，
+                // 提示里要说清，别让人以为填进去的就是生效值
+                const clampNote = res.clamped && res.clamped.length
+                    ? `；${res.clamped.join('、')} 超出允许范围，已按边界执行`
+                    : '';
+                ElMessage.success(`已套用「${res.preset.name}」：${changed}（共 ${res.total} 项）${clampNote}`);
                 await load();
                 if (previewVisible.value) previewVisible.value = false;
             } catch (e) {

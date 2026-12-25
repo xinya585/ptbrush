@@ -333,12 +333,14 @@ def config_rev() -> str:
         return ""
 
 
+# 只放 BrushConfig 上真有的数字字段。以前这里还列过 daily_add_limit，那是
+# SiteConfig（每个站点自己一份）的字段，套在 brush 段上永远 getattr 不到，
+# 属于永远匹配不上的死项，留着只会让人以为「每日上限也被回写了」。
 _CLAMP_SYNC_FIELDS = (
     "brush_interval",
     "check_interval",
     "max_downloading_torrents",
     "max_add_per_hour",
-    "daily_add_limit",
     "fail_backoff_minutes",
 )
 
