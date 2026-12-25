@@ -1297,7 +1297,7 @@ export default defineComponent({
                         </div>
                         <div class="sm-stat">
                             <span class="sm-stat-k">抓取来源</span>
-                            <span class="sm-stat-v">{{ (draft.rss_url || '').trim() ? 'RSS · ' + (draft.rss_rows || 50) + ' 条' : '列表 · ' + (draft.pages || 1) + ' 页' }}</span>
+                            <span class="sm-stat-v">{{ isRssSite(draft) ? 'RSS · ' + (draft.rss_rows || 50) + ' 条' : '列表 · ' + (draft.pages || 1) + ' 页' }}</span>
                         </div>
                         <div class="sm-stat">
                             <span class="sm-stat-k">优先级</span>

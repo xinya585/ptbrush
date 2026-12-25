@@ -6522,3 +6522,10 @@ body {
 .sm-modal .rss-count-note { border: 1px dashed #d3e2f7; background: #fff; }
 .sm-modal .rss-count-note-title { color: #1f6feb; }
 .sm-modal .rss-run-note-foot { color: #8c9cb2; }
+
+/* 告警说明不参与两行截断，避免风险提示被裁掉 */
+.sm-modal:not(.help-open) .sm-help.warn {
+    display: block;
+    -webkit-line-clamp: none;
+    overflow: visible;
+}
