@@ -1056,7 +1056,14 @@ def brush_idle():
 
     items = []
     for qb in svc._qbs:
-        for t in qb.torrents:
+        # 一台下载器掉线时列表少这一台的条目即可；以前整个面板直接 500，
+        # 用户在「一键清理」前根本看不到其它台上真实的空转种
+        try:
+            torrents = qb.torrents
+        except Exception as e:  # noqa: BLE001
+            logger.warning(f"列出空转种时读取下载器失败，跳过该下载器: {e}")
+            continue
+        for t in torrents:
             # 没有免费截止时间的种子（非免费种、手工加进来的、RSS 行里没带免费信息）
             # 不属于「免费期快结束却零上传」：以前这里的条件是
             # `if t.free_end_time and t.free_end_time > deadline`，None 会直接落下来被列进

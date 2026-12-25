@@ -288,7 +288,15 @@ def _qb_seed_stats() -> dict:
 
         svc = QBTorrentService()
         for qb in svc._qbs:
-            for t in qb.torrents:
+            # 一台下载器掉线只该少这一台的数，不能把其它台上真实做种的站点一起打成 0
+            # （站点页「做种数」在站点接口不给该字段时就是靠这里兜底的：馒头等站的
+            # 做种数会整列变 0，看着像种子全没了，而且这里 30 秒缓存会把这个 0 留住）
+            try:
+                torrents = qb.torrents
+            except Exception as e:  # noqa: BLE001
+                logger.warning(f"站点页统计做种时读取下载器失败，跳过该下载器: {e}")
+                continue
+            for t in torrents:
                 name = str(t.site or "")
                 if not name:
                     continue

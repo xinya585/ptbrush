@@ -1226,7 +1226,13 @@ class QBTorrentService():
         """qB 里当前还挂着刷流种的站点名（中文站名），给「正在执行的刷流站点」用。"""
         names = set()
         for qb in self._qbs:
-            for t in qb.torrents:
+            try:
+                torrents = qb.torrents
+            except Exception as e:  # noqa: BLE001
+                # 一台掉线不影响其它台上的刷流站点照样显示在「正在执行」里
+                logger.warning(f"读取下载器种子失败，刷流站点名跳过该下载器: {e}")
+                continue
+            for t in torrents:
                 if getattr(t, "site", ""):
                     names.add(str(t.site))
         return sorted(names)
@@ -1759,8 +1765,18 @@ class QBTorrentService():
         logger.info(f"开始抓取QB中种子状态")
         count = 0
         failed = 0
+        answered = 0
         for qb in self._qbs:
-            for torrent in qb.torrents:
+            # 下载器级隔离：一台掉线（连不上 / 认证失败）只跳过这一台。
+            # 以前这里是裸的 `for torrent in qb.torrents`，第一台抛异常整个任务就中断，
+            # 那 5 分钟里所有删种规则都拿不到状态，表现成「一台掉线，全部不删种」。
+            try:
+                torrents = qb.torrents
+            except Exception as e:  # noqa: BLE001
+                logger.warning(f"读取下载器种子失败，本轮状态采集跳过该下载器: {e}")
+                continue
+            answered += 1
+            for torrent in torrents:
                 count += 1
                 try:
                     self._record_torrent_stat(torrent)
@@ -1771,6 +1787,8 @@ class QBTorrentService():
                             f"种子状态入库失败，跳过这一条（{torrent.site} / {torrent.torrent_id}）: {e}"
                         )
                     continue
+        if self._qbs and not answered:
+            logger.warning("所有下载器都读不到种子，本轮没有采集到任何种子状态")
         if failed:
             logger.warning(f"本轮有 {failed} 颗种子状态入库失败，已跳过（其余 {count - failed} 颗正常）")
         logger.info(f"抓取QB中种子状态完成，本轮共记录{count - failed}个种子状态")
@@ -1849,10 +1867,26 @@ class QBTorrentService():
         # 多下载器：种子池合并所有下载器，删除时按 hash 找回它所属的客户端
         qb_torrents = []
         hash_owner = {}
+        answered = 0
         for qb in self._qbs:
-            for t in qb.torrents:
+            try:
+                torrents = qb.torrents
+            except Exception as e:  # noqa: BLE001
+                logger.warning(f"读取下载器种子失败，无上传清理跳过该下载器: {e}")
+                continue
+            answered += 1
+            for t in torrents:
                 qb_torrents.append(t)
                 hash_owner[t.hash] = qb
+        # 关键：有下载器没答上话时，不能把「这台上的种子」当成「下载器里已不存在」。
+        # 下面的「已不存在」分支会把这颗种子的采样记录直接删掉，误判一次它就再也没人管了
+        # （没有历史速度就算不出「无上传时长」）。所以只有全部下载器都答上话才允许清理。
+        all_answered = bool(self._qbs) and answered == len(self._qbs)
+        if not all_answered:
+            logger.warning(
+                f"有下载器读不到种子（{answered}/{len(self._qbs)} 台应答），"
+                f"本轮不清理「QB 中已不存在」的采样记录"
+            )
 
         # (站点, 种子ID) → infohash：1.2 之后加种不再把「站点.ID」拼进种子名，
         # 只按名字匹配会把所有种子都判成「QB 中已不存在」，顺手把采样记录全删掉。
@@ -1895,6 +1929,9 @@ class QBTorrentService():
                     if str(i.name or "").split("__meta.")[0] == str(torrent.name or "")
                 ]
             if not target_qb_torrent:
+                if not all_answered:
+                    # 有下载器没应答：查不到很可能只是那台读不到，不能当已删除
+                    continue
                 # 确认不在下载器里了：采样记录没有保留意义
                 logger.info(f"种子 {torrent.name} 在QB中已不存在，清理相关记录")
                 BrushTorrent.delete().where(BrushTorrent.torrent == torrent).execute()
