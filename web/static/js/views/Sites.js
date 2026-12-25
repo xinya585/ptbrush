@@ -1252,459 +1252,480 @@ export default defineComponent({
             </div>
 
             <div v-if="modal" class="pt-modal-mask" @click.self="closeModal">
-                <div class="pt-modal" v-if="draft" :class="{ 'help-open': helpOpen }">
-                    <div class="st-head">
-                        <div class="st-head-left">
-                            <div class="ptc-icon st-icon">
+                <div class="pt-modal sm-modal" v-if="draft" :class="{ 'help-open': helpOpen }">
+                    <div class="sm-head">
+                        <div class="sm-head-main">
+                            <div class="ptc-icon sm-icon">
                                 <img
                                     v-if="oldDomain && !pmIconFail"
                                     :src="'/api/sites/icon?domain=' + oldDomain"
                                     @error="pmIconFail = true" />
                                 <span v-else class="ptc-icon-letter">{{ (draft.name || '新').slice(0, 2).toUpperCase() }}</span>
                             </div>
-                            <div>
-                                <div class="st-title">{{ oldDomain ? '编辑站点' : '新增站点' }}</div>
-                                <div class="st-sub">{{ draft.name || '未命名站点' }}</div>
+                            <div class="sm-head-text">
+                                <div class="sm-title">
+                                    {{ oldDomain ? '编辑站点' : '新增站点' }}
+                                    <span class="sm-chip" v-if="isApiKeySite">{{ draft.type === 'peergo' ? 'PeerGo' : 'M-Team' }}</span>
+                                </div>
+                                <div class="sm-sub">
+                                    <span class="sm-name">{{ draft.name || '未命名站点' }}</span>
+                                    <span class="sm-sub-sep">·</span>
+                                    <span>{{ domainOf(draft.base_url) || domainOf(draft.rss_url) || '未填站点地址' }}</span>
+                                </div>
                             </div>
-                            <span class="st-badge" v-if="domainOf(draft.base_url) || domainOf(draft.rss_url)">
-                                域名键 {{ domainOf(draft.base_url) || domainOf(draft.rss_url) }}
-                            </span>
-                            <span class="st-badge" v-if="isApiKeySite">{{ draft.type === 'peergo' ? 'PeerGo' : 'M-Team' }}</span>
                         </div>
-                        <div class="st-head-right">
-                            <label class="st-enable" :class="{ 'is-off': draft.enabled === false }">
+                        <div class="sm-head-ops">
+                            <label class="sm-enable" :class="{ 'is-off': draft.enabled === false }">
                                 <el-switch v-model="draft.enabled" size="small" />
                                 <span>{{ draft.enabled === false ? '已停用' : '启用中' }}</span>
                             </label>
-                            <button class="st-help-toggle" @click="toggleHelp">
-                                {{ helpOpen ? '收起说明' : '展开说明' }}
-                            </button>
-                            <button class="st-close" @click="closeModal">✕</button>
+                            <button class="sm-ghost" @click="toggleHelp">{{ helpOpen ? '收起说明' : '展开说明' }}</button>
+                            <button class="sm-x" title="关闭" @click="closeModal">✕</button>
                         </div>
                     </div>
 
-                    <div class="st-section">
-                        <div class="st-sec-title">基本信息</div>
-                        <div class="st-grid">
-                            <div class="st-field">
-                                <div class="st-label">站点名称</div>
-                                <el-input v-model="draft.name" placeholder="例如 家园 / 天空 / 馒头" />
-                                <div class="st-help">名称会写进种子名，建好后尽量别再改；改成中文也不影响任何已存数据。</div>
-                            </div>
-                            <div class="st-field">
-                                <div class="st-label">解析方式</div>
-                                <el-select v-model="draft.type" placeholder="自动（按凭证推断）" style="width:100%;">
-                                    <el-option label="自动（按凭证推断）" value="" />
-                                    <el-option label="NexusPHP（Cookie）" value="nexusphp" />
-                                    <el-option label="M-Team（API Key）" value="mteam" />
-                                    <el-option label="PeerGo（API Key + Cookie）" value="peergo" />
-                                    <el-option label="Gazelle（音乐站，Cookie）" value="gazelle" />
-                                    <el-option label="RSS 订阅" value="rss" />
-                                </el-select>
-                                <div class="st-help">
-                                    四种解析器：<br>
-                                    · NexusPHP：传统 PT 站，填站点地址 + 浏览器 Cookie；<br>
-                                    · M-Team：走 x-api-key 接口，只填 API Key；<br>
-                                    · PeerGo：新版 React 站（如 rousi.pro），API Key 读账号与种子列表，Cookie 用于下种，两条都填才完整；<br>
-                                    · Gazelle：音乐站（如 DIC Music），填站点地址 + 浏览器 Cookie，免费种按列表页 tl_free 标记识别。
-                                </div>
-                            </div>
+                    <div class="sm-stats">
+                        <div class="sm-stat">
+                            <span class="sm-stat-k">解析器</span>
+                            <span class="sm-stat-v">{{ typeShort(draft) }}</span>
                         </div>
-
-                        <div class="st-grid">
-                            <div class="st-field span2">
-                                <div class="st-label">域名</div>
-                                <el-input v-model="draft.base_url" placeholder="https://pt.example.com" />
-                                <div class="st-help">域名键由地址自动推导，改地址会重建键；图标/统计/账号快照都按域名存。</div>
-                            </div>
+                        <div class="sm-stat">
+                            <span class="sm-stat-k">今日加种</span>
+                            <span class="sm-stat-v">{{ draft.daily_add_limit > 0 ? draft.daily_add_used + ' / ' + draft.daily_add_limit : '不限' }}</span>
                         </div>
-
-                        <div class="st-grid">
-                            <div class="st-field">
-                                <div class="st-label">优先级</div>
-                                <el-input-number
-                                    v-model="draft.priority"
-                                    :min="0"
-                                    :max="999"
-                                    :step="1"
-                                    step-strictly
-                                    controls-position="right"
-                                    class="st-num" />
-                                <div class="st-help">数字越小越优先，默认 5。候选比下载位多时先挑优先级高的站；关闭「下载位轮值」才生效。</div>
-                            </div>
-                            <div class="st-field">
-                                <div class="st-label">上传限速（MiB/s）</div>
-                                <el-input-number
-                                    v-model="draft.upload_limit"
-                                    :min="0"
-                                    :max="100000"
-                                    :step="10"
-                                    :precision="1"
-                                    controls-position="right"
-                                    class="st-num" />
-                                <div class="st-help">加种时写进 qB 的单种上传限速，默认 100；填 0 表示跟随 qB 全局设置。</div>
-                                <div class="st-help st-help-warn">请对照站点规则里的速度上限填：超速、刷流是封号主因，压得过低则会影响分享率与 H&amp;R。</div>
-                                <a class="st-help-link" href="#" @click.prevent="openNotice">限速须按站点规则设置 · 查看须知与免责</a>
-                            </div>
+                        <div class="sm-stat">
+                            <span class="sm-stat-k">体积占用</span>
+                            <span class="sm-stat-v">{{ draft.site_used_gb === null ? '未知' : draft.site_used_gb + ' GiB' }}</span>
                         </div>
+                        <div class="sm-stat">
+                            <span class="sm-stat-k">抓取来源</span>
+                            <span class="sm-stat-v">{{ (draft.rss_url || '').trim() ? 'RSS · ' + (draft.rss_rows || 50) + ' 条' : '列表 · ' + (draft.pages || 1) + ' 页' }}</span>
+                        </div>
+                        <div class="sm-stat">
+                            <span class="sm-stat-k">优先级</span>
+                            <span class="sm-stat-v">P{{ draft.priority }}</span>
+                        </div>
+                    </div>
 
-                        <div class="st-sec-title">抓取来源</div>
-                        <div class="st-grid">
-                            <div class="st-field span2">
-                                <div class="st-label">RSS 地址</div>
-                                <div class="rss-addr-row">
-                                    <el-input v-model="draft.rss_url" placeholder="https://pt.example.com/torrentrss.php?rows=50&amp;passkey=..." />
-                                    <el-select v-model="draft.rss_rows" class="rss-rows-pick" placeholder="推荐 50">
-                                        <el-option
-                                            v-if="draft.rss_rows && ![50, 100, 150, 200].includes(Number(draft.rss_rows))"
-                                            :value="Number(draft.rss_rows)"
-                                            :label="draft.rss_rows + ' 条（当前）'" />
-                                        <el-option :value="50" label="推荐 50" />
-                                        <el-option :value="100" label="100 条" />
-                                        <el-option :value="150" label="150 条" />
-                                        <el-option :value="200" label="200 条" />
-                                    </el-select>
-                                </div>
-                                <div class="st-help">右侧数字＝每次从这条 RSS 取多少条，保存后生效并覆盖地址里的 <b>rows=</b>；默认 <b>50</b>，少于 20 容易漏免费种。</div>
-                                <div v-if="(draft.rss_url || '').trim()" class="rss-run-note">
-                                    <div class="rss-run-note-title">
-                                        <span>填了 RSS 之后的运行方式</span>
-                                        <button class="rss-note-toggle" @click="rssNoteOpen = !rssNoteOpen">
-                                            {{ rssNoteOpen ? '收起' : '展开' }}
-                                        </button>
+                    <div class="sm-body">
+                        <section class="sm-card">
+                            <div class="sm-card-h">
+                                <span class="sm-ic"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9" /><path d="M12 11v5M12 7.6v.6" /></svg></span>
+                                <span class="sm-card-t">基本信息</span>
+                                <span class="sm-card-hint">名称 · 地址 · 优先级</span>
+                            </div>
+                            <div class="sm-card-b">
+                                <div class="sm-grid">
+                                    <div class="sm-f">
+                                        <div class="sm-l">站点名称</div>
+                                        <el-input v-model="draft.name" placeholder="例如 家园 / 天空 / 馒头" />
+                                        <div class="sm-help">会写进种子名，建好后尽量别再改；改成中文不影响已存数据。</div>
                                     </div>
-                                    <div class="rss-run-note-sum">抓种只认这条 RSS，Cookie 只核对详情，选种只在本轮条目里挑。</div>
-                                    <div v-show="rssNoteOpen" class="rss-run-note-body">
-                                        <ol>
-                                            <li><b>抓种只认这一条 RSS</b>：每个抓种周期拉一次这个地址，只拿「有哪些新种」，条数按上面选的条数覆盖。</li>
-                                            <li><b>Cookie 只负责核对详情</b>：逐条打开 details.php 确认促销、免费剩余、H&amp;R、做种数、体积，不再去列表页翻。</li>
-                                            <li><b>刷流选种只在这批里挑</b>：直接从本轮 RSS 条目中筛，不会再回候选库捞历史旧种，老种子留着做种不会重复下载。</li>
-                                            <li><b>本轮为空就空着</b>：RSS 没新种或撞上站点的限流，这一轮不选种，等下个周期，绝不啃旧种子凑数。</li>
-                                        </ol>
-                                        <div class="rss-count-note">
-                                            <div class="rss-count-note-title">条数直接决定能抓到多少种</div>
-                                            <p><b>RSS 只给最近 N 条</b>，N 太小时新种几分钟就把免费种挤出窗口，整段漏抓。实测：地址里 rows=10，同一个站只抓到 6 条免费种；把条数提到 50 条，同一个站抓到 33 条。</p>
-                                            <p><b>N 也不是越大越好</b>：每条都要用 Cookie 开一次详情页核对促销、免费剩余和 H&amp;R，请求数≈条数。条数开太大，单轮会明显变慢，还容易被站点当成扫站而限流。</p>
-                                            <p class="rss-count-note-advice">建议 <b>50</b>：出种快的站可以到 <b>100</b>，低于 <b>20</b> 基本会漏免费种。</p>
-                                            <p class="rss-count-note-advice"><b>只对 NexusPHP 站生效</b>：M-Team（API Key）、PeerGo、Gazelle（音乐站）三类解析器走各自的站点接口直接拉免费种列表，RSS 地址填了不会被使用，也不会报错。</p>
+                                    <div class="sm-f">
+                                        <div class="sm-l">解析方式</div>
+                                        <el-select v-model="draft.type" placeholder="自动（按凭证推断）" style="width:100%;">
+                                            <el-option label="自动（按凭证推断）" value="" />
+                                            <el-option label="NexusPHP（Cookie）" value="nexusphp" />
+                                            <el-option label="M-Team（API Key）" value="mteam" />
+                                            <el-option label="PeerGo（API Key + Cookie）" value="peergo" />
+                                            <el-option label="Gazelle（音乐站，Cookie）" value="gazelle" />
+                                            <el-option label="RSS 订阅" value="rss" />
+                                        </el-select>
+                                        <div class="sm-help">
+                                            NexusPHP：传统 PT 站，填地址 + 浏览器 Cookie；M-Team：走 x-api-key，只填 Key；PeerGo：新版 React 站（如 rousi.pro），Key 读列表 + Cookie 下种；Gazelle：音乐站（如 DIC Music），免费种按列表页 tl_free 认。
                                         </div>
-                                        <div class="rss-run-note-foot">留空则退回站点列表页抓取；填了但不想用，把下面的「用 RSS 抓种」关掉即可，RSS 地址会留在配置里。</div>
                                     </div>
                                 </div>
-                                <div v-else class="st-help">
-                                    留空则按站点列表页抓取全部新种。填上 RSS 后，抓种、核对、选种会整体切到 RSS 流程。
+                                <div class="sm-grid">
+                                    <div class="sm-f wide">
+                                        <div class="sm-l">站点域名</div>
+                                        <el-input v-model="draft.base_url" placeholder="https://pt.example.com" />
+                                        <div class="sm-help">域名键由地址自动推导，改地址会重建键；图标 / 统计 / 账号快照都按域名存。</div>
+                                    </div>
                                 </div>
-                            </div>
-                        </div>
-
-                        <div class="st-grid cols3" v-if="(draft.rss_url || '').trim()">
-                            <div class="st-field">
-                                <div class="st-label">用 RSS 抓种</div>
-                                <el-switch v-model="draft.rss_fetch" />
-                                <div class="st-help">关闭后仍按站点列表页抓取，RSS 只是留在配置里。</div>
-                            </div>
-                            <div class="st-field">
-                                <div class="st-label">详情页核对</div>
-                                <el-switch v-model="draft.rss_detail_check" />
-                                <div class="st-help">用 Cookie 逐条读 details.php，确认当前促销、H&amp;R、免费截止和做种数。关闭后只看标题文字，容易把非免费种当免费。</div>
-                            </div>
-                            <div class="st-field">
-                                <div class="st-label">每次抓几条</div>
-                                <el-input-number v-model="draft.rss_rows" :min="0" :max="200" :step="10" controls-position="right" class="st-num" />
-                                <div class="st-help">建议 50。填 0 或不填按 50 处理；条数太小会漏掉免费种，太大每条都要开详情页核对，单轮变慢且易被站点限流。</div>
-                            </div>
-                        </div>
-
-                        <div class="st-sec-title">抓种调度</div>
-                        <div class="st-grid cols3">
-                            <div class="st-field">
-                                <div class="st-label">抓种周期（分钟）</div>
-                                <el-input-number v-model="draft.fetch_interval" :min="0" :max="1440" :step="10" controls-position="right" class="st-num" />
-                                <div class="st-help">0 = 每轮都抓；填了就按这个间隔抓本站（敏感站填 30、60）。</div>
-                            </div>
-                            <div class="st-field">
-                                <div class="st-label">超时（秒）</div>
-                                <el-input-number v-model="draft.timeout" :min="0" :max="300" controls-position="right" class="st-num" />
-                                <div class="st-help">单次请求超时，0 = 不限制（站点慢建议留 30）。</div>
-                            </div>
-                            <div class="st-field">
-                                <div class="st-label">抓取页数</div>
-                                <el-input-number v-model="draft.pages" :min="1" :max="20" controls-position="right" class="st-num" />
-                                <div class="st-help">列表页翻几页，1 = 只抓第一页；RSS 模式不看这项。</div>
-                            </div>
-                        </div>
-
-                        <div class="st-grid cols3">
-                            <div class="st-field">
-                                <div class="st-label">本站排除关键词</div>
-                                <el-input v-model="draft.filter" placeholder="例如 演唱会, 综艺" />
-                                <div class="st-help">命中任一关键词即跳过，逗号或换行分隔；与全局排除规则叠加。</div>
-                            </div>
-                            <div class="st-field">
-                                <div class="st-label">备注</div>
-                                <el-input v-model="draft.note" placeholder="例如 主刷站 / 只刷免费种" />
-                            </div>
-                            <div class="st-field">
-                                <div class="st-label">站点 User-Agent</div>
-                                <el-input v-model="draft.user_agent" placeholder="留空则用默认 UA" />
-                                <div class="st-help">建议和拿 Cookie 的浏览器保持一致。</div>
-                            </div>
-                        </div>
-
-                        <div class="st-sec-title">下载与保存</div>
-                        <div class="st-grid">
-                            <div class="st-field">
-                                <div class="st-label">下载器</div>
-                                <el-select v-model="draft.downloader" placeholder="选择下载器" style="width:100%;">
-                                    <el-option
-                                        v-for="d in downloaders"
-                                        :key="d.alias"
-                                        :value="d.alias"
-                                        :label="d.alias + (d.url ? ' · ' + shortHost(d.url) : '')" />
-                                </el-select>
-                                <div class="st-help">种子推给哪个 qBittorrent。选项来自「下载器配置」页的别名；没选过就默认用第一个。</div>
-                            </div>
-                            <div class="st-field">
-                                <div class="st-label">保存路径</div>
-                                <el-input v-model="draft.save_path" :placeholder="savePathPlaceholder" clearable />
-                                <div class="st-help">
-                                    这个站点的种子落到哪个目录（qB 所在机器上的绝对路径）。
-                                    留空就用所绑定下载器的默认保存路径，在「下载器配置」页里改。
-                                </div>
-                            </div>
-                        </div>
-
-                    </div>
-
-<div class="st-sec-title">代理与配额</div>
-                    <div class="st-grid cols3">
-                        <div class="st-field">
-                            <div class="st-switch-line">
-                                <el-switch v-model="draft.proxy" />
-                                <span class="st-switch-label">使用系统代理</span>
-                            </div>
-                            <div class="st-help">抓种、账号刷新与下载都走「系统设置 → 代理」的全局代理；没配置时直连。</div>
-                        </div>
-                        <div class="st-field">
-                            <div class="st-switch-line">
-                                <el-switch
-                                    :model-value="limitPanel"
-                                    @update:model-value="v => toggleLimitPanel(v)" />
-                                <span class="st-switch-label">访问频率限制</span>
-                            </div>
-                            <div class="st-help">关掉按默认 3 秒间隔请求；打开后按下面三项来。</div>
-                        </div>
-                        <div class="st-field">
-                            <div class="st-switch-line">
-                                <el-switch
-                                    :model-value="draft.daily_add_limit > 0"
-                                    @update:model-value="v => draft.daily_add_limit = v ? (draft.daily_add_limit > 0 ? draft.daily_add_limit : 1) : 0" />
-                                <span class="st-switch-label">每日加种配额</span>
-                            </div>
-                            <div v-if="draft.daily_add_limit > 0" class="st-switch-num">
-                                <el-input-number
-                                    v-model="draft.daily_add_limit"
-                                    :min="1"
-                                    :max="999"
-                                    :controls="false"
-                                    class="st-num" />
-                                <span class="st-switch-unit">个 / 24 小时</span>
-                            </div>
-                            <div class="st-help" v-if="draft.daily_add_limit > 0">
-                                近 24 小时已加 {{ draft.daily_add_used }} 个；加满后整站跳过，只算进下载器的种子。
-                            </div>
-                            <div class="st-help" v-else>滚动 24 小时内加满即整站跳过。</div>
-                        </div>
-                    </div>
-
-                    <div v-if="limitPanel" class="st-limit">
-                        <div class="st-limit-cards">
-                            <div class="st-limit-col">
-                            <div class="st-limit-card">
-                                <span class="st-limit-tag">单位周期（秒）</span>
-                                <div class="st-limit-body">
-                                    <span class="st-limit-ico">
-                                        <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round">
-                                            <circle cx="12" cy="12" r="9" />
-                                            <path d="M12 7.5v5l3 1.8" />
-                                        </svg>
-                                    </span>
-                                    <el-input-number
-                                        v-model="draft.limit_interval"
-                                        :min="0"
-                                        :max="86400"
-                                        :controls="false"
-                                        class="st-limit-input" />
-                                </div>
-                            </div>
-                                <div class="st-limit-hint">限流的时间单位</div>
-                            </div>
-                            <div class="st-limit-col">
-                            <div class="st-limit-card">
-                                <span class="st-limit-tag">周期内访问次数</span>
-                                <div class="st-limit-body">
-                                    <span class="st-limit-ico">
-                                        <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round">
-                                            <rect x="3.5" y="5" width="17" height="14" rx="2.5" />
-                                            <path d="M7.5 9.5h5M7.5 13h9M7.5 16.5h6" />
-                                        </svg>
-                                    </span>
-                                    <el-input-number
-                                        v-model="draft.limit_count"
-                                        :min="0"
-                                        :max="1000"
-                                        :controls="false"
-                                        class="st-limit-input" />
-                                </div>
-                            </div>
-                                <div class="st-limit-hint">周期内允许的次数</div>
-                            </div>
-                            <div class="st-limit-col">
-                            <div class="st-limit-card">
-                                <span class="st-limit-tag">访问间隔（秒）</span>
-                                <div class="st-limit-body">
-                                    <span class="st-limit-ico">
-                                        <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round">
-                                            <path d="M7 3.5h10M7 20.5h10M8 3.5c0 4 4 5.5 4 5.5s4-1.5 4-5.5M8 20.5c0-4 4-5.5 4-5.5s4 1.5 4 5.5" />
-                                            <path d="M10.2 9.4h3.6v1.1h-3.6z" fill="currentColor" stroke="none" />
-                                            <path d="M12 12v1.2" />
-                                        </svg>
-                                    </span>
-                                    <el-input-number
-                                        v-model="draft.limit_seconds"
-                                        :min="0"
-                                        :max="3600"
-                                        :controls="false"
-                                        class="st-limit-input" />
-                                </div>
-                            </div>
-                                <div class="st-limit-hint">每次访问的最小间隔</div>
-                            </div>
-                        </div>
-                        <div class="st-limit-foot">
-                            关掉时按默认 3 秒间隔请求（站点默认就有这层安全间隔）；打开后完全按上面三项来，三项都填 0 就是彻底不限速。
-                            抓种、下载种子、刷新账号数据共用这一份额度；站点回 429 时会自动整站冷却，不影响其它站点。
-                        </div>
-                    </div>
-
-                    <div class="st-quota">
-                    <div class="st-limit-head">
-                        <span class="st-quota-dot"></span>
-                        <span class="st-limit-head-text">站点体积上限</span>
-                        <span class="st-daily-badge" v-if="draft.site_quota_mode === 'custom' && draft.site_quota > 0">
-                            下载器里本站已占 {{ draft.site_used_gb === null ? '未知' : draft.site_used_gb + ' GiB' }} / {{ draft.site_quota }} GiB
-                        </span>
-                        <span class="st-daily-badge st-daily-badge-off" v-else-if="draft.site_quota_mode === 'unlimited'">
-                            {{ draft.site_used_gb === null ? '本站已占未知' : '本站已占 ' + draft.site_used_gb + ' GiB' }} · 本站不限
-                        </span>
-                        <span class="st-daily-badge st-daily-badge-off" v-else>
-                            {{ draft.site_used_gb === null ? '本站已占未知' : '本站已占 ' + draft.site_used_gb + ' GiB' }} · 跟随默认上限
-                        </span>
-                    </div>
-
-                    <div class="st-limit">
-                        <div class="st-limit-cards">
-                            <div class="st-limit-col">
-                                <div class="st-limit-card">
-                                    <span class="st-limit-tag">配额模式</span>
-                                    <div class="st-limit-body">
-                                        <el-radio-group v-model="draft.site_quota_mode" size="small">
-                                            <el-radio-button label="default">跟随默认</el-radio-button>
-                                            <el-radio-button label="unlimited">本站不限</el-radio-button>
-                                            <el-radio-button label="custom">自定义上限</el-radio-button>
-                                        </el-radio-group>
+                                <div class="sm-grid">
+                                    <div class="sm-f">
+                                        <div class="sm-l">优先级</div>
+                                        <el-input-number v-model="draft.priority" :min="0" :max="999" :step="1" step-strictly controls-position="right" class="st-num" />
+                                        <div class="sm-help">越小越优先，默认 5；候选比下载位多时先挑优先级高的站（关闭「下载位轮值」才生效）。</div>
+                                    </div>
+                                    <div class="sm-f">
+                                        <div class="sm-l">上传限速（MiB/s）</div>
+                                        <el-input-number v-model="draft.upload_limit" :min="0" :max="100000" :step="10" :precision="1" controls-position="right" class="st-num" />
+                                        <div class="sm-help">加种时写进 qB 的单种上传限速，默认 100；填 0 跟随 qB 全局设置。</div>
+                                        <div class="sm-help warn">对照站点规则里的速度上限填：超速、刷流是封号主因，压得过低会影响分享率与 H&amp;R。</div>
+                                        <a class="sm-link" href="#" @click.prevent="openNotice">限速须按站点规则设置 · 查看须知与免责</a>
                                     </div>
                                 </div>
                             </div>
-                            <div class="st-limit-col" v-if="draft.site_quota_mode === 'custom'">
-                                <div class="st-limit-card">
-                                    <span class="st-limit-tag">本站合计占用上限（GiB）</span>
-                                    <div class="st-limit-body">
-                                        <span class="st-limit-ico">
-                                            <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round">
-                                                <ellipse cx="12" cy="6" rx="7" ry="2.6" />
-                                                <path d="M5 6v6c0 1.4 3.1 2.6 7 2.6s7-1.2 7-2.6V6" />
-                                                <path d="M5 12v6c0 1.4 3.1 2.6 7 2.6s7-1.2 7-2.6v-6" />
-                                            </svg>
+                        </section>
+
+                        <section class="sm-card">
+                            <div class="sm-card-h">
+                                <span class="sm-ic"><svg viewBox="0 0 24 24"><path d="M4 11a8 8 0 0 1 8-8M4 17a14 14 0 0 1 14-14" /><circle cx="5" cy="19" r="1.6" /></svg></span>
+                                <span class="sm-card-t">抓取来源</span>
+                                <span class="sm-card-hint">RSS 或列表页</span>
+                            </div>
+                            <div class="sm-card-b">
+                                <div class="sm-f">
+                                    <div class="sm-l">RSS 地址</div>
+                                    <div class="rss-addr-row">
+                                        <el-input v-model="draft.rss_url" placeholder="https://pt.example.com/torrentrss.php?rows=50&amp;passkey=..." />
+                                        <el-select v-model="draft.rss_rows" class="rss-rows-pick" placeholder="推荐 50">
+                                            <el-option
+                                                v-if="draft.rss_rows && ![50, 100, 150, 200].includes(Number(draft.rss_rows))"
+                                                :value="Number(draft.rss_rows)"
+                                                :label="draft.rss_rows + ' 条（当前）'" />
+                                            <el-option :value="50" label="推荐 50" />
+                                            <el-option :value="100" label="100 条" />
+                                            <el-option :value="150" label="150 条" />
+                                            <el-option :value="200" label="200 条" />
+                                        </el-select>
+                                    </div>
+                                    <div class="sm-help">右侧数字＝每次从这条 RSS 取多少条，保存后生效并覆盖地址里的 <b>rows=</b>；默认 <b>50</b>，少于 20 容易漏免费种。</div>
+                                    <div v-if="(draft.rss_url || '').trim()" class="rss-run-note">
+                                        <div class="rss-run-note-title">
+                                            <span>填了 RSS 之后的运行方式</span>
+                                            <button class="rss-note-toggle" @click="rssNoteOpen = !rssNoteOpen">
+                                                {{ rssNoteOpen ? '收起' : '展开' }}
+                                            </button>
+                                        </div>
+                                        <div class="rss-run-note-sum">抓种只认这条 RSS，Cookie 只核对详情，选种只在本轮条目里挑。</div>
+                                        <div v-show="rssNoteOpen" class="rss-run-note-body">
+                                            <ol>
+                                                <li><b>抓种只认这一条 RSS</b>：每个抓种周期拉一次这个地址，只拿「有哪些新种」，条数按上面选的条数覆盖。</li>
+                                                <li><b>Cookie 只负责核对详情</b>：逐条打开 details.php 确认促销、免费剩余、H&amp;R、做种数、体积，不再去列表页翻。</li>
+                                                <li><b>刷流选种只在这批里挑</b>：直接从本轮 RSS 条目中筛，不会再回候选库捞历史旧种，老种子留着做种不会重复下载。</li>
+                                                <li><b>本轮为空就空着</b>：RSS 没新种或撞上站点的限流，这一轮不选种，等下个周期，绝不啃旧种子凑数。</li>
+                                            </ol>
+                                            <div class="rss-count-note">
+                                                <div class="rss-count-note-title">条数直接决定能抓到多少种</div>
+                                                <p><b>RSS 只给最近 N 条</b>，N 太小时新种几分钟就把免费种挤出窗口，整段漏抓。实测：地址里 rows=10，同一个站只抓到 6 条免费种；把条数提到 50 条，同一个站抓到 33 条。</p>
+                                                <p><b>N 也不是越大越好</b>：每条都要用 Cookie 开一次详情页核对促销、免费剩余和 H&amp;R，请求数≈条数。条数开太大，单轮会明显变慢，还容易被站点当成扫站而限流。</p>
+                                                <p class="rss-count-note-advice">建议 <b>50</b>：出种快的站可以到 <b>100</b>，低于 <b>20</b> 基本会漏免费种。</p>
+                                                <p class="rss-count-note-advice"><b>只对 NexusPHP 站生效</b>：M-Team（API Key）、PeerGo、Gazelle（音乐站）三类解析器走各自的站点接口直接拉免费种列表，RSS 地址填了不会被使用，也不会报错。</p>
+                                            </div>
+                                            <div class="rss-run-note-foot">留空则退回站点列表页抓取；填了但不想用，把下面的「用 RSS 抓种」关掉即可，RSS 地址会留在配置里。</div>
+                                        </div>
+                                    </div>
+                                    <div v-else class="sm-help">
+                                        留空则按站点列表页抓取全部新种。填上 RSS 后，抓种、核对、选种会整体切到 RSS 流程。
+                                    </div>
+                                </div>
+                                <div class="sm-grid c3" v-if="(draft.rss_url || '').trim()">
+                                    <div class="sm-f">
+                                        <div class="sm-toggle" :class="{ 'is-on': draft.rss_fetch !== false }">
+                                            <div class="sm-toggle-row">
+                                                <el-switch v-model="draft.rss_fetch" size="small" />
+                                                <span class="sm-toggle-name">用 RSS 抓种</span>
+                                            </div>
+                                            <div class="sm-help">关掉仍按列表页抓，RSS 只留在配置里。</div>
+                                        </div>
+                                    </div>
+                                    <div class="sm-f">
+                                        <div class="sm-toggle" :class="{ 'is-on': draft.rss_detail_check !== false }">
+                                            <div class="sm-toggle-row">
+                                                <el-switch v-model="draft.rss_detail_check" size="small" />
+                                                <span class="sm-toggle-name">详情页核对</span>
+                                            </div>
+                                            <div class="sm-help">用 Cookie 逐条读详情页确认促销与 H&amp;R；关掉只看标题，易把非免费当免费。</div>
+                                        </div>
+                                    </div>
+                                    <div class="sm-f">
+                                        <div class="sm-l">每次抓几条</div>
+                                        <el-input-number v-model="draft.rss_rows" :min="0" :max="200" :step="10" controls-position="right" class="st-num" />
+                                        <div class="sm-help">建议 50；填 0 或不填按 50 处理。</div>
+                                    </div>
+                                </div>
+                            </div>
+                        </section>
+
+                        <section class="sm-card">
+                            <div class="sm-card-h">
+                                <span class="sm-ic"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9" /><path d="M12 7.5V12l3 1.8" /></svg></span>
+                                <span class="sm-card-t">抓种调度</span>
+                                <span class="sm-card-hint">周期 · 超时 · 过滤</span>
+                            </div>
+                            <div class="sm-card-b">
+                                <div class="sm-grid c3">
+                                    <div class="sm-f">
+                                        <div class="sm-l">抓种周期（分钟）</div>
+                                        <el-input-number v-model="draft.fetch_interval" :min="0" :max="1440" :step="10" controls-position="right" class="st-num" />
+                                        <div class="sm-help">0 = 每轮都抓；填了就按这个间隔抓本站（敏感站填 30、60）。</div>
+                                    </div>
+                                    <div class="sm-f">
+                                        <div class="sm-l">超时（秒）</div>
+                                        <el-input-number v-model="draft.timeout" :min="0" :max="300" controls-position="right" class="st-num" />
+                                        <div class="sm-help">单次请求超时，0 = 不限制（站点慢建议留 30）。</div>
+                                    </div>
+                                    <div class="sm-f">
+                                        <div class="sm-l">抓取页数</div>
+                                        <el-input-number v-model="draft.pages" :min="1" :max="20" controls-position="right" class="st-num" />
+                                        <div class="sm-help">列表页翻几页，1 = 只抓第一页；RSS 模式不看这项。</div>
+                                    </div>
+                                </div>
+                                <div class="sm-grid c3">
+                                    <div class="sm-f">
+                                        <div class="sm-l">本站排除关键词</div>
+                                        <el-input v-model="draft.filter" placeholder="例如 演唱会, 综艺" />
+                                        <div class="sm-help">命中任一关键词即跳过，逗号或换行分隔；与全局排除规则叠加。</div>
+                                    </div>
+                                    <div class="sm-f">
+                                        <div class="sm-l">备注</div>
+                                        <el-input v-model="draft.note" placeholder="例如 主刷站 / 只刷免费种" />
+                                    </div>
+                                    <div class="sm-f">
+                                        <div class="sm-l">站点 User-Agent</div>
+                                        <el-input v-model="draft.user_agent" placeholder="留空则用默认 UA" />
+                                        <div class="sm-help">建议和拿 Cookie 的浏览器保持一致。</div>
+                                    </div>
+                                </div>
+                            </div>
+                        </section>
+
+                        <section class="sm-card">
+                            <div class="sm-card-h">
+                                <span class="sm-ic"><svg viewBox="0 0 24 24"><path d="M12 4v10M8.5 10.5 12 14l3.5-3.5" /><path d="M5 17.5V19h14v-1.5" /></svg></span>
+                                <span class="sm-card-t">下载与保存</span>
+                                <span class="sm-card-hint">推给哪个下载器</span>
+                            </div>
+                            <div class="sm-card-b">
+                                <div class="sm-grid">
+                                    <div class="sm-f">
+                                        <div class="sm-l">下载器</div>
+                                        <el-select v-model="draft.downloader" placeholder="选择下载器" style="width:100%;">
+                                            <el-option
+                                                v-for="d in downloaders"
+                                                :key="d.alias"
+                                                :value="d.alias"
+                                                :label="d.alias + (d.url ? ' · ' + shortHost(d.url) : '')" />
+                                        </el-select>
+                                        <div class="sm-help">种子推给哪个 qBittorrent。选项来自「下载器配置」页的别名；没选过就默认用第一个。</div>
+                                    </div>
+                                    <div class="sm-f">
+                                        <div class="sm-l">保存路径</div>
+                                        <el-input v-model="draft.save_path" :placeholder="savePathPlaceholder" clearable />
+                                        <div class="sm-help">这个站点的种子落到哪个目录（qB 所在机器上的绝对路径）。留空就用下载器的默认保存路径。</div>
+                                    </div>
+                                </div>
+                            </div>
+                        </section>
+
+                        <section class="sm-card">
+                            <div class="sm-card-h">
+                                <span class="sm-ic"><svg viewBox="0 0 24 24"><path d="M12 3.5 5 6.5v5c0 4 3 7.4 7 9 4-1.6 7-5 7-9v-5l-7-3z" /><path d="M9.2 12.2l2 2 3.6-3.8" /></svg></span>
+                                <span class="sm-card-t">代理与配额</span>
+                                <span class="sm-card-hint">代理 · 频率 · 额度</span>
+                            </div>
+                            <div class="sm-card-b">
+                                <div class="sm-grid c3">
+                                    <div class="sm-f">
+                                        <div class="sm-toggle" :class="{ 'is-on': draft.proxy }">
+                                            <div class="sm-toggle-row">
+                                                <el-switch v-model="draft.proxy" size="small" />
+                                                <span class="sm-toggle-name">使用系统代理</span>
+                                            </div>
+                                            <div class="sm-help">抓种、账号刷新与下载都走「系统设置 → 代理」的全局代理；没配置时直连。</div>
+                                        </div>
+                                    </div>
+                                    <div class="sm-f">
+                                        <div class="sm-toggle" :class="{ 'is-on': limitPanel }">
+                                            <div class="sm-toggle-row">
+                                                <el-switch :model-value="limitPanel" @update:model-value="v => toggleLimitPanel(v)" size="small" />
+                                                <span class="sm-toggle-name">访问频率限制</span>
+                                            </div>
+                                            <div class="sm-help">关掉按默认 3 秒间隔请求；打开后按下面三项来。</div>
+                                        </div>
+                                    </div>
+                                    <div class="sm-f">
+                                        <div class="sm-toggle" :class="{ 'is-on': draft.daily_add_limit > 0 }">
+                                            <div class="sm-toggle-row">
+                                                <el-switch
+                                                    :model-value="draft.daily_add_limit > 0"
+                                                    @update:model-value="v => draft.daily_add_limit = v ? (draft.daily_add_limit > 0 ? draft.daily_add_limit : 1) : 0"
+                                                    size="small" />
+                                                <span class="sm-toggle-name">每日加种配额</span>
+                                            </div>
+                                            <div v-if="draft.daily_add_limit > 0" class="st-switch-num">
+                                                <el-input-number v-model="draft.daily_add_limit" :min="1" :max="999" :controls="false" class="st-num" />
+                                                <span class="st-switch-unit">个 / 24 小时</span>
+                                            </div>
+                                            <div class="sm-help" v-if="draft.daily_add_limit > 0">
+                                                近 24 小时已加 {{ draft.daily_add_used }} 个；加满后整站跳过。
+                                            </div>
+                                            <div class="sm-help" v-else>滚动 24 小时内加满即整站跳过。</div>
+                                        </div>
+                                    </div>
+                                </div>
+
+                                <div v-if="limitPanel" class="st-limit">
+                                    <div class="st-limit-cards">
+                                        <div class="st-limit-col">
+                                            <div class="st-limit-card">
+                                                <span class="st-limit-tag">单位周期（秒）</span>
+                                                <div class="st-limit-body">
+                                                    <span class="st-limit-ico">
+                                                        <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round">
+                                                            <circle cx="12" cy="12" r="9" />
+                                                            <path d="M12 7.5v5l3 1.8" />
+                                                        </svg>
+                                                    </span>
+                                                    <el-input-number v-model="draft.limit_interval" :min="0" :max="86400" :controls="false" class="st-limit-input" />
+                                                </div>
+                                            </div>
+                                            <div class="st-limit-hint">限流的时间单位</div>
+                                        </div>
+                                        <div class="st-limit-col">
+                                            <div class="st-limit-card">
+                                                <span class="st-limit-tag">周期内访问次数</span>
+                                                <div class="st-limit-body">
+                                                    <span class="st-limit-ico">
+                                                        <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round">
+                                                            <rect x="3.5" y="5" width="17" height="14" rx="2.5" />
+                                                            <path d="M7.5 9.5h5M7.5 13h9M7.5 16.5h6" />
+                                                        </svg>
+                                                    </span>
+                                                    <el-input-number v-model="draft.limit_count" :min="0" :max="1000" :controls="false" class="st-limit-input" />
+                                                </div>
+                                            </div>
+                                            <div class="st-limit-hint">周期内允许的次数</div>
+                                        </div>
+                                        <div class="st-limit-col">
+                                            <div class="st-limit-card">
+                                                <span class="st-limit-tag">访问间隔（秒）</span>
+                                                <div class="st-limit-body">
+                                                    <span class="st-limit-ico">
+                                                        <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round">
+                                                            <path d="M7 3.5h10M7 20.5h10M8 3.5c0 4 4 5.5 4 5.5s4-1.5 4-5.5M8 20.5c0-4 4-5.5 4-5.5s4 1.5 4 5.5" />
+                                                            <path d="M10.2 9.4h3.6v1.1h-3.6z" fill="currentColor" stroke="none" />
+                                                            <path d="M12 12v1.2" />
+                                                        </svg>
+                                                    </span>
+                                                    <el-input-number v-model="draft.limit_seconds" :min="0" :max="3600" :controls="false" class="st-limit-input" />
+                                                </div>
+                                            </div>
+                                            <div class="st-limit-hint">每次访问的最小间隔</div>
+                                        </div>
+                                    </div>
+                                    <div class="st-limit-foot">
+                                        关掉时按默认 3 秒间隔请求；打开后完全按上面三项来，三项都填 0 就是彻底不限速。
+                                        抓种、下载种子、刷新账号数据共用这一份额度；站点回 429 时会自动整站冷却，不影响其它站点。
+                                    </div>
+                                </div>
+
+                                <div class="sm-quota">
+                                    <div class="st-limit-head">
+                                        <span class="st-limit-head-text">站点体积上限</span>
+                                        <span class="st-daily-badge" v-if="draft.site_quota_mode === 'custom' && draft.site_quota > 0">
+                                            下载器里本站已占 {{ draft.site_used_gb === null ? '未知' : draft.site_used_gb + ' GiB' }} / {{ draft.site_quota }} GiB
                                         </span>
-                                        <el-input-number
-                                            v-model="draft.site_quota"
-                                            :min="0"
-                                            :max="1000000"
-                                            :step="100"
-                                            :precision="0"
-                                            :controls="false"
-                                            class="st-limit-input" />
+                                        <span class="st-daily-badge st-daily-badge-off" v-else-if="draft.site_quota_mode === 'unlimited'">
+                                            {{ draft.site_used_gb === null ? '本站已占未知' : '本站已占 ' + draft.site_used_gb + ' GiB' }} · 本站不限
+                                        </span>
+                                        <span class="st-daily-badge st-daily-badge-off" v-else>
+                                            {{ draft.site_used_gb === null ? '本站已占未知' : '本站已占 ' + draft.site_used_gb + ' GiB' }} · 跟随默认上限
+                                        </span>
+                                    </div>
+                                    <div class="st-limit">
+                                        <div class="st-limit-cards">
+                                            <div class="st-limit-col">
+                                                <div class="st-limit-card">
+                                                    <span class="st-limit-tag">配额模式</span>
+                                                    <div class="st-limit-body">
+                                                        <el-radio-group v-model="draft.site_quota_mode" size="small">
+                                                            <el-radio-button label="default">跟随默认</el-radio-button>
+                                                            <el-radio-button label="unlimited">本站不限</el-radio-button>
+                                                            <el-radio-button label="custom">自定义上限</el-radio-button>
+                                                        </el-radio-group>
+                                                    </div>
+                                                </div>
+                                            </div>
+                                            <div class="st-limit-col" v-if="draft.site_quota_mode === 'custom'">
+                                                <div class="st-limit-card">
+                                                    <span class="st-limit-tag">本站合计占用上限（GiB）</span>
+                                                    <div class="st-limit-body">
+                                                        <span class="st-limit-ico">
+                                                            <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round">
+                                                                <ellipse cx="12" cy="6" rx="7" ry="2.6" />
+                                                                <path d="M5 6v6c0 1.4 3.1 2.6 7 2.6s7-1.2 7-2.6V6" />
+                                                                <path d="M5 12v6c0 1.4 3.1 2.6 7 2.6s7-1.2 7-2.6v-6" />
+                                                            </svg>
+                                                        </span>
+                                                        <el-input-number v-model="draft.site_quota" :min="0" :max="1000000" :step="100" :precision="0" :controls="false" class="st-limit-input" />
+                                                    </div>
+                                                </div>
+                                                <div class="st-limit-hint">只对这一站生效；填 0 等同于「跟随默认」</div>
+                                            </div>
+                                        </div>
+                                        <div class="st-limit-foot">
+                                            「跟随默认」用「刷流配置 - 默认站点体积配额」的值，「本站不限」优先级最高。
+                                            占用按 qB 站点标签统计（已完成 + 下载中）：抓种前已占满这一轮就不抓，加种前会超上限就跳过这一颗。
+                                        </div>
                                     </div>
                                 </div>
-                                <div class="st-limit-hint">只对这一站生效；填 0 等同于「跟随默认」</div>
                             </div>
-                        </div>
-                        <div class="st-limit-foot">
-                            「跟随默认」用「刷流配置 - 默认站点体积配额」的值，「本站不限」优先级最高。
-                            占用按 qB 站点标签统计（已完成 + 下载中）：抓种前已占满这一轮就不抓，加种前会超上限就跳过这一颗。
-                        </div>
-                    </div>
+                        </section>
+
+                        <section class="sm-card">
+                            <div class="sm-card-h">
+                                <span class="sm-ic"><svg viewBox="0 0 24 24"><circle cx="8.5" cy="12" r="3.2" /><path d="M11.7 12H20M17 12v3M14 12v2.2" /></svg></span>
+                                <span class="sm-card-t">凭证</span>
+                                <span class="sm-card-hint">Cookie / API Key</span>
+                            </div>
+                            <div class="sm-card-b">
+                                <el-tabs v-model="apiTab" class="st-tabs">
+                                    <el-tab-pane label="COOKIE" name="cookie">
+                                        <div class="sm-f">
+                                            <div class="sm-l">
+                                                站点 Cookie
+                                                <el-button v-if="draft.has_cookie" link size="small" :loading="secretBusy" @click="loadSecret(draft, true)">查看</el-button>
+                                            </div>
+                                            <el-input
+                                                v-model="draft.cookie"
+                                                type="textarea"
+                                                :rows="5"
+                                                :placeholder="secretPlaceholder(draft.cookie, '粘贴浏览器里该站点的整条 Cookie', draft.has_cookie)" />
+                                            <div class="sm-help">F12 → 网络 → 任意请求 → 请求头里的整条 Cookie；留空保存即沿用旧值。</div>
+                                            <div v-if="secretError" class="sm-help warn">{{ secretError }}</div>
+                                        </div>
+                                    </el-tab-pane>
+                                    <el-tab-pane label="API" name="api">
+                                        <div class="sm-grid">
+                                            <div class="sm-f wide">
+                                                <div class="sm-l">请求头 Authorization</div>
+                                                <el-input
+                                                    :model-value="headerValue('Authorization')"
+                                                    placeholder="Bearer xxxxxxxx"
+                                                    @update:model-value="v => setHeaderValue('Authorization', v)" />
+                                                <div class="sm-help">少数站点用 Authorization 头鉴权。</div>
+                                            </div>
+                                        </div>
+                                        <div class="sm-grid">
+                                            <div class="sm-f">
+                                                <div class="sm-l">
+                                                    API Key
+                                                    <el-button v-if="draft.has_api_key" link size="small" :loading="secretBusy" @click="loadSecret(draft, true)">查看</el-button>
+                                                </div>
+                                                <el-input v-model="draft.api_key" :placeholder="secretPlaceholder(draft.api_key, '例如 M-Team 的 x-api-key', draft.has_api_key)" />
+                                            </div>
+                                            <div class="sm-f">
+                                                <div class="sm-l">
+                                                    备用令牌 Token
+                                                    <el-button v-if="draft.has_token" link size="small" :loading="secretBusy" @click="loadSecret(draft, true)">查看</el-button>
+                                                </div>
+                                                <el-input v-model="draft.token" :placeholder="secretPlaceholder(draft.token, '一般留空', draft.has_token)" />
+                                                <div class="sm-help">有 API Key 时优先用 API Key。M-Team 只填 API Key 只能读账号名，要读上传 / 下载量必须填 Cookie。</div>
+                                            </div>
+                                        </div>
+                                    </el-tab-pane>
+                                </el-tabs>
+                            </div>
+                        </section>
                     </div>
 
-                    <div class="st-sec-title">凭证</div>
-                    <el-tabs v-model="apiTab" class="st-tabs">
-                        <el-tab-pane label="COOKIE" name="cookie">
-                            <div class="st-field">
-                                <div class="st-label">
-                                    站点 Cookie
-                                    <el-button
-                                        v-if="draft.has_cookie"
-                                        link
-                                        size="small"
-                                        :loading="secretBusy"
-                                        @click="loadSecret(draft, true)">查看</el-button>
-                                </div>
-                                <el-input
-                                    v-model="draft.cookie"
-                                    type="textarea"
-                                    :rows="5"
-                                    :placeholder="secretPlaceholder(draft.cookie, '粘贴浏览器里该站点的整条 Cookie', draft.has_cookie)" />
-                                <div class="st-help">F12 → 网络 → 任意请求 → 请求头里的整条 Cookie；留空保存即沿用旧值。</div>
-                                <div v-if="secretError" class="st-help" style="color:#e6a23c;">{{ secretError }}</div>
-                            </div>
-                        </el-tab-pane>
-                        <el-tab-pane label="API" name="api">
-                            <div class="st-grid">
-                                <div class="st-field span2">
-                                    <div class="st-label">请求头 Authorization</div>
-                                    <el-input
-                                        :model-value="headerValue('Authorization')"
-                                        placeholder="Bearer xxxxxxxx"
-                                        @update:model-value="v => setHeaderValue('Authorization', v)" />
-                                    <div class="st-help">少数站点用 Authorization 头鉴权。</div>
-                                </div>
-                            </div>
-                            <div class="st-grid">
-                                <div class="st-field">
-                                    <div class="st-label">
-                                        API Key
-                                        <el-button v-if="draft.has_api_key" link size="small"
-                                                   :loading="secretBusy" @click="loadSecret(draft, true)">查看</el-button>
-                                    </div>
-                                    <el-input v-model="draft.api_key" :placeholder="secretPlaceholder(draft.api_key, '例如 M-Team 的 x-api-key', draft.has_api_key)" />
-                                </div>
-                                <div class="st-field">
-                                    <div class="st-label">
-                                        备用令牌 Token
-                                        <el-button v-if="draft.has_token" link size="small"
-                                                   :loading="secretBusy" @click="loadSecret(draft, true)">查看</el-button>
-                                    </div>
-                                    <el-input v-model="draft.token" :placeholder="secretPlaceholder(draft.token, '一般留空', draft.has_token)" />
-                                    <div class="st-help">有 API Key 时优先用 API Key。M-Team 只填 API Key 只能读账号名，要读上传/下载量必须填 Cookie。</div>
-                                </div>
-                            </div>
-                        </el-tab-pane>
-                    </el-tabs>
-
-                    <div class="st-footer">
+                    <div class="sm-foot">
                         <el-button :loading="testing" @click="testDraft">测试此站点</el-button>
-                        <div class="st-footer-right">
+                        <div class="sm-foot-right">
                             <el-button @click="closeModal">取消</el-button>
                             <el-button type="primary" :loading="saving" @click="saveDraft">保存</el-button>
                         </div>
