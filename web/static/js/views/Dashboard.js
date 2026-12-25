@@ -143,7 +143,16 @@ export default defineComponent({
             try {
                 const res = await api.get('/api/brush/idle?hours=1');
                 const items = (res && res.items) || [];
+                // 有下载器连不上时，这次只查了连得上的那几台，不能把 0 个当「全都干净」
+                const down = (res && res.unavailable) || [];
+                const downText = down.map(function (it) {
+                    return (it.alias || '下载器') + '：' + (it.reason || '连不上');
+                }).join('；');
                 if (!items.length) {
+                    if (down.length) {
+                        ElMessage.warning('这次没查到空转种，但有 ' + down.length + ' 台下载器连不上，结果不完整：' + downText);
+                        return;
+                    }
                     ElMessage.success('没有需要清理的空转种（免费期剩余 1 小时内且零上传的种子为 0）');
                     return;
                 }
@@ -153,7 +162,8 @@ export default defineComponent({
                 const more = items.length > 12 ? '\n…另有 ' + (items.length - 12) + ' 个' : '';
                 await ElMessageBox.confirm(
                     '将删除 ' + items.length + ' 个空转种（种子 + 文件一起删）：\n\n' + lines.join('\n') + more
-                        + '\n\n这些种子免费期不足 1 小时且一点没上传，留着只会占磁盘和下载位。',
+                        + '\n\n这些种子免费期不足 1 小时且一点没上传，留着只会占磁盘和下载位。'
+                        + (down.length ? ('\n\n注意：另有 ' + down.length + ' 台下载器连不上，那些台上的空转种这次没列入：' + downText) : ''),
                     '清理空转种',
                     { type: 'warning', confirmButtonText: '全部删除', cancelButtonText: '取消' },
                 );

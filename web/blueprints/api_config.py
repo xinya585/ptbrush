@@ -1097,7 +1097,13 @@ def brush_idle():
     items.sort(key=lambda x: x["_free_end"] or datetime.max)
     for item in items:
         item.pop("_free_end", None)
-    return jsonify({"hours": hours, "count": len(items), "items": items})
+    # 有下载器连不上时列表必然不完整（那几台上的空转种这次没看到）。
+    # 一起返回，前端别把「查到的 0 个」当成「全都干净」。
+    unavailable = [
+        {"alias": alias, "url": url, "reason": reason}
+        for alias, url, reason in getattr(svc, "_qb_failures", [])
+    ]
+    return jsonify({"hours": hours, "count": len(items), "items": items, "unavailable": unavailable})
 
 
 def _record_idle_deletions(svc, before: dict, hit: list) -> int:

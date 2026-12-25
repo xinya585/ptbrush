@@ -16,7 +16,7 @@ import threading
 import time
 import re
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Set
+from typing import Any, Dict, List, Optional, Set, Tuple
 from urllib.parse import urlsplit
 
 from paths import data_dir
@@ -613,17 +613,13 @@ class PtTorrentService():
         PtTorrentService 平时不碰下载器；抓种前的配额闸门需要知道各站当前占用，
         所以这里按配置临时建一次，查询完就丢弃，不缓存连接。
         """
-        out: List[QBittorrent] = []
-        try:
-            for dl in self._config.downloader_list():
-                out.append(QBittorrent(
-                    dl.url, dl.username, dl.password, dl.auth_type,
-                    dl.api_key, dl.save_path,
-                    getattr(self._config.brush, "qb_category", "ptbrush"),
-                ))
-        except Exception as e:  # noqa: BLE001
-            logger.warning(f"创建下载器客户端失败，跳过站点配额统计: {e}")
-        return out
+        clients, _by_alias, failures = build_qb_clients(self._config)
+        if failures:
+            logger.warning(
+                f"{len(failures)} 台下载器连不上，站点体积占用只统计可用那几台: "
+                + "、".join(a for a, _u, _r in failures)
+            )
+        return clients
 
     def _split_by_quota(self, sites, brush):
         """抓种前按「每站自己的体积配额」分堆，返回 (还能抓的站点, 已满站点明细, 上限表)。
@@ -1069,16 +1065,32 @@ class PtTorrentService():
                 logger.debug(f"补写发布时间失败（不影响主流程）: {e}")
 
 
-# 从qb获取种子状态、以及下载器状态、 清理临近过期的种子
-class QBTorrentService():
+def build_qb_clients(config) -> Tuple[List["QBittorrent"], Dict[str, "QBittorrent"], List[Tuple[str, str, str]]]:
+    """按配置逐台建 qB 客户端：一台连不上只跳过它，别让整个服务/整轮任务起不来。
 
-    def __init__(self):
-        self._config = PTBrushConfig()
-        # 多下载器：[[downloaders]] 每条建一个客户端，清理/瘦身要逐个下载器跑一遍；
-        # 状态采集与限额判断仍以主下载器（列表第一条）为准
-        self._qbs = []
-        self._qb_of = {}
-        for dl in self._config.downloader_list():
+    `QBittorrent.__init__` 里就 `auth_log_in()`（还会建分类），下载器重启、改了密码、
+    NAS 断网那一会儿都会直接抛异常。以前三个构造函数（QBTorrentService / BrushService /
+    PtTorrentService._qbs）都是裸循环，于是「任意一台连不上」→ 构造就抛：
+    定时任务整轮不做（catch_error 只留一条日志）、`/api/brush/idle` 直接 500，
+    第 72/81 轮写在循环里的按台隔离根本执行不到。这里把「建客户端」也按台隔离。
+
+    返回 (可用客户端列表, 别名→客户端, 失败明细 [(别名, 地址, 原因)])。
+    """
+    clients: List["QBittorrent"] = []
+    by_alias: Dict[str, "QBittorrent"] = {}
+    failures: List[Tuple[str, str, str]] = []
+    if config is None:
+        return clients, by_alias, failures
+    category = getattr(getattr(config, "brush", None), "qb_category", "ptbrush")
+    try:
+        downloaders = list(config.downloader_list() or [])
+    except Exception as e:  # noqa: BLE001
+        logger.error(f"读取下载器配置失败：{e}")
+        return clients, by_alias, failures
+    for dl in downloaders:
+        alias = (getattr(dl, "alias", "") or "").strip() or "默认"
+        url = str(getattr(dl, "url", "") or "")
+        try:
             client = QBittorrent(
                 dl.url,
                 dl.username,
@@ -1086,11 +1098,55 @@ class QBTorrentService():
                 dl.auth_type,
                 dl.api_key,
                 dl.save_path,
-                # 分类名可配（默认 ptbrush），删种/统计都只认这个分类
-                getattr(self._config.brush, "qb_category", "ptbrush"),
+                category,
             )
-            self._qbs.append(client)
-            self._qb_of[dl.alias] = client
+        except Exception as e:  # noqa: BLE001
+            reason = f"{type(e).__name__}: {str(e).splitlines()[0][:150]}" if str(e) else type(e).__name__
+            failures.append((alias, url, reason))
+            logger.warning(f"下载器「{alias}」（{url}）连不上，本次跳过这一台：{reason}")
+            continue
+        clients.append(client)
+        by_alias[alias] = client
+    return clients, by_alias, failures
+
+
+def _notify_all_downloaders_down(failures: List[Tuple[str, str, str]]) -> None:
+    """所有下载器都建不出客户端时推一条 system 通知（1 小时去重）。
+
+    没有这条通知，进程会安静地什么都不做：刷流/删种/状态采集全部在构造阶段就退出，
+    日志里只有一行 warning，用户在微信上什么也收不到——这正是「下载器挂了没人知道」的老毛病。
+    """
+    if not failures:
+        return
+    try:
+        from notify import notify_event
+
+        notify_event(
+            "system",
+            f"所有下载器都连不上（{len(failures)} 台）",
+            fields={
+                "下载器": "、".join(f"{a}（{u}）" for a, u, _r in failures)[:180],
+                "错误": (failures[0][2] or "")[:150],
+            },
+            blocks=["刷流、删种、状态采集都会暂停，直到下载器恢复；可在「下载器」页测试连接"],
+            level="error",
+            dedup_key="qb_all_down",
+            dedup_seconds=60 * 60,
+        )
+    except Exception as e:  # noqa: BLE001
+        logger.debug(f"发送「下载器全连不上」通知失败（不影响任务）: {e}")
+
+
+# 从qb获取种子状态、以及下载器状态、 清理临近过期的种子
+class QBTorrentService():
+
+    def __init__(self):
+        self._config = PTBrushConfig()
+        # 多下载器：[[downloaders]] 每条建一个客户端，清理/瘦身要逐个下载器跑一遍；
+        # 状态采集与限额判断仍以主下载器（列表第一条）为准。
+        # 逐台建、连不上的跳过并记进 _qb_failures：构造函数不能因为一台掉线就整体抛出去，
+        # 否则所有走 QBTorrentService 的接口与任务会一起失效。
+        self._qbs, self._qb_of, self._qb_failures = build_qb_clients(self._config)
         self._qb = self._qbs[0] if self._qbs else None
 
 
@@ -1103,7 +1159,16 @@ class QBTorrentService():
         一台都问不到就不写样本（别拿 0 盖掉上一份真实采样）。
         """
         if not self._qbs:
-            logger.warning("没有配置任何下载器，跳过QB状态采集")
+            if self._qb_failures:
+                # 全是「建客户端就失败」（下载器关着/密码错/网络断）：这不是「没配置」，
+                # 白跑一轮还没人知道，必须发一条通知
+                logger.warning(
+                    "所有下载器都连不上，本次不写QB状态样本："
+                    + "；".join(f"{a}（{u}）{r}" for a, u, r in self._qb_failures)
+                )
+                _notify_all_downloaders_down(self._qb_failures)
+            else:
+                logger.warning("没有配置任何下载器，跳过QB状态采集")
             return
         dlspeed = upspeed = up_total = dl_total = free_space = 0
         answered = 0
@@ -3169,22 +3234,9 @@ class QBTorrentService():
 class BrushService():
     def __init__(self):
         self._config = PTBrushConfig()
-        # 站点可以各自绑定下载器：按别名建客户端，加种时按站点自己的配置选
-        self._qbs = []
-        self._qb_of = {}
-        for dl in self._config.downloader_list():
-            client = QBittorrent(
-                dl.url,
-                dl.username,
-                dl.password,
-                dl.auth_type,
-                dl.api_key,
-                dl.save_path,
-                # 分类名可配（默认 ptbrush），删种/统计都只认这个分类
-                getattr(self._config.brush, "qb_category", "ptbrush"),
-            )
-            self._qbs.append(client)
-            self._qb_of[dl.alias] = client
+        # 站点可以各自绑定下载器：按别名建客户端，加种时按站点自己的配置选。
+        # 一台连不上只跳过它并记进 _qb_failures，不能让整轮刷流在构造阶段就抛出去。
+        self._qbs, self._qb_of, self._qb_failures = build_qb_clients(self._config)
         # 主下载器：剩余空间/任务数/限速这些全局判断以它为准
         self._qb = self._qbs[0] if self._qbs else None
         # 本轮刷流的诊断数据：候选数 / 被拒原因 / 实际加种数
