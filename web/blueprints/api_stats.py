@@ -125,6 +125,10 @@ def get_stats():
             # qB 暂时连不上时退回库里的采样，页面不至于空
             log = __import__("loguru").logger
             log.warning(f"实时种子列表获取失败，回退数据库采样: {e}")
+            # 多下载器时第一台采到一半、第二台抛异常也会走到这里：那时 torrents_data
+            # 里已经躺着上一台的实时行，不先清空就会和下面补的采样行叠在一起，
+            # 同一个种子出现两条、速度还是两个口径。
+            torrents_data = []
             brushed = list(Torrent.select().where(Torrent.brushed == True))
             brushed.sort(key=lambda t: (t.free_end_time <= now, t.free_end_time))
             brushed = brushed[:20]
