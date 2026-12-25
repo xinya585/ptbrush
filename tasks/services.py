@@ -1218,6 +1218,8 @@ class QBTorrentService():
         「本轮加种」会直接带标签；老种子（1.3.x 之前加的、或手工加进分类的）没有标签，
         仪表盘按标签统计做种数/做种量就会漏算，所以定时扫一遍补齐。
         站点来源：seedmeta 的 hash 映射优先，其次种子名在库里反查，最后按 tracker 域名兜底。
+        已经有「站点名标签」的种子一律不再动：用户自己打的其他标签不算数（仍然要补），
+        但已有站名标签的（含同一颗种子跨站辅种）不再加第二个，避免做种数与体积双计。
         """
         if not self._qbs:
             return 0
@@ -1245,17 +1247,28 @@ class QBTorrentService():
             unresolved: List[str] = []
             site_of: Dict[str, str] = {}
             tagged: Dict[str, Set[str]] = {}
+            # 「已经有标签」要按「已经有站点名标签」算：用户自己给种子打的标签
+            # （保护、film、中字…）也占着 tags 字段，以前只要 tags 非空就不再走
+            # tracker 兜底，这些种子永远补不上站点标签，仪表盘按标签统计的
+            # 做种数/做种量会一直漏算它们。
+            # 反过来，已经有站点名标签的（含跨站辅种）不再加第二个：同一颗种子
+            # 挂两个站名，做种数和体积会在两站各算一遍，站点体积配额也会双计。
+            known_sites = {str(getattr(s, "name", "") or "") for s in (self._config.sites or [])}
+            known_sites.discard("")
             for i in infos:
                 h = str(i.get("hash"))
                 tags = self._tags_of(i)
                 tagged[h] = tags
+                if tags & known_sites:
+                    continue
                 site = hash_map.get(h) or by_name.get(str(i.get("name") or "").split("__meta.")[0]) or ""
                 if site:
                     site_of[h] = site
-                elif not tags:
+                else:
                     unresolved.append(h)
             if unresolved:
-                # 只对完全没有标签、且前两步没查到的种子看 tracker，避免每轮几百次请求
+                # 只对「还没有站点名标签、且前两步没查到」的种子看 tracker，
+                # 避免每轮几百次请求
                 site_of.update(self._site_by_tracker(qb, unresolved))
                 if unresolved:
                     logger.info(f"tracker 兜底解析站点：{len(unresolved)} 颗待查，命中 "
@@ -1264,6 +1277,8 @@ class QBTorrentService():
             grouped: Dict[str, List[str]] = {}
             for h, site in site_of.items():
                 if not site or site in tagged.get(h, set()):
+                    continue
+                if tagged.get(h, set()) & known_sites:
                     continue
                 grouped.setdefault(site, []).append(h)
             for site, hashes in grouped.items():
