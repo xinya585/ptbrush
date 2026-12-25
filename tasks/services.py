@@ -68,6 +68,16 @@ _HR_VERIFY_PER_ROUND = 4
 # 每颗种子打一条会把日志刷满。用列表当可变标志，重启后重新提示一次。
 _HR_NO_HOURS_WARNED = [False]
 
+# 「下载不计量」的促销只有这两种。注意别拿「促销白名单」当免费判定：
+# promotions 里的 2x / half_down / all 表示「这种促销也允许下载」，下载照样按站点规则计量，
+# 用白名单判会把计费流量记进「今日免费下载」。
+_FREE_PROMOTIONS = ("free", "free_2x")
+
+
+def _promo_is_free(promo) -> bool:
+    """这个促销值是不是「下载不计量」（只认 free / free_2x）。"""
+    return str(promo or "").strip().lower() in _FREE_PROMOTIONS
+
 # 多站点轮值游标：抓种和下载位各用一套，记录下一轮从哪个站点开始。
 # 放模块级：BrushService / PtTorrentService 每轮都会重新 new，挂在实例上会每轮归零。
 # 还要落盘（data/rotation.json）：只放内存的话，容器一重启游标就回 0，
@@ -1877,7 +1887,7 @@ class QBTorrentService():
                     )
                     if cand is not None:
                         promo = str(cand.promotion or "").strip().lower()
-                        is_free = (not promo) or promo in ("free", "free_2x")
+                        is_free = (not promo) or _promo_is_free(promo)
                 except Exception:
                     pass
                 TorrentDayDl.create(
@@ -2264,9 +2274,13 @@ class QBTorrentService():
                 if promo is None:
                     # 详情页没取到（网络/解析问题），不下结论，避免误删
                     continue
+                # 当日「免费/计费」分桶只认促销本身是不是免费（free / free_2x）。
+                # 以前这里传的是「命中白名单 / 允许任意促销」，等于把 promotions 当免费判定：
+                # 勾了 2X、半价或「不限制」的站，计费下载会被记进「今日免费下载」，
+                # 仪表盘的免费/计费两个数一起失真。白名单只管「能不能下」，不管「收不收费」。
                 self._set_day_promo(
                     torrent.hash, torrent.site,
-                    keep_this_site or promo in allowed_site,
+                    _promo_is_free(promo),
                     int(getattr(torrent, "dl_total_size", 0) or 0),
                 )
                 if keep_this_site or promo in allowed_site:
