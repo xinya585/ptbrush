@@ -364,6 +364,29 @@ export default defineComponent({
                     </div>
                 </template>
                 <el-table v-if="historyRows.length" :data="historyRows" size="small" max-height="420">
+                    <el-table-column type="expand">
+                        <template #default="{ row }">
+                            <div style="padding:4px 12px 10px;">
+                                <div v-if="Object.keys(row.fields || {}).length" style="line-height:1.9;">
+                                    <b>字段：</b>
+                                    <span
+                                        v-for="(v, k) in row.fields"
+                                        :key="k"
+                                        style="margin-right:14px;">
+                                        {{ k }}：{{ v }}
+                                    </span>
+                                </div>
+                                <div v-if="(row.blocks || []).length" style="line-height:1.9;">
+                                    <b>正文：</b>
+                                    <div v-for="(b, i) in row.blocks" :key="i">· {{ b }}</div>
+                                </div>
+                                <div v-if="!Object.keys(row.fields || {}).length && !(row.blocks || []).length"
+                                     style="color:#909399;">
+                                    这条没有额外字段（早期记录不保存正文）
+                                </div>
+                            </div>
+                        </template>
+                    </el-table-column>
                     <el-table-column prop="time" label="时间" width="160" />
                     <el-table-column prop="event_label" label="事件" width="110" />
                     <el-table-column prop="title" label="内容" min-width="200" show-overflow-tooltip />

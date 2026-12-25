@@ -299,6 +299,10 @@ def _record(msg: NotifyMessage, results: List[dict], skipped: str = "") -> None:
         "event_label": NOTIFY_EVENT_LABELS.get(msg.event, msg.event),
         "title": msg.title,
         "level": msg.level,
+        # 正文也要落历史：只存标题的话，「每日汇总 / 站点异常」这类靠字段说话的
+        # 消息，事后在页面上只能看到一句标题，核对不了当时到底报了什么数字。
+        "fields": {str(k): str(v) for k, v in (msg.fields or {}).items() if v not in (None, "")},
+        "blocks": [str(x) for x in (msg.blocks or [])][:20],
         "channels": results,
     }
     if skipped:
