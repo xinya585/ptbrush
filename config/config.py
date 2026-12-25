@@ -831,6 +831,20 @@ class BrushConfig(BaseModel):
     # 出厂默认 5 分钟：比刷流间隔（10 分钟）更勤，下不动/等待的种子能更快腾出并发位
     check_interval: int = Field(default=5, ge=1, le=1440)
 
+    @field_validator("qb_category", mode="before")
+    def validate_qb_category(cls, v):
+        """分类名留空/只有空格 → 回落 ptbrush（和配置说明、接口返回、前端保存一致）。
+
+        以前只有接口层和前端做过兜底，模型和运行时没有：手改 config.toml 写
+        `qb_category = ""`、或套用一个存过空值的自定义套餐，运行时拿到的就是空串。
+        qB 的 /torrents/info?category= 空串不是「不过滤」，而是筛「未分类」——线上实测
+        空串返回 0 颗、ptbrush 有 376 颗。于是 `QBittorrent.torrents` 全空：
+        并发位判断永远觉得没人下载（一轮轮往下载器里塞种子）、删种规则没有候选、
+        站点体积配额统计归零、H&R 保留与复核也看不到种子。模型层统一收口。
+        """
+        name = str(v or "").strip()
+        return name or "ptbrush"
+
     @field_validator("promotions")
     def validate_promotions(cls, v):
         normalized = normalize_promotions(v)
