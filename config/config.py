@@ -558,6 +558,7 @@ def parse_size(size: Union[str, int]) -> int:
     - "1024B"
     - "1KiB", "1MiB", "1GiB", "1TiB"
     - "1KB", "1MB", "1GB", "1TB"
+    - "5G", "100M", "1T"（单字母按二进制算，见下面的说明）
     """
     if isinstance(size, (int, float)):
         return int(size)
@@ -568,6 +569,14 @@ def parse_size(size: Union[str, int]) -> int:
         
     units = {
         'B': 1,
+        # 单字母/两字母缩写是 PT 圈最常见的写法（"5G"、"100M"、"1Ti"），按二进制算，
+        # 与 KiB 同义。以前只认 "GB" / "GiB"，手改 config.toml 写成 `min_disk_space = "5G"`
+        # 会让这条校验直接抛错 —— 而它挂在字段校验上，等于整份配置加载失败：服务起不来、
+        # 所有接口 500、配置页也打不开，用户没法从界面改回来，只能进容器改文件。
+        'K': 1024, 'KI': 1024,
+        'M': 1024 ** 2, 'MI': 1024 ** 2,
+        'G': 1024 ** 3, 'GI': 1024 ** 3,
+        'T': 1024 ** 4, 'TI': 1024 ** 4,
         'KIB': 1024,
         'MIB': 1024 ** 2, 
         'GIB': 1024 ** 3,
