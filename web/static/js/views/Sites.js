@@ -63,6 +63,8 @@ function emptySite() {
         priority: 5,
         proxy: false,
         public: false,
+        // 本站排除关键词：抓种时名字命中任意一个就跳过（逗号或换行分隔）
+        filter: '',
         note: '',
         user_agent: '',
         // 超时（秒）：0 = 不限制；未填时后端按 30 秒走，新建表单也用 30 对齐
@@ -119,6 +121,14 @@ export default defineComponent({
         const apiTab = ref('cookie');
         const limitPanel = ref(false);
         const pmIconFail = ref(false);
+        // 弹窗里每条说明默认只露两行，需要时统一展开（记忆在本地，和刷流配置页一致）
+        const helpOpen = ref((localStorage.getItem('ptbrush_site_help') || '') === '1');
+        function toggleHelp() {
+            helpOpen.value = !helpOpen.value;
+            localStorage.setItem('ptbrush_site_help', helpOpen.value ? '1' : '0');
+        }
+        // 「填了 RSS 之后怎么跑」那一整块默认收起：有 RSS 的站点每次打开弹窗都被它推下去
+        const rssNoteOpen = ref(false);
 
         const keyword = ref('');
         const statusFilter = ref('all');
@@ -381,6 +391,7 @@ export default defineComponent({
         function openEdit(site) {            menuKey.value = '';
             oldDomain.value = site.domain || '';
             pmIconFail.value = false;
+            rssNoteOpen.value = false;
             const aliases = downloaders.value.map(d => d.alias);
             const bound = (site.downloader || '').trim();
             draft.value = {
@@ -435,6 +446,7 @@ export default defineComponent({
             };
             apiTab.value = 'cookie';
             limitPanel.value = false;
+            rssNoteOpen.value = false;
             modal.value = true;
         }
 
@@ -550,6 +562,8 @@ export default defineComponent({
                 proxy: !!d.proxy,
                 token: d.token || '',
                 // public 已从界面下线，不上报，保存时沿用配置文件里的原值
+                // 本站排除关键词：抓种阶段按种子名命中即跳过（只对本站生效）
+                filter: (d.filter || '').trim(),
                 note: d.note || '',
                 // 访问频率限流：开着就是 custom（三项照填，全 0 = 不限速）；
                 // 关着写 0 并清掉 custom，回到「默认 3 秒间隔」的老语义，避免保存一次就把节流弄没
@@ -966,6 +980,7 @@ export default defineComponent({
         return {
             sites, siteTypes, isApiKeySite, typeLabel, loading, refreshing, refreshingKey, saving, testing,
             modal, draft, oldDomain, apiTab, limitPanel, pmIconFail,
+            helpOpen, toggleHelp, rssNoteOpen,
             keyword, statusFilter, sortKey, menuKey, proxyBusy,
             sortedSites, counts, maxUp, maxDown,
             load, refreshAll, refreshOne, openEdit, openNew, closeModal, toggleMenu, toggleProxy,
@@ -1174,7 +1189,7 @@ export default defineComponent({
             </div>
 
             <div v-if="modal" class="pt-modal-mask" @click.self="closeModal">
-                <div class="pt-modal" v-if="draft">
+                <div class="pt-modal" v-if="draft" :class="{ 'help-open': helpOpen }">
                     <div class="st-head">
                         <div class="st-head-left">
                             <div class="ptc-icon st-icon">
@@ -1193,10 +1208,16 @@ export default defineComponent({
                             </span>
                             <span class="st-badge" v-if="isApiKeySite">{{ draft.type === 'peergo' ? 'PeerGo' : 'M-Team' }}</span>
                         </div>
-                        <button class="st-close" @click="closeModal">✕</button>
+                        <div class="st-head-right">
+                            <button class="st-help-toggle" @click="toggleHelp">
+                                {{ helpOpen ? '收起说明' : '展开说明' }}
+                            </button>
+                            <button class="st-close" @click="closeModal">✕</button>
+                        </div>
                     </div>
 
                     <div class="st-section">
+                        <div class="st-sec-title">基本信息</div>
                         <div class="st-grid">
                             <div class="st-field">
                                 <div class="st-label">站点名称</div>
@@ -1224,11 +1245,14 @@ export default defineComponent({
                         </div>
 
                         <div class="st-grid">
-                            <div class="st-field">
+                            <div class="st-field span2">
                                 <div class="st-label">域名</div>
                                 <el-input v-model="draft.base_url" placeholder="https://pt.example.com" />
                                 <div class="st-help">域名键由地址自动推导，改地址会重建键；图标/统计/账号快照都按域名存。</div>
                             </div>
+                        </div>
+
+                        <div class="st-grid">
                             <div class="st-field">
                                 <div class="st-label">优先级</div>
                                 <el-input-number
@@ -1238,13 +1262,10 @@ export default defineComponent({
                                     :step="1"
                                     step-strictly
                                     controls-position="right"
-                                    style="width:100%;" />
-                                <div class="st-help">数字越小越优先，默认 5。候选种子比下载位多时，先挑优先级高的站；关闭「下载位轮值」才生效，同优先级按评分排。</div>
+                                    class="st-num" />
+                                <div class="st-help">数字越小越优先，默认 5。候选比下载位多时先挑优先级高的站；关闭「下载位轮值」才生效。</div>
                             </div>
-                        </div>
-
-                        <div class="st-grid">
-                            <div class="st-field span2">
+                            <div class="st-field">
                                 <div class="st-label">上传限速（MiB/s）</div>
                                 <el-input-number
                                     v-model="draft.upload_limit"
@@ -1253,13 +1274,14 @@ export default defineComponent({
                                     :step="10"
                                     :precision="1"
                                     controls-position="right"
-                                    style="width:100%;" />
-                                <div class="st-help">本站种子加进 qB 时写入的单种上传限速，默认 100 MiB/s；填 0 表示不单独限速，跟随 qB 全局设置。</div>
+                                    class="st-num" />
+                                <div class="st-help">加种时写进 qB 的单种上传限速，默认 100；填 0 表示跟随 qB 全局设置。</div>
                                 <div class="st-help st-help-warn">请对照站点规则里的速度上限填：超速、刷流是封号主因，压得过低则会影响分享率与 H&amp;R。</div>
                                 <a class="st-help-link" href="#" @click.prevent="openNotice">限速须按站点规则设置 · 查看须知与免责</a>
                             </div>
                         </div>
 
+                        <div class="st-sec-title">抓取来源</div>
                         <div class="st-grid">
                             <div class="st-field span2">
                                 <div class="st-label">RSS 地址</div>
@@ -1276,26 +1298,34 @@ export default defineComponent({
                                         <el-option :value="200" label="200 条" />
                                     </el-select>
                                 </div>
-                                <div class="st-help">右侧数字＝每次从这条 RSS 取多少条，保存后生效，并会覆盖地址里写的 <b>rows=</b>。默认 <b>50</b>，少于 20 容易漏免费种。</div>
+                                <div class="st-help">右侧数字＝每次从这条 RSS 取多少条，保存后生效并覆盖地址里的 <b>rows=</b>；默认 <b>50</b>，少于 20 容易漏免费种。</div>
                                 <div v-if="(draft.rss_url || '').trim()" class="rss-run-note">
-                                    <div class="rss-run-note-title">填了 RSS 之后的运行方式</div>
-                                    <ol>
-                                        <li><b>抓种只认这一条 RSS</b>：每个抓种周期拉一次这个地址，只拿「有哪些新种」，条数按地址里的 rows=，也可以在下面单独覆盖。</li>
-                                        <li><b>Cookie 只负责核对详情</b>：逐条打开 details.php 确认促销、免费剩余、H&amp;R、做种数、体积，不再去列表页翻。</li>
-                                        <li><b>刷流选种只在这批里挑</b>：直接从本轮 RSS 条目中筛，不会再回候选库捞历史旧种，老种子留着做种不会重复下载。</li>
-                                        <li><b>本轮为空就空着</b>：RSS 没新种或撞上站点的限流，这一轮不选种，等下个周期，绝不啃旧种子凑数。</li>
-                                    </ol>
-                                    <div class="rss-count-note">
-                                        <div class="rss-count-note-title">条数直接决定能抓到多少种</div>
-                                        <p><b>RSS 只给最近 N 条</b>，N 太小时新种几分钟就把免费种挤出窗口，整段漏抓。实测：地址里 rows=10，同一个站只抓到 6 条免费种；把条数提到 50 条，同一个站抓到 33 条。</p>
-                                        <p><b>N 也不是越大越好</b>：每条都要用 Cookie 开一次详情页核对促销、免费剩余和 H&amp;R，请求数≈条数。条数开太大，单轮会明显变慢，还容易被站点当成扫站而限流。</p>
-                                        <p class="rss-count-note-advice">建议 <b>50</b>：出种快的站可以到 <b>100</b>，低于 <b>20</b> 基本会漏免费种。</p>
-                                        <p class="rss-count-note-advice"><b>只对 NexusPHP 站生效</b>：M-Team（API Key）、PeerGo、Gazelle（音乐站）三类解析器走各自的站点接口直接拉免费种列表，RSS 地址填了不会被使用，也不会报错。</p>
+                                    <div class="rss-run-note-title">
+                                        <span>填了 RSS 之后的运行方式</span>
+                                        <button class="rss-note-toggle" @click="rssNoteOpen = !rssNoteOpen">
+                                            {{ rssNoteOpen ? '收起' : '展开' }}
+                                        </button>
                                     </div>
-                                    <div class="rss-run-note-foot">留空则退回站点列表页抓取；填了但不想用，把下面的「用 RSS 抓种」关掉即可，RSS 地址会留在配置里。</div>
+                                    <div class="rss-run-note-sum">抓种只认这条 RSS，Cookie 只核对详情，选种只在本轮条目里挑。</div>
+                                    <div v-show="rssNoteOpen" class="rss-run-note-body">
+                                        <ol>
+                                            <li><b>抓种只认这一条 RSS</b>：每个抓种周期拉一次这个地址，只拿「有哪些新种」，条数按上面选的条数覆盖。</li>
+                                            <li><b>Cookie 只负责核对详情</b>：逐条打开 details.php 确认促销、免费剩余、H&amp;R、做种数、体积，不再去列表页翻。</li>
+                                            <li><b>刷流选种只在这批里挑</b>：直接从本轮 RSS 条目中筛，不会再回候选库捞历史旧种，老种子留着做种不会重复下载。</li>
+                                            <li><b>本轮为空就空着</b>：RSS 没新种或撞上站点的限流，这一轮不选种，等下个周期，绝不啃旧种子凑数。</li>
+                                        </ol>
+                                        <div class="rss-count-note">
+                                            <div class="rss-count-note-title">条数直接决定能抓到多少种</div>
+                                            <p><b>RSS 只给最近 N 条</b>，N 太小时新种几分钟就把免费种挤出窗口，整段漏抓。实测：地址里 rows=10，同一个站只抓到 6 条免费种；把条数提到 50 条，同一个站抓到 33 条。</p>
+                                            <p><b>N 也不是越大越好</b>：每条都要用 Cookie 开一次详情页核对促销、免费剩余和 H&amp;R，请求数≈条数。条数开太大，单轮会明显变慢，还容易被站点当成扫站而限流。</p>
+                                            <p class="rss-count-note-advice">建议 <b>50</b>：出种快的站可以到 <b>100</b>，低于 <b>20</b> 基本会漏免费种。</p>
+                                            <p class="rss-count-note-advice"><b>只对 NexusPHP 站生效</b>：M-Team（API Key）、PeerGo、Gazelle（音乐站）三类解析器走各自的站点接口直接拉免费种列表，RSS 地址填了不会被使用，也不会报错。</p>
+                                        </div>
+                                        <div class="rss-run-note-foot">留空则退回站点列表页抓取；填了但不想用，把下面的「用 RSS 抓种」关掉即可，RSS 地址会留在配置里。</div>
+                                    </div>
                                 </div>
                                 <div v-else class="st-help">
-                                    留空则按站点列表页抓取全部新种。填上 RSS 后，抓种、核对、选种会整体切到 RSS 流程，保存后这里会展开具体说明。
+                                    留空则按站点列表页抓取全部新种。填上 RSS 后，抓种、核对、选种会整体切到 RSS 流程。
                                 </div>
                             </div>
                         </div>
@@ -1313,21 +1343,30 @@ export default defineComponent({
                             </div>
                             <div class="st-field">
                                 <div class="st-label">每次抓几条</div>
-                                <el-input-number v-model="draft.rss_rows" :min="0" :max="200" :step="10" controls-position="right" style="width:100%;" />
+                                <el-input-number v-model="draft.rss_rows" :min="0" :max="200" :step="10" controls-position="right" class="st-num" />
                                 <div class="st-help">建议 50。填 0 或不填按 50 处理；条数太小会漏掉免费种，太大每条都要开详情页核对，单轮变慢且易被站点限流。</div>
+                            </div>
+                        </div>
+
+                        <div class="st-sec-title">抓种调度</div>
+                        <div class="st-grid">
+                            <div class="st-field">
+                                <div class="st-label">抓种周期（分钟）</div>
+                                <el-input-number v-model="draft.fetch_interval" :min="0" :max="1440" :step="10" controls-position="right" class="st-num" />
+                                <div class="st-help">0 表示每个抓种周期都抓；填了就按这个间隔抓本站（对抓取敏感的站填 30、60）。</div>
+                            </div>
+                            <div class="st-field">
+                                <div class="st-label">超时（秒）</div>
+                                <el-input-number v-model="draft.timeout" :min="0" :max="300" controls-position="right" class="st-num" />
+                                <div class="st-help">单次请求的超时；0 表示不限制（站点很慢时建议留默认 30）。</div>
                             </div>
                         </div>
 
                         <div class="st-grid">
                             <div class="st-field">
-                                <div class="st-label">抓种周期（分钟）</div>
-                                <el-input-number v-model="draft.fetch_interval" :min="0" :max="1440" :step="10" controls-position="right" style="width:100%;" />
-                                <div class="st-help">0 表示每个抓种周期都抓；填了就按这个间隔抓本站（对抓取敏感的站填 30、60）。</div>
-                            </div>
-                            <div class="st-field">
-                                <div class="st-label">超时（秒）</div>
-                                <el-input-number v-model="draft.timeout" :min="0" :max="300" controls-position="right" style="width:100%;" />
-                                <div class="st-help">0 表示不限制。</div>
+                                <div class="st-label">本站排除关键词</div>
+                                <el-input v-model="draft.filter" placeholder="例如 演唱会, 综艺, 纪录片" />
+                                <div class="st-help">抓种时种子名命中任意一个就跳过，逗号或换行分隔；只对本站生效，和刷流配置里的全局排除规则叠加。</div>
                             </div>
                             <div class="st-field">
                                 <div class="st-label">备注</div>
@@ -1359,6 +1398,7 @@ export default defineComponent({
 
                     </div>
 
+                    <div class="st-sec-title">凭证</div>
                     <el-tabs v-model="apiTab" class="st-tabs">
                         <el-tab-pane label="COOKIE" name="cookie">
                             <div class="st-field">
@@ -1413,6 +1453,7 @@ export default defineComponent({
                         </el-tab-pane>
                     </el-tabs>
 
+                    <div class="st-sec-title">代理与配额</div>
                     <div class="st-limit-head">
                         <el-switch v-model="draft.proxy" />
                         <span class="st-limit-head-text">使用系统代理</span>

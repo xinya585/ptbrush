@@ -5973,3 +5973,115 @@ body {
 .config-page .cfg-card .compound-input {
     max-width: 320px;
 }
+
+
+/* ============ 站点配置（/sites）：编辑弹窗信息层级 ============
+   1) 每条说明默认折两行，右上角「展开说明」统一放全（localStorage 记忆）
+   2) 数字框定宽，不再一个 5 铺满 380px 的栏
+   3) 按「基本信息 / 抓取来源 / 抓种调度 / 凭证 / 代理与配额」加小节标题
+   4) 「填了 RSS 之后的运行方式」默认只留标题+一句话，正文点开才展开
+*/
+.pt-modal .st-head-right {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex: 0 0 auto;
+}
+
+.pt-modal .st-help-toggle {
+    border: 1px solid #dfe4ec;
+    background: #fff;
+    color: #4b5563;
+    font-size: 12px;
+    padding: 5px 10px;
+    border-radius: 8px;
+    cursor: pointer;
+    white-space: nowrap;
+}
+
+.pt-modal .st-help-toggle:hover {
+    border-color: #bfd3f5;
+    color: #1f6feb;
+    background: #f5f9ff;
+}
+
+.pt-modal .st-sec-title {
+    position: relative;
+    display: flex;
+    align-items: center;
+    font-size: 12px;
+    font-weight: 700;
+    color: #1f6feb;
+    letter-spacing: .3px;
+    margin: 4px 0 10px;
+    padding-left: 9px;
+}
+
+.pt-modal .st-sec-title::before {
+    content: "";
+    position: absolute;
+    left: 0;
+    top: 2px;
+    bottom: 2px;
+    width: 3px;
+    border-radius: 2px;
+    background: #3b82f6;
+}
+
+.pt-modal .st-grid + .st-sec-title {
+    margin-top: 16px;
+}
+
+.st-grid .st-num.el-input-number {
+    width: 132px;
+}
+
+.pt-modal .st-help {
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+}
+
+.pt-modal.help-open .st-help {
+    display: block;
+    -webkit-line-clamp: unset;
+    overflow: visible;
+}
+
+.pt-modal .st-help-warn {
+    color: #c2410c;
+}
+
+.pt-modal .rss-run-note-title {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+}
+
+.pt-modal .rss-note-toggle {
+    border: none;
+    background: transparent;
+    color: #f56c6c;
+    font-size: 12px;
+    cursor: pointer;
+    padding: 0 2px;
+    text-decoration: underline;
+    flex: 0 0 auto;
+}
+
+.pt-modal .rss-run-note-sum {
+    margin: 2px 0 0;
+    color: #6b7280;
+}
+
+.pt-modal .rss-run-note-body {
+    margin-top: 6px;
+}
+
+@media (max-width: 640px) {
+    .st-grid .st-num.el-input-number {
+        width: 100%;
+    }
+}

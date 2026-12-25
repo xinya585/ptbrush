@@ -816,6 +816,7 @@ class PtTorrentService():
         # 有的站对抓取频率很敏感（M-Team 有流控、CHD 不支持并发），统一按全局周期抓不合适。
         site_state = dict(state.get("sites") or {})
         skipped_sites: List[str] = []
+        skipped_names: List[str] = []
         picked = []
         for s in sites:
             try:
@@ -825,13 +826,16 @@ class PtTorrentService():
             last = float(site_state.get(s.name) or 0)
             if interval > 0 and last and (now_ts - last) < interval * 60:
                 skipped_sites.append(f"{s.name}（上次 {(now_ts - last) / 60:.0f} 分钟前 / 周期 {interval} 分钟）")
+                # 留痕的站点名直接记下来：以前是回头从上面这串文案里按「（」切开取名字，
+                # 站点名本身带全角括号时会被截断，仪表盘上就多出一条对不上站点的记录
+                skipped_names.append(str(s.name))
                 continue
             picked.append(s)
         if skipped_sites:
             logger.info("按站点抓种周期跳过：" + "、".join(skipped_sites))
             skipped_rows.extend(
                 {"name": name, "count": 0, "ok": True, "error": "", "skipped": "未到抓种周期"}
-                for name in [x.split("（", 1)[0] for x in skipped_sites]
+                for name in skipped_names
             )
         sites = picked
         # 抓种轮值：两个及以上「本轮可抓」的站点时，一个抓种周期只抓一个，按配置顺序轮流。
@@ -1062,6 +1066,10 @@ class PtTorrentService():
                          hit_and_run_hours=float(getattr(torrent, "hr_hours", 0) or 0),
                          pub_time=pub_time,
                          ).on_conflict(conflict_target=[TorrentDB.site, TorrentDB.torrent_id], update=dict(
+                             # 名字和体积也要跟着刷新：站点重新发布（改体积、改标题）或上一次
+                             # 详情页没解析出来（体积 0）时，候选库里留着旧值会让「体积区间」
+                             # 「包含/排除关键词」把同一颗种子一直判错，直到它被删掉重抓
+                             name=torrent.name, size=torrent.size,
                              updated_time=updated_time, leechers=torrent.leechers, seeders=torrent.seeders,
                              free_end_time=torrent.free_end_time, score=torrent.score,
                              promotion=torrent.promotion, hit_and_run=torrent.hit_and_run,
