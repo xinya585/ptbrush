@@ -76,6 +76,8 @@ function emptySite() {
         rss_rows: 50,
         // 单站抓种周期（分钟）：0 = 跟随全局（每轮都抓）
         fetch_interval: 0,
+        // 列表页抓取页数：只在列表页模式下生效（RSS 模式不看它）；1 = 只抓第一页
+        pages: 1,
         limit_seconds: 0,
         limit_interval: 0,
         limit_count: 0,
@@ -585,6 +587,8 @@ export default defineComponent({
                     rss_rows: Number(d.rss_rows) || 50,
                     // 单站抓种周期：0 = 每个抓种周期都抓
                     fetch_interval: Number(d.fetch_interval) || 0,
+                    // 列表页抓取页数：1 = 只抓第一页（适配器里再 max(1) 兜一次底）
+                    pages: Math.max(1, Math.round(Number(d.pages) || 1)),
                     user_agent: d.user_agent || '',
                     timeout: Number(d.timeout) || 0,
                 },
@@ -1209,6 +1213,10 @@ export default defineComponent({
                             <span class="st-badge" v-if="isApiKeySite">{{ draft.type === 'peergo' ? 'PeerGo' : 'M-Team' }}</span>
                         </div>
                         <div class="st-head-right">
+                            <label class="st-enable" :class="{ 'is-off': draft.enabled === false }">
+                                <el-switch v-model="draft.enabled" size="small" />
+                                <span>{{ draft.enabled === false ? '已停用' : '启用中' }}</span>
+                            </label>
                             <button class="st-help-toggle" @click="toggleHelp">
                                 {{ helpOpen ? '收起说明' : '展开说明' }}
                             </button>
@@ -1349,16 +1357,21 @@ export default defineComponent({
                         </div>
 
                         <div class="st-sec-title">抓种调度</div>
-                        <div class="st-grid">
+                        <div class="st-grid cols3">
                             <div class="st-field">
                                 <div class="st-label">抓种周期（分钟）</div>
                                 <el-input-number v-model="draft.fetch_interval" :min="0" :max="1440" :step="10" controls-position="right" class="st-num" />
-                                <div class="st-help">0 表示每个抓种周期都抓；填了就按这个间隔抓本站（对抓取敏感的站填 30、60）。</div>
+                                <div class="st-help">0 = 每轮都抓；填了就按这个间隔抓本站（敏感站填 30、60）。</div>
                             </div>
                             <div class="st-field">
                                 <div class="st-label">超时（秒）</div>
                                 <el-input-number v-model="draft.timeout" :min="0" :max="300" controls-position="right" class="st-num" />
-                                <div class="st-help">单次请求的超时；0 表示不限制（站点很慢时建议留默认 30）。</div>
+                                <div class="st-help">单次请求超时，0 = 不限制（站点慢建议留 30）。</div>
+                            </div>
+                            <div class="st-field">
+                                <div class="st-label">抓取页数</div>
+                                <el-input-number v-model="draft.pages" :min="1" :max="20" controls-position="right" class="st-num" />
+                                <div class="st-help">列表页翻几页，1 = 只抓第一页；RSS 模式不看这项。</div>
                             </div>
                         </div>
 
