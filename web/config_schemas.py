@@ -41,7 +41,7 @@ class BrushInput(BaseModel):
     max_no_activate_time: int
     free_end_delete_minutes: int = Field(default=20, ge=0, le=60)
     work_time: str = ""
-    upload_cycle: int = Field(default=600, ge=60)
+    # 下载低速判定窗口（秒）：低于 download_speed_min 持续这么久就不占下载位
     download_cycle: int = Field(default=1200, ge=60)
     # 选种条件：允许的促销类型（free / free_2x / 2x / half_down / all）
     promotions: List[str] = ["free", "free_2x"]

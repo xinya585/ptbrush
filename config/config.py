@@ -712,8 +712,9 @@ class BrushConfig(BaseModel):
     # 低速上传的阈值（MB/s）：盒子上单种 0.1 MB/s 以下基本就是没人拉了；默认 0.1
     slow_up_delete_speed: float = Field(default=0.1, ge=0, le=1024)
 
-    # 平均速度计算用的时间周期，默认即可，不推荐修改
-    upload_cycle: int = 600  # 平均上传速度计算周期，单位秒，默认600秒即10分钟
+    # 「平均上传速度计算周期」已移除：全仓从来没有消费方，配置页也不渲染，
+    # 只在「我的套餐」预览里显示成「上传限速周期 600 秒」，让人以为改了会限速。
+    # 旧 config.toml / 旧套餐文件里的 upload_cycle 由 extra="ignore" 与套餐键白名单忽略。
     download_cycle: int = 1200  # 低速不占位的判定窗口（秒），默认 1200 秒即 20 分钟（两个刷流轮次）：
     # 取整数倍刷流间隔，判定才落在轮次边界上；同时必须长于 slow_delete_minutes，
     # 保证「先删死种、后让位」的顺序，避免并发超发

@@ -24,6 +24,7 @@ from config.config import (
     parse_time_ranges,
     validate_config_dict,
 )
+from config.config import BrushConfig as _BrushConfig
 from web.config_io import atomic_write, read_raw, with_config_lock
 from web.presets import PRESETS, saved_custom_presets
 from web.runtime import reschedule_brush, reschedule_check
@@ -90,8 +91,9 @@ PERSONAL_ONLY_GROUPS: List[Tuple[str, str]] = [
     ("fail_backoff_minutes", "失败退避"),
     ("site_rotate_fetch", "抓种轮值"),
     ("site_rotate_download", "加种轮值"),
-    ("download_cycle", "下载限速周期"),
-    ("upload_cycle", "上传限速周期"),
+    # 「下载限速周期」其实是「低速种子多久不占位」的判定窗口，不是限速值，
+    # 标签按真实语义写，免得用户在套餐预览里以为这是限速开关。
+    ("download_cycle", "低速判定窗口"),
 ]
 
 
@@ -120,7 +122,7 @@ _NUMBER_KEYS = {
     "site_quota",
     # 只在「我的套餐」里出现的数值项
     "condition_delete_max_per_round", "fail_backoff_minutes",
-    "download_cycle", "upload_cycle",
+    "download_cycle",
 }
 _SPEED_KEYS = {"download_speed_min", "slow_delete_speed", "slow_up_delete_speed"}
 _BOOL_KEYS = {"exclude_hr", "slow_up_delete_enabled", "site_rotate_fetch", "site_rotate_download"}
@@ -218,8 +220,6 @@ def _fmt_value(key: str, value: Any) -> str:
     if key == "fail_backoff_minutes":
         return "不等待" if int(value or 0) <= 0 else f"失败后等 {_num(value)} 分钟"
     if key == "download_cycle":
-        return "跟随 qB" if int(value or 0) <= 0 else f"{_num(value)} 秒"
-    if key == "upload_cycle":
         return "跟随 qB" if int(value or 0) <= 0 else f"{_num(value)} 秒"
     if key in ("delete_window", "work_time"):
         text = str(value or "").strip()
@@ -363,7 +363,6 @@ def _current_raw(config: PTBrushConfig) -> Dict[str, Any]:
         "site_rotate_fetch": bool(b.site_rotate_fetch),
         "site_rotate_download": bool(b.site_rotate_download),
         "download_cycle": int(b.download_cycle or 0),
-        "upload_cycle": int(b.upload_cycle or 0),
     }
 
 
@@ -443,6 +442,11 @@ def apply_preset(pack: Dict[str, Any]) -> Dict[str, Any]:
     raw = read_raw()
     brush = dict(raw.get("brush") or {})
     brush.update(pack.get("brush") or {})
+    # 历史套餐 / 历史 config.toml 里可能残留已经删掉的键（如 upload_cycle、torrent_max_size）：
+    # 这里按当前模型的字段表过一遍，避免套用一次就把死键重新写回 config.toml。
+    known = set(_BrushConfig.model_fields)
+    if known:
+        brush = {k: v for k, v in brush.items() if k in known}
     raw["brush"] = brush
 
     # 写入前跑一遍完整校验，避免套餐值把 config.toml 写坏
