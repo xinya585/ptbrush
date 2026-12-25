@@ -134,34 +134,37 @@ def _site_today_upload(domain: str) -> int:
 
 
 def _site_pairs() -> list:
-    """[(站点名, domain)]：配置里的全部站点 + 当日流水里出现过但配置里没有的。"""
-    pairs = []
+    """[(站点名, domain)]：**只取参与刷流的站点**，与仪表盘「站点」卡片同一套挑选规则。
+
+    三条分支（和 web/blueprints/api_stats.py::get_brush_sites 保持一致）：
+    - 勾了「不参与刷流」→ 空的，谁都不发；
+    - 指定了参与站点（brush.target_sites）→ 只发这些；
+    - 没指定 → 发所有启用的站点。
+    以前这里取的是「配置里全部站点」，于是把没参与刷流的站也每天推一条，纯噪音。
+    """
     try:
-        from config.config import PTBrushConfig, site_key
+        from config.config import PTBrushConfig, normalize_target_sites, site_key
 
         cfg = PTBrushConfig()
-        for s in (cfg.sites or []):
+        sites = list(cfg.sites or [])
+        brush_cfg = cfg.brush or None
+        raw_targets = list(getattr(brush_cfg, "target_sites", None) or [])
+        targets = [str(k) for k in normalize_target_sites(raw_targets, sites)]
+        if bool(getattr(brush_cfg, "target_none", False)):
+            picked = []
+        elif targets:
+            picked = [s for s in sites if str(site_key(s) or "") in set(targets)]
+        else:
+            picked = [s for s in sites if getattr(s, "enabled", True)]
+        pairs = []
+        for s in picked:
             name = str(getattr(s, "name", "") or "")
             if name:
                 pairs.append((name, str(site_key(s) or "")))
+        return pairs
     except Exception as e:  # noqa: BLE001
-        logger.debug(f"读站点配置失败，汇总按流水站点来: {e}")
-
-    known = {name for name, _ in pairs}
-    day_start = _day_start()
-    try:
-        from db import BrushAddLog, BrushDelRecord
-
-        extra = set()
-        for row in BrushAddLog.select(BrushAddLog.site).where(BrushAddLog.created_time >= day_start):
-            extra.add(str(row.site or ""))
-        for row in BrushDelRecord.select(BrushDelRecord.site).where(BrushDelRecord.created_time >= day_start):
-            extra.add(str(row.site or ""))
-        for name in sorted(x for x in extra if x and x not in known):
-            pairs.append((name, ""))
-    except Exception:  # noqa: BLE001
-        pass
-    return pairs
+        logger.warning(f"读参与刷流的站点失败，本次不出汇总: {e}")
+        return []
 
 
 def collect_summary_by_site() -> list:
@@ -217,7 +220,11 @@ def daily_summary() -> dict:
     day = datetime.now().strftime("%Y-%m-%d")
     sent_sites = []
     if not rows:
-        # 一整天什么都没发生：仍留一条，避免「没收到」被当成通知坏了
+        # 没有任何参与刷流的站点：这不是「今天没动静」，是压根没在刷，没必要每天报一条
+        if not _site_pairs():
+            logger.info("每日汇总跳过：没有参与刷流的站点")
+            return {"sent": False, "sites": [], "date": day, "reason": "没有参与刷流的站点"}
+        # 参与刷流的站点今天全都没动作：仍留一条，避免「没收到」被当成通知坏了
         notify_event(
             "daily",
             "PTBrush 每日汇总",
