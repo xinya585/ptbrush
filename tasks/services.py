@@ -303,6 +303,28 @@ def _site_uses_rss(site: Any) -> bool:
     return _opt_truthy(opts.get("rss_fetch"), True)
 
 
+# 站点异常通知的去重命名空间：抓种失败、RSS 取种异常、账号数据抓取失败是三种不同的毛病。
+# 以前「抓种失败」和「账号数据抓取失败」拼出来的键一模一样（都是 site_error:站点名），
+# 同一批站点同时出这两种问题时，后发生的那条会被前一条的 6 小时窗口整条压掉：
+# 微信里只看到「抓取失败」，看不到「Cookie 失效」，或者反过来。
+_SITE_ERROR_PREFIX = {
+    "fetch": "site_error:fetch:",
+    "rss": "site_error:rss:",
+    "data": "site_error:data:",
+}
+
+
+def site_error_dedup_key(kind: str, names) -> str:
+    """站点异常通知的去重键：按来源分命名空间，站点名排序去重后拼上。
+
+    kind: fetch（整站抓种失败）/ rss（RSS 取不到列表）/ data（账号数据刷新失败）。
+    未知 kind 退回旧的 site_error: 前缀，不影响以后新加的调用点。
+    """
+    prefix = _SITE_ERROR_PREFIX.get(str(kind or "").strip(), "site_error:")
+    cleaned = sorted({str(n).strip() for n in (names or []) if str(n).strip()})
+    return prefix + ",".join(cleaned)
+
+
 def _rss_round_file() -> Path:
     return data_dir() / "rss_round.json"
 
@@ -902,7 +924,7 @@ class PtTorrentService():
                 fields={"站点": "、".join(names)},
                 blocks=blocks,
                 level="warn",
-                dedup_key="site_error:" + ("rss:" if not hard else "") + ",".join(names),
+                dedup_key=site_error_dedup_key("rss" if not hard else "fetch", names),
                 dedup_seconds=6 * 3600,
             )
         except Exception as e:  # noqa: BLE001
@@ -4639,7 +4661,7 @@ class SiteDataService:
                     fields={"站点": "、".join(names) or "未知"},
                     blocks=blocks,
                     level="warn",
-                    dedup_key="site_error:" + ",".join(names),
+                    dedup_key=site_error_dedup_key("data", names),
                     dedup_seconds=6 * 3600,
                 )
             except Exception as e:  # noqa: BLE001
