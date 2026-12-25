@@ -1958,6 +1958,11 @@ class QBTorrentService():
 
         只看上传速度：已下完的种子连续 N 分钟上传速度都是 0，就认定没人拉、删掉腾位置。
         还没下完的种子不受这条影响（下不动的由「低速下载持续就删」管）。
+
+        H&R 种子跳过：它只按做种时长回收。这条规则以前不看 H&R 标记——老种挂着 0 上传是
+        常态，一开「无上传超时」就会把带 H&R 的种连文件删掉，站点直接记一次 H&R 处罚。
+        其它自动删种规则（低速下载/低速上传/黑车慢车/免费到期/添加超时/条件删种）全都
+        跳过 H&R，这里补齐，口径统一成「H&R 只走它自己的做种时长」。
         """
         try:
             max_no_activate_time = int(getattr(self._config.brush, "max_no_activate_time", 0) or 0)
@@ -1976,6 +1981,10 @@ class QBTorrentService():
             logger.info("当前不在删种时间窗，本轮跳过「无上传超时」清理")
             return 0
         keep = self._keep_tokens()
+        # H&R 名单读不到就整条规则不删（fail-closed）：删错一颗 H&R 种的代价比少删几颗大
+        hr_keys = self._hr_keys_or_skip("无上传超时")
+        if hr_keys is None:
+            return 0
 
         logger.info("开始清理长时间没有上传的种子")
         # 多下载器：种子池合并所有下载器，删除时按 hash 找回它所属的客户端
@@ -2053,6 +2062,10 @@ class QBTorrentService():
             target_qb_torrent = target_qb_torrent[0]
             if not target_qb_torrent.completed:
                 # 只按上传判断，未下完的种子交给下载侧规则，这里不动
+                continue
+            if (str(torrent.site or ""), str(torrent.torrent_id or "")) in hr_keys:
+                # H&R 种子只按做种时长回收（同一个坑：删了就挨站点处罚）
+                logger.info(f"无上传但带 H&R 标记，保留继续做种: {torrent.name}")
                 continue
             if self._is_protected(target_qb_torrent, keep):
                 # 保护名单里的种子不做「无上传」回收，保种目录要留着
