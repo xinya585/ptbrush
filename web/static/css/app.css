@@ -6234,3 +6234,18 @@ body {
 .pt-modal .st-limit-card .el-radio-button__inner { padding: 7px 12px; }
 
 .pt-modal .st-limit + .st-sec-title { margin-top: 26px; }
+
+/* 代理与配额：开关行三列并排，体积上限块与标题间距对齐 */
+.pt-modal .st-switch-line { display: flex; align-items: center; gap: 9px; height: 32px; }
+.pt-modal .st-switch-label { font-size: 13px; font-weight: 600; color: #1f2937; }
+.pt-modal .st-quota { margin-top: 4px; }
+.pt-modal .st-quota + .st-sec-title { margin-top: 26px; }
+
+/* 体积上限标题：32px 占位，与上面开关标签文字左对齐 */
+.pt-modal .st-quota-dot { width: 32px; height: 16px; flex: 0 0 32px; }
+
+/* 开关列内的内联数字与单位 */
+.pt-modal .st-switch-num { display: flex; align-items: center; gap: 8px; margin-top: 7px; }
+.pt-modal .st-switch-unit { font-size: 12px; color: #6b7280; }
+/* 体积上限标题去掉 .st-limit-head 的左右内缩，与上面的开关标签对齐 */
+.pt-modal .st-quota .st-limit-head { padding: 10px 0 2px; }

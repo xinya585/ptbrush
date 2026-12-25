@@ -1477,21 +1477,44 @@ export default defineComponent({
                     </div>
 
 <div class="st-sec-title">代理与配额</div>
-                    <div class="st-limit-head">
-                        <el-switch v-model="draft.proxy" />
-                        <span class="st-limit-head-text">使用系统代理</span>
-                    </div>
-                    <div class="st-help" style="margin:-6px 0 10px 44px;">
-                        打开后本站的抓种、账号刷新与下载都走「系统设置 → 代理」里的全局代理；没配置全局代理时保持直连。
-                    </div>
-
-                    <div class="st-duo">
-                    <div class="st-duo-col">
-                    <div class="st-limit-head">
-                        <el-switch
-                            :model-value="limitPanel"
-                            @update:model-value="v => toggleLimitPanel(v)" />
-                        <span class="st-limit-head-text">自定义访问频率限制</span>
+                    <div class="st-grid cols3">
+                        <div class="st-field">
+                            <div class="st-switch-line">
+                                <el-switch v-model="draft.proxy" />
+                                <span class="st-switch-label">使用系统代理</span>
+                            </div>
+                            <div class="st-help">抓种、账号刷新与下载都走「系统设置 → 代理」的全局代理；没配置时直连。</div>
+                        </div>
+                        <div class="st-field">
+                            <div class="st-switch-line">
+                                <el-switch
+                                    :model-value="limitPanel"
+                                    @update:model-value="v => toggleLimitPanel(v)" />
+                                <span class="st-switch-label">访问频率限制</span>
+                            </div>
+                            <div class="st-help">关掉按默认 3 秒间隔请求；打开后按下面三项来。</div>
+                        </div>
+                        <div class="st-field">
+                            <div class="st-switch-line">
+                                <el-switch
+                                    :model-value="draft.daily_add_limit > 0"
+                                    @update:model-value="v => draft.daily_add_limit = v ? (draft.daily_add_limit > 0 ? draft.daily_add_limit : 1) : 0" />
+                                <span class="st-switch-label">每日加种配额</span>
+                            </div>
+                            <div v-if="draft.daily_add_limit > 0" class="st-switch-num">
+                                <el-input-number
+                                    v-model="draft.daily_add_limit"
+                                    :min="1"
+                                    :max="999"
+                                    :controls="false"
+                                    class="st-num" />
+                                <span class="st-switch-unit">个 / 24 小时</span>
+                            </div>
+                            <div class="st-help" v-if="draft.daily_add_limit > 0">
+                                近 24 小时已加 {{ draft.daily_add_used }} 个；加满后整站跳过，只算进下载器的种子。
+                            </div>
+                            <div class="st-help" v-else>滚动 24 小时内加满即整站跳过。</div>
+                        </div>
                     </div>
 
                     <div v-if="limitPanel" class="st-limit">
@@ -1563,51 +1586,10 @@ export default defineComponent({
                             抓种、下载种子、刷新账号数据共用这一份额度；站点回 429 时会自动整站冷却，不影响其它站点。
                         </div>
                     </div>
-                    </div>
-                    <div class="st-duo-col">
-                    <div class="st-limit-head">
-                        <el-switch
-                            :model-value="draft.daily_add_limit > 0"
-                            @update:model-value="v => draft.daily_add_limit = v ? (draft.daily_add_limit > 0 ? draft.daily_add_limit : 1) : 0" />
-                        <span class="st-limit-head-text">每日加种配额</span>
-                        <span class="st-daily-badge" v-if="draft.daily_add_limit > 0">
-                            近 24 小时已加 {{ draft.daily_add_used }} / {{ draft.daily_add_limit }}
-                        </span>
-                    </div>
 
-                    <div v-if="draft.daily_add_limit > 0" class="st-limit">
-                        <div class="st-limit-cards">
-                            <div class="st-limit-col">
-                                <div class="st-limit-card">
-                                    <span class="st-limit-tag">每天最多加几个种</span>
-                                    <div class="st-limit-body">
-                                        <span class="st-limit-ico">
-                                            <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round">
-                                                <path d="M4 7h11M4 12h11M4 17h7" />
-                                                <path d="M18.5 9.5v8M15 14l3.5 3.5L22 14" />
-                                            </svg>
-                                        </span>
-                                        <el-input-number
-                                            v-model="draft.daily_add_limit"
-                                            :min="1"
-                                            :max="999"
-                                            :controls="false"
-                                            class="st-limit-input" />
-                                    </div>
-                                </div>
-                                <div class="st-limit-hint">数字由你自己填，例如 1 = 每天只加 1 个</div>
-                            </div>
-                        </div>
-                        <div class="st-limit-foot">
-                            按「滚动 24 小时」计算：本站近 24 小时加满这个数后，后续轮次整站跳过 —— 不再占下载位、不再查详情页。
-                            和左边的访问频率是两回事：那三项限制「请求次数」，这一项限制「每天进下载器的种子数」。不想要就把开关关掉。
-                        </div>
-                    </div>
-                    </div>
-                    </div>
-
-                    <div>
+                    <div class="st-quota">
                     <div class="st-limit-head">
+                        <span class="st-quota-dot"></span>
                         <span class="st-limit-head-text">站点体积上限</span>
                         <span class="st-daily-badge" v-if="draft.site_quota_mode === 'custom' && draft.site_quota > 0">
                             下载器里本站已占 {{ draft.site_used_gb === null ? '未知' : draft.site_used_gb + ' GiB' }} / {{ draft.site_quota }} GiB
@@ -1632,10 +1614,6 @@ export default defineComponent({
                                             <el-radio-button label="custom">自定义上限</el-radio-button>
                                         </el-radio-group>
                                     </div>
-                                </div>
-                                <div class="st-limit-hint">
-                                    默认值在「刷流配置 - 默认站点体积配额」。「本站不限」优先级最高：
-                                    即使默认值设了上限，这一站也不受它约束。
                                 </div>
                             </div>
                             <div class="st-limit-col" v-if="draft.site_quota_mode === 'custom'">
@@ -1663,9 +1641,8 @@ export default defineComponent({
                             </div>
                         </div>
                         <div class="st-limit-foot">
-                            按 qB 站点标签统计本站种子合计占用（已完成 + 下载中）。抓种前：本站已占 ≥ 上限，这一轮就不抓这个站；
-                            加种前：本站已占 + 这颗种子体积 &gt; 上限就跳过这一颗。这里是给「大盘大户站」单独定额度的开关，
-                            其它站不用管，继续用默认值。
+                            「跟随默认」用「刷流配置 - 默认站点体积配额」的值，「本站不限」优先级最高。
+                            占用按 qB 站点标签统计（已完成 + 下载中）：抓种前已占满这一轮就不抓，加种前会超上限就跳过这一颗。
                         </div>
                     </div>
                     </div>
