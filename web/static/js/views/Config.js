@@ -1,4 +1,4 @@
-import { defineComponent, reactive, ref, computed, onMounted } from 'vue';
+import { defineComponent, reactive, ref, computed, onMounted, watch } from 'vue';
 import { ElMessage } from 'element-plus';
 import { api } from '../api.js';
 import SizeInput from '../components/SizeInput.js';
@@ -391,6 +391,14 @@ export default defineComponent({
             }
         }
 
+        // 说明文字默认折叠成 3 行，点页头「展开说明」看全文；选择记在 localStorage
+        let helpSaved = '0';
+        try { helpSaved = localStorage.getItem('ptbrush_config_help') || '0'; } catch (e) {}
+        const showAllHelp = ref(helpSaved === '1');
+        watch(showAllHelp, function (v) {
+            try { localStorage.setItem('ptbrush_config_help', v ? '1' : '0'); } catch (e) {}
+        });
+
         onMounted(load);
 
         return {
@@ -398,19 +406,22 @@ export default defineComponent({
             load, save, testSite, togglePromotion, siteKey,
             clearDeleteConditions, runOnce, running,
             isTargeted, toggleTarget, targetSummary, persistTargets,
-            slowDeleteOverWindow, downloadCycleMinutes,
+            slowDeleteOverWindow, downloadCycleMinutes, showAllHelp,
         };
     },
     template: `
-        <div class="config-page">
+        <div class="config-page" :class="{ 'help-open': showAllHelp }">
             <div class="config-page-header">
                 <div>
                     <h2>刷流配置</h2>
                     <div class="config-page-sub">
-                        刷流条件与调度参数，保存后立即生效，不需要重启容器。
+                        刷流条件与调度参数，保存后立即生效，不需要重启容器。每项下方的说明默认折叠，需要时点右侧「展开说明」。
                     </div>
                 </div>
                 <div class="config-actions">
+                    <el-button class="cfg-help-toggle" text size="small" @click="showAllHelp = !showAllHelp">
+                        {{ showAllHelp ? '收起说明' : '展开说明' }}
+                    </el-button>
                     <el-button :loading="running" :disabled="!loaded" plain @click="runOnce" title="手动跑一轮：选种加种 + 删种检查">运行一次</el-button>
                     <el-button :loading="loading" plain @click="load">重新加载</el-button>
                     <el-button type="primary" :loading="saving" :disabled="!loaded" @click="save">保存</el-button>
@@ -422,78 +433,128 @@ export default defineComponent({
             </div>
 
             <template v-if="loaded">
-                <el-card style="margin-bottom:16px;" shadow="hover">
-                    <template #header><strong>参与刷流的站点</strong></template>
+                <!-- 1. 站点 -->
+                <el-card class="cfg-card" shadow="never">
+                    <template #header>
+                        <div class="cfg-card-head">
+                            <strong>参与刷流的站点</strong>
+                            <span class="cfg-hint">开关改动立即保存</span>
+                        </div>
+                    </template>
                     <el-form label-position="top">
                         <div class="form-grid">
-                            <el-form-item class="form-full" >
-                                <div class="site-toggle-list" style="width:100%;">
-                                    <div
-                                        v-for="s in brushSiteList"
-                                        :key="siteKey(s)"
-                                        class="site-toggle-row">
-                                        <div class="site-toggle-main">
-                                            <strong class="site-toggle-name">{{ s.name }}</strong>
-                                            <el-tag v-if="s.enabled === false" size="small" type="info">已停用</el-tag>
+                            <el-form-item class="form-full">
+                                <div class="cfg-panel">
+                                    <div class="site-toggle-list" style="width:100%;">
+                                        <div
+                                            v-for="s in brushSiteList"
+                                            :key="siteKey(s)"
+                                            class="site-toggle-row">
+                                            <div class="site-toggle-main">
+                                                <strong class="site-toggle-name">{{ s.name }}</strong>
+                                                <el-tag v-if="s.enabled === false" size="small" type="info">已停用</el-tag>
+                                            </div>
+                                            <el-switch
+                                                :model-value="isTargeted(s)"
+                                                @change="toggleTarget(s, $event)" />
                                         </div>
-                                        <el-switch
-                                            :model-value="isTargeted(s)"
-                                            @change="toggleTarget(s, $event)" />
-                                    </div>
-                                    <div v-if="!form.sites.length" class="site-toggle-empty">
-                                        还没有配置站点，先去「站点配置」页添加。
+                                        <div v-if="!form.sites.length" class="site-toggle-empty">
+                                            还没有配置站点，先去「站点配置」页添加。
+                                        </div>
                                     </div>
                                 </div>
                                 <div class="field-help">
                                     开着的站点才会抓种、刷流；开关改动会立即保存。全部站点都打开时，新加的站点会自动加入；只打开部分站点时，新加的站点不会自动加入。
                                 </div>
                             </el-form-item>
+                        </div>
+                    </el-form>
+                </el-card>
+
+                <!-- 2. 抓种与调度 -->
+                <el-card class="cfg-card" shadow="never">
+                    <template #header>
+                        <div class="cfg-card-head"><strong>抓种与调度</strong></div>
+                    </template>
+                    <el-form label-position="top">
+                        <div class="form-grid">
                             <el-form-item label="抓种站点轮值">
-                                <div class="switch-row">
+                                <div class="cfg-switch">
                                     <el-switch v-model="form.brush.site_rotate_fetch" />
-                                    <span class="switch-hint">{{ form.brush.site_rotate_fetch ? '已开启：每轮只抓一个站，按顺序轮流' : '已关闭：每个周期抓全部站点' }}</span>
+                                    <span class="cfg-state" :class="{ on: form.brush.site_rotate_fetch }">{{ form.brush.site_rotate_fetch ? '每轮只抓一个站，按顺序轮流' : '每个周期抓全部站点' }}</span>
                                 </div>
                                 <div class="field-help">
                                     同时开启 2 个以上站点时，每个抓种周期只抓一个站点，下一周期换下一个，降低多站同时请求的风控和频控压力。只开 1 个站时不受影响。修改后点右上角「保存」生效。
                                 </div>
                             </el-form-item>
-                            <el-form-item label="下载位站点轮值">
-                                <div class="switch-row">
-                                    <el-switch v-model="form.brush.site_rotate_download" />
-                                    <span class="switch-hint">{{ form.brush.site_rotate_download ? '已开启：下载位按站点轮流分配' : '已关闭：按全局评分挑种' }}</span>
+                            <el-form-item label="最长休眠">
+                                <div class="cfg-inline">
+                                    <el-input-number
+                                        v-model="form.brush.fetch_max_sleep_minutes"
+                                        :min="0" :max="1440" :step="5"
+                                        controls-position="right" class="cfg-num" />
+                                    <span class="cfg-unit">分钟</span>
                                 </div>
-                                <div class="field-help">
-                                    同时开启 2 个以上站点时，每轮挑种按站点轮流取，避免某个高分站把并发位占满；多出来的位子每轮换站先拿。关闭则仍按全局评分竞争。修改后点右上角「保存」生效。
-                                </div>
-                            </el-form-item>
-                            <el-form-item label="最长休眠（分钟）">
-                                <el-input-number
-                                    v-model="form.brush.fetch_max_sleep_minutes"
-                                    :min="0" :max="1440" :step="5"
-                                    controls-position="right" style="width:100%;" />
                                 <div class="field-help">
                                     上次成功抓种距今超过这么多分钟，本轮抓到的种子<b>全部丢弃</b>，只更新时间戳。防断网或站点挂了几小时再恢复时，RSS 里堆着这段时间的全部新种、一次涌入把下载位挤爆。建议填抓种间隔的 3-5 倍（间隔 10 分钟就填 30-50）。填 0 关闭。
                                 </div>
                             </el-form-item>
-                            <el-form-item label="每小时最多加种（个）">
-                                <el-input-number
-                                    v-model="form.brush.max_add_per_hour"
-                                    :min="0" :max="1000" :step="5"
-                                    controls-position="right" style="width:100%;" />
+                            <el-form-item label="每小时最多加种">
+                                <div class="cfg-inline">
+                                    <el-input-number
+                                        v-model="form.brush.max_add_per_hour"
+                                        :min="0" :max="1000" :step="5"
+                                        controls-position="right" class="cfg-num" />
+                                    <span class="cfg-unit">个</span>
+                                </div>
                                 <div class="field-help">
                                     最近一小时加进下载器的种子到量就停手，到下一轮有额度再继续。并发位管的是「同时下几个」，管不了「一小时往里塞了多少」，站点风控看的正是后者。填 0 关闭。
+                                </div>
+                            </el-form-item>
+                            <el-form-item label="刷流间隔">
+                                <div class="cfg-inline">
+                                    <el-input-number
+                                        v-model="form.brush.brush_interval"
+                                        :min="5" :max="1440" :step="1" step-strictly
+                                        controls-position="right" class="cfg-num" />
+                                    <span class="cfg-unit">分钟</span>
+                                </div>
+                                <div class="field-help">
+                                    每隔这么多分钟检查一次并决定要不要新增刷流种子。最小 5 分钟（填小于 5 的值会按 5 处理），最大 1440 分钟（一天）。保存后立即生效，不用重启容器。它只决定“多久看一次”，真正能不能加种还受工作时间、同时下载数上限、剩余磁盘空间等条件约束。候选种子库按同一间隔抓取，两者同频，所以新种从发布到被挑走取决于两轮检查的间隔。
+                                </div>
+                            </el-form-item>
+                            <el-form-item label="检查周期">
+                                <div class="cfg-inline">
+                                    <el-input-number
+                                        v-model="form.brush.check_interval"
+                                        :min="1" :max="1440" :step="1" step-strictly
+                                        controls-position="right" class="cfg-num" />
+                                    <span class="cfg-unit">分钟</span>
+                                </div>
+                                <div class="field-help">
+                                    删种与状态检查单独用这个周期，跟上面的刷流间隔互不影响。每一轮会一起跑「免费结束前清理 + 无上传清理 + 低速删种 + 条件删种」。它通常比刷流间隔跑得更勤，种子下不动或一直等待时能更快腾出并发位。修改后保存即时生效。
+                                </div>
+                            </el-form-item>
+                            <el-form-item class="form-full" label="工作时间">
+                                <div class="cfg-chip">{{ form.brush.work_time || '全天 24 小时' }}</div>
+                                <WorkTimePicker v-model="form.brush.work_time" />
+                                <div class="field-help">
+                                    绿色格子表示该小时允许新增刷流任务；不选任何小时则全天允许。它只限制“新增刷流”，状态采集、清理和已有任务不会因此停止。
                                 </div>
                             </el-form-item>
                         </div>
                     </el-form>
                 </el-card>
 
-                <el-card style="margin-bottom:16px;" shadow="hover">
-                    <template #header><strong>选种条件</strong></template>
+                <!-- 3. 选种条件 -->
+                <el-card class="cfg-card" shadow="never">
+                    <template #header>
+                        <div class="cfg-card-head"><strong>选种条件</strong></div>
+                    </template>
                     <el-form label-position="top">
-                        <div class="form-grid">
-                            <el-form-item class="form-full" label="只下载这些促销类型（可多选）">
-                                <div class="promotion-row">
+                        <div class="form-grid cols-2">
+                            <el-form-item class="form-full" label="促销类型（可多选）">
+                                <div class="cfg-chips">
                                     <el-checkbox
                                         v-for="p in promotionTypes"
                                         :key="p.value"
@@ -506,38 +567,31 @@ export default defineComponent({
                                     一般只勾「免费」和「2X免费」，下载不计下载量。想刷上传、又不心疼下载量的站，可以加勾「2X上传」或「50%下载」。勾「不限制」会连非促销种子一起下，纯烧下载量，除非你是大管宽且站不记下载量，否则不建议。
                                 </div>
                             </el-form-item>
-                            <el-form-item class="form-full" label="排除 H&amp;R（Hit and Run）种子">
-                                <div class="switch-row">
+                            <el-form-item label="排除 H&amp;R 种子">
+                                <div class="cfg-switch">
                                     <el-switch v-model="form.brush.exclude_hr" />
-                                    <span class="switch-hint">{{ form.brush.exclude_hr ? '已开启：带 H&R 标记的种子不下载' : '已关闭：H&R 种子也会下载' }}</span>
+                                    <span class="cfg-state" :class="{ on: form.brush.exclude_hr }">{{ form.brush.exclude_hr ? '带 H&R 标记的种子不下载' : 'H&R 种子也会下载' }}</span>
                                 </div>
                                 <div class="field-help">
-                                    站点在列表页给种子打了 H&R 标记（图标或文字）时就不下载，避免下了不保种被记 H&R。注意：少数站只在详情页标 H&R，列表页看不出来，这种识别不到，保种时间仍需自己盯。
+                                    站点在列表页给种子打了 H&amp;R 标记（图标或文字）时就不下载，避免下了不保种被记 H&amp;R。注意：少数站只在详情页标 H&amp;R，列表页看不出来，这种识别不到，保种时间仍需自己盯。
                                 </div>
                             </el-form-item>
-                            <el-form-item label="免费剩余时间不足（小时）不下载">
-                                <el-input-number
-                                    v-model="form.brush.min_free_hours"
-                                    :min="0" :max="720"
-                                    controls-position="right" style="width:100%;" />
+                            <el-form-item label="免费剩余不足则不下载">
+                                <div class="cfg-inline">
+                                    <el-input-number
+                                        v-model="form.brush.min_free_hours"
+                                        :min="0" :max="720"
+                                        controls-position="right" class="cfg-num" />
+                                    <span class="cfg-unit">小时</span>
+                                </div>
                                 <div class="field-help">
                                     免费种子剩余免费时间少于这个小时数就不再新增，避免刚下完免费就结束、后面白忙。填 0 表示不限制。
                                 </div>
                             </el-form-item>
-                            <el-form-item label="包含关键词（正则，留空不限制）">
-                                <el-input v-model="form.brush.include" clearable placeholder="例如 2160p|HDR，标题必须匹配才下载" />
-                                <div class="field-help">
-                                    对种子标题做正则匹配，不区分大小写。写了就只下命中的种子，多个关键词用 <code>|</code> 分隔。正则写错保存时会直接报错。
-                                </div>
-                            </el-form-item>
-                            <el-form-item label="排除关键词（正则，留空不排除）">
-                                <el-input v-model="form.brush.exclude" clearable placeholder="例如 1080p|DV|国语，命中就不下" />
-                                <div class="field-help">
-                                    标题命中这个正则就跳过。常用来避开不想要的规格或重编码版本，优先级高于包含关键词。
-                                </div>
-                            </el-form-item>
-                            <el-form-item label="种子体积范围（GiB）">
-                                <el-input v-model="form.brush.size" clearable placeholder="例如 100 或 10-80" />
+                            <el-form-item label="种子体积范围">
+                                <el-input v-model="form.brush.size" clearable placeholder="例如 100 或 10-80">
+                                    <template #suffix><span class="cfg-unit">GiB</span></template>
+                                </el-input>
                                 <div class="field-help">
                                     <strong style="color:#f56c6c;font-weight:700;">单值表示上限：填 <code>100</code> 表示只下 100 GiB 以内的，再大的包不会被加入。</strong>区间表示两端都卡：<code>10-80</code> 表示只下 10 GiB 到 80 GiB 之间（两个数写反了会自动对调）。留空不限制。这是选种门槛：整包体积不在范围内就不会被加入。太大的包会长时间占着并发位、还会把盘塞满。
                                 </div>
@@ -548,135 +602,203 @@ export default defineComponent({
                                     <strong style="color:#f56c6c;font-weight:700;">单值表示上限：填 <code>30</code> 表示做种人数超过 30 就不下（人太多抢不到上传）。</strong>区间表示两端都卡：<code>10-50</code>（两个数写反了会自动对调）。留空不限制。
                                 </div>
                             </el-form-item>
-                            <el-form-item label="发布时间范围（分钟）">
-                                <el-input v-model="form.brush.pubtime" clearable placeholder="例如 60 或 10-120" />
+                            <el-form-item label="发布时间范围">
+                                <el-input v-model="form.brush.pubtime" clearable placeholder="例如 60 或 10-120">
+                                    <template #suffix><span class="cfg-unit">分钟</span></template>
+                                </el-input>
                                 <div class="field-help">
                                     <strong style="color:#f56c6c;font-weight:700;">单值表示上限：填 <code>60</code> 表示只下 60 分钟内发布的。</strong>区间表示两端都卡：<code>10-120</code>（两个数写反了会自动对调）。留空不限制。<br>
                                     时间取站点上的「发布时间」，不是本地入库时间；站点没给出发布时间的种子会被跳过（诊断里记为「缺少发布时间」）。
                                 </div>
                             </el-form-item>
+                            <el-form-item class="form-full" label="包含关键词">
+                                <el-input v-model="form.brush.include" clearable placeholder="正则，例如 2160p|HDR；留空不限制" />
+                                <div class="field-help">
+                                    对种子标题做正则匹配，不区分大小写。写了就只下命中的种子，多个关键词用 <code>|</code> 分隔。正则写错保存时会直接报错。
+                                </div>
+                            </el-form-item>
+                            <el-form-item class="form-full" label="排除关键词">
+                                <el-input v-model="form.brush.exclude" clearable placeholder="正则，例如 1080p|DV|国语；命中就不下" />
+                                <div class="field-help">
+                                    标题命中这个正则就跳过。常用来避开不想要的规格或重编码版本，优先级高于包含关键词。
+                                </div>
+                            </el-form-item>
                         </div>
                     </el-form>
                 </el-card>
 
-                <el-card style="margin-bottom:16px;" shadow="hover">
-                    <template #header><strong>刷流调度</strong></template>
+                <!-- 4. 并发与带宽 -->
+                <el-card class="cfg-card" shadow="never">
+                    <template #header>
+                        <div class="cfg-card-head"><strong>并发、磁盘与带宽</strong></div>
+                    </template>
                     <el-form label-position="top">
-                        <div class="form-grid">
-                            <el-form-item label="刷流间隔（分钟）">
-                                <el-input-number
-                                    v-model="form.brush.brush_interval"
-                                    :min="5" :max="1440" :step="1" step-strictly
-                                    controls-position="right" style="width:100%;" />
+                        <div class="form-grid cols-2">
+                            <el-form-item label="下载位站点轮值">
+                                <div class="cfg-switch">
+                                    <el-switch v-model="form.brush.site_rotate_download" />
+                                    <span class="cfg-state" :class="{ on: form.brush.site_rotate_download }">{{ form.brush.site_rotate_download ? '下载位按站点轮流分配' : '按全局评分挑种' }}</span>
+                                </div>
                                 <div class="field-help">
-                                    每隔这么多分钟检查一次并决定要不要新增刷流种子。最小 5 分钟（填小于 5 的值会按 5 处理），最大 1440 分钟（一天）。保存后立即生效，不用重启容器。它只决定“多久看一次”，真正能不能加种还受工作时间、同时下载数上限、剩余磁盘空间等条件约束。候选种子库按同一间隔抓取，两者同频，所以新种从发布到被挑走取决于两轮检查的间隔。
+                                    同时开启 2 个以上站点时，每轮挑种按站点轮流取，避免某个高分站把并发位占满；多出来的位子每轮换站先拿。关闭则仍按全局评分竞争。修改后点右上角「保存」生效。
                                 </div>
                             </el-form-item>
-                                                        <el-form-item label="最小剩余磁盘空间">
+                            <el-form-item label="最大同时下载种子数">
+                                <div class="cfg-inline">
+                                    <el-input-number
+                                        v-model="form.brush.max_downloading_torrents"
+                                        :min="1" :max="100"
+                                        controls-position="right" class="cfg-num" />
+                                    <span class="cfg-unit">个</span>
+                                </div>
+                                <div class="field-help">
+                                    只统计本工具加入到 qBittorrent、并且真的在下种的未完成任务。显示「等待」、排队、暂停的种子不占名额，下载速度一直很低的也不占（见下一项）。达到上限后不再新增，已完成或其他分类的种子不计入。多个下载器上的刷流种子合并计数。
+                                </div>
+                            </el-form-item>
+                            <el-form-item label="低速种子不占下载位">
+                                <div class="cfg-inline">
+                                    <el-input-number
+                                        v-model="form.brush.download_speed_min"
+                                        :min="0" :max="200" :step="0.1" :precision="1"
+                                        controls-position="right" class="cfg-num" />
+                                    <span class="cfg-unit">MiB/s</span>
+                                </div>
+                                <div class="field-help">
+                                    未完成种子的下载速度低于这个值、并且持续一个判定窗口以上，就不再占用「最大同时下载种子数」的名额，让新种子可以补进来。这个值约半条线的下行带宽：定得比带宽还高，位会被周期性全部腾空、并发超发，下载反而摊薄。这一步故意排在「低速下载持续就删」后面：死种先被删掉、位随删释放，只有「活着但偏慢」的种子才靠这条让位。填 0 表示关闭这条判断（只看状态，等待中/排队/暂停照样不占位）。
+                                </div>
+                            </el-form-item>
+                            <el-form-item label="下载器速度闸">
+                                <div class="number-action-row row-wrap">
+                                    <span class="row-unit">下行 ≥</span>
+                                    <el-input-number
+                                        v-model="form.brush.max_global_dl_speed"
+                                        :min="0" :max="10240" :step="10"
+                                        controls-position="right" class="cfg-num-sm" />
+                                    <span class="row-unit">上行 ≥</span>
+                                    <el-input-number
+                                        v-model="form.brush.max_global_up_speed"
+                                        :min="0" :max="10240" :step="10"
+                                        controls-position="right" class="cfg-num-sm" />
+                                    <span class="row-unit">MiB/s 就不加种</span>
+                                </div>
+                                <div class="field-help">
+                                    看的是 qB <b>整体</b>当前速度，不是单种速度。线已经跑满时再塞新种，只会把带宽摊薄到老种上，两边都进不了做种。多个下载器时，只有<b>全部下载器都达到闸门</b>才整轮停；单台跑满只跳过绑定它的站点，其它盘照常加种。盒子被限速、家宽跑满上行时最有价值。填 0 关闭（默认）；一般只填上行，按线路的八成分算。
+                                </div>
+                            </el-form-item>
+                            <el-form-item class="form-full" label="最小剩余磁盘空间">
                                 <SizeInput v-model="form.brush.min_disk_space" />
                                 <div class="field-help">
                                     指 qBittorrent 通过 Web API 返回的剩余空间，通常是 qBittorrent 下载目录所在磁盘或 Docker 挂载卷。剩余空间低于这个值就只停止新增，已存在的任务仍按清理条件处理。如果种子体积上限接近或大于这个值，建议把下限调到“最大种子体积 + 10%～20% 余量”，否则磁盘快满时仍可能挑进一个装不下的包。
                                 </div>
                             </el-form-item>
-                            <el-form-item label="默认站点体积配额（GiB）">
-                                <el-input-number
-                                    v-model="form.brush.site_quota"
-                                    :min="0" :max="1000000" :step="100" :precision="0"
-                                    controls-position="right" style="width:100%;" />
+                            <el-form-item class="form-full" label="默认站点体积配额">
+                                <div class="cfg-inline">
+                                    <el-input-number
+                                        v-model="form.brush.site_quota"
+                                        :min="0" :max="1000000" :step="100" :precision="0"
+                                        controls-position="right" class="cfg-num" />
+                                    <span class="cfg-unit">GiB</span>
+                                </div>
                                 <div class="field-help">
                                     只对「没有在站点配置里单独填体积上限」的站点生效，是这些站点的默认额度；某个站要单独定，去「站点配置」里给那一站填「体积上限（GiB）」，填了就以站点自己的为准。口径是下载器里该站种子合计占用的体积（已完成 + 下载中一起算，按 qB 的站点标签统计）。抓种前、加种前都会核对：该站已占用 ≥ 上限就不抓；该站已占 + 这颗种子体积 &gt; 上限就跳过这一颗，报告里写「站点体积配额已满」。这里填 0 且站点也没单独填，就是不限制。保种场景用它把「永久保种」变成「有额度的保种」：额度内不删，超了先从死种和没价值的老种开始腾。
-                                </div>
-                            </el-form-item>
-                            <el-form-item label="最大同时下载种子数">
-                                <el-input-number
-                                    v-model="form.brush.max_downloading_torrents"
-                                    :min="1" :max="100"
-                                    controls-position="right" style="width:100%;" />
-                                <div class="field-help">
-                                    只统计本工具加入到 qBittorrent、并且真的在下种的未完成任务。显示「等待」、排队、暂停的种子不占名额，下载速度一直很低的也不占（见下一项）。达到上限后不再新增，已完成或其他分类的种子不计入。多个下载器上的刷流种子合并计数。
-                                </div>
-                            </el-form-item>
-                            <el-form-item label="低速种子不占下载位（MiB/s）">
-                                <el-input-number
-                                    v-model="form.brush.download_speed_min"
-                                    :min="0" :max="200" :step="0.1" :precision="1"
-                                    controls-position="right" style="width:100%;" />
-                                <div class="field-help">
-                                    未完成种子的下载速度低于这个值、并且持续一个判定窗口以上，就不再占用「最大同时下载种子数」的名额，让新种子可以补进来。这个值约半条线的下行带宽：定得比带宽还高，位会被周期性全部腾空、并发超发，下载反而摊薄。这一步故意排在「低速下载持续就删」后面：死种先被删掉、位随删释放，只有「活着但偏慢」的种子才靠这条让位。填 0 表示关闭这条判断（只看状态，等待中/排队/暂停照样不占位）。
-                                </div>
-                            </el-form-item>
-                            <el-form-item label="当前工作时间字符串">
-                                <el-input :model-value="form.brush.work_time || '（24 小时）'" disabled />
-                                <div class="field-help">
-                                    由下方小时格自动生成并写入配置文件。显示为“24 小时”时，表示不限制新增刷流任务的时间段。
-                                </div>
-                            </el-form-item>
-                            <el-form-item class="form-full" label="工作时间（点击小时格切换）">
-                                <WorkTimePicker v-model="form.brush.work_time" />
-                                <div class="field-help">
-                                    绿色格子表示该小时允许新增刷流任务；不选任何小时则全天允许。它只限制“新增刷流”，状态采集、清理和已有任务不会因此停止。
                                 </div>
                             </el-form-item>
                         </div>
                     </el-form>
                 </el-card>
 
-                <el-card style="margin-bottom:16px;" shadow="hover">
+                <!-- 5. 保种回收 -->
+                <el-card class="cfg-card" shadow="never">
                     <template #header>
-                        <div style="display:flex;align-items:center;justify-content:space-between;">
-                            <strong>删种条件</strong>
+                        <div class="cfg-card-head">
+                            <strong>保种回收</strong>
                             <el-button size="small" plain @click="clearDeleteConditions">全部关闭</el-button>
                         </div>
                     </template>
                     <el-form label-position="top">
                         <div class="form-grid">
-                            <el-form-item label="做种时长达到（小时）就删">
-                                <el-input-number
-                                    v-model="form.brush.seed_time"
-                                    :min="0" :max="720" :step="1" :precision="1"
-                                    controls-position="right" style="width:100%;" />
+                            <el-form-item label="做种时长达到就删">
+                                <div class="cfg-inline">
+                                    <el-input-number
+                                        v-model="form.brush.seed_time"
+                                        :min="0" :max="720" :step="1" :precision="1"
+                                        controls-position="right" class="cfg-num" />
+                                    <span class="cfg-unit">小时</span>
+                                </div>
                                 <div class="field-help">
                                     种子下载完成后做种满这么多小时就删除。填 0 表示不按做种时长删。这是「做够了就走」的主力条件，配合下面的分享率一起决定种子何时回收。
                                 </div>
                             </el-form-item>
-                            <el-form-item label="H&amp;R 种子做种时长达到（小时）才删">
-                                <el-input-number
-                                    v-model="form.brush.hr_seed_time"
-                                    :min="0" :max="720" :step="1" :precision="1"
-                                    controls-position="right" style="width:100%;" />
+                            <el-form-item label="H&amp;R 种子做种时长达到才删">
+                                <div class="cfg-inline">
+                                    <el-input-number
+                                        v-model="form.brush.hr_seed_time"
+                                        :min="0" :max="720" :step="1" :precision="1"
+                                        controls-position="right" class="cfg-num" />
+                                    <span class="cfg-unit">小时</span>
+                                </div>
                                 <div class="field-help">
                                     带 H&amp;R 标记的种子走单独分支，只按做种时长回收，不套用普通种子的其他条件：这一项和站点详情页写明的时数里，达到更长的那个才删，分享率再高也不提前删。填 0 表示不额外加自己的时长要求，只按站点详情页写明的时数回收；站点也没写时数时就一直保留、不再按分享率删（分享率高也可能被判 H&amp;R），需要回收请把这里填上。删前仍会去站点核对这颗是不是 H&amp;R，本地没标记的也会被认出来并保留。
                                 </div>
                             </el-form-item>
                             <el-form-item label="分享率达到就删（仅已完成种子）">
-                                <el-input-number
-                                    v-model="form.brush.seed_ratio"
-                                    :min="0" :max="100" :step="0.1" :precision="2"
-                                    controls-position="right" style="width:100%;" />
+                                <div class="cfg-inline">
+                                    <el-input-number
+                                        v-model="form.brush.seed_ratio"
+                                        :min="0" :max="100" :step="0.1" :precision="2"
+                                        controls-position="right" class="cfg-num" />
+                                </div>
                                 <div class="field-help">
                                     下载完成的种子分享率达到这个值就删除。未下完的种子不看分享率。填 1.0 时，实测做种 12 小时内只到 0.1~0.4，填 3.0 基本永不触发；这条只当暴涨种的兜底。填 0 表示不按分享率删。
                                 </div>
                             </el-form-item>
-                            <el-form-item label="每轮最多删几颗（条件删种）">
-                                <el-input-number
-                                    v-model="form.brush.condition_delete_max_per_round"
-                                    :min="0" :max="500" :step="5"
-                                    controls-position="right" style="width:100%;" />
+                            <el-form-item label="每轮最多删几颗">
+                                <div class="cfg-inline">
+                                    <el-input-number
+                                        v-model="form.brush.condition_delete_max_per_round"
+                                        :min="0" :max="500" :step="5"
+                                        controls-position="right" class="cfg-num" />
+                                    <span class="cfg-unit">颗</span>
+                                </div>
                                 <div class="field-help">
                                     只约束「做种时长」和「分享率」这两条：把保种时间改小以后，到期种子会按做种时长从长到短排队，每轮删这么多，剩下的下一轮继续，不会在同一秒把几百颗种子连文件一起删掉。填 0 表示不限制（老行为，改小阈值会整批立即删）。免费到期、促销失效、黑车慢车、低速、添加超时这些止损规则不受影响。
                                 </div>
                             </el-form-item>
-                            <el-form-item label="低速下载持续（分钟）就删">
+                            <el-form-item label="分享率口径">
+                                <el-select v-model="form.brush.ratio_mode">
+                                    <el-option value="download" label="上传 / 下载（qB 默认）" />
+                                    <el-option value="size" label="上传 / 种子体积（贴近站点保种考核）" />
+                                </el-select>
+                                <div class="field-help">
+                                    决定上面「分享率达到就删」怎么算。选「上传/下载」就是 qB 面板上的比值；选「上传/种子体积」对保种考核类站点更贴近它们的口径（大种难得涨、小种容易涨），换口径后同一个阈值松紧会变，先按默认用。
+                                </div>
+                            </el-form-item>
+                            <div class="field-help cfg-note-full">
+                                以上条件按顺序检查，命中任意一条即删除；H&amp;R 种子只走它自己的两条。
+                            </div>
+                        </div>
+                    </el-form>
+                </el-card>
+
+                <!-- 6. 止损清理 -->
+                <el-card class="cfg-card" shadow="never">
+                    <template #header>
+                        <div class="cfg-card-head"><strong>止损清理</strong></div>
+                    </template>
+                    <el-form label-position="top">
+                        <div class="form-grid cols-2">
+                            <div class="cfg-section">按速度止损</div>
+                            <el-form-item label="低速下载持续就删">
                                 <div class="number-action-row row-wrap">
                                     <el-input-number
                                         v-model="form.brush.slow_delete_speed"
                                         :min="0" :max="200" :step="0.1" :precision="1"
-                                        controls-position="right" style="max-width:110px;" />
+                                        controls-position="right" class="cfg-num-sm" />
                                     <span class="row-unit">MiB/s 以下</span>
                                     <el-input-number
                                         v-model="form.brush.slow_delete_minutes"
                                         :min="0" :max="1440" :step="5"
-                                        controls-position="right" style="max-width:110px;" />
+                                        controls-position="right" class="cfg-num-sm" />
                                     <span class="row-unit">分钟</span>
                                 </div>
                                 <div class="field-help">
@@ -686,47 +808,105 @@ export default defineComponent({
                                     </div>
                                 </div>
                             </el-form-item>
-                            <el-form-item label="低速上传持续（分钟）就删">
-                                <div style="display:flex;align-items:center;gap:10px;width:100%;margin-bottom:8px;">
-                                    <el-switch
-                                        v-model="form.brush.slow_up_delete_enabled"
-                                        active-text="启用"
-                                        inactive-text="关闭" />
-                                    <span class="row-unit">
-                                        {{ form.brush.slow_up_delete_enabled ? '已启用：下完的种达到条件就删' : '关闭：不判任何种子' }}
-                                    </span>
+                            <el-form-item label="低速上传持续就删">
+                                <div class="cfg-switch">
+                                    <el-switch v-model="form.brush.slow_up_delete_enabled" />
+                                    <span class="cfg-state" :class="{ on: form.brush.slow_up_delete_enabled }">{{ form.brush.slow_up_delete_enabled ? '下完的种达到条件就删' : '关闭：不判任何种子' }}</span>
                                 </div>
-                                <div class="number-action-row row-wrap">
+                                <div class="number-action-row row-wrap" style="margin-top:6px;">
                                     <el-input-number
                                         v-model="form.brush.slow_up_delete_speed"
                                         :min="0" :max="200" :step="0.05" :precision="2"
                                         :disabled="!form.brush.slow_up_delete_enabled"
-                                        controls-position="right" style="width:86px;min-width:86px;" />
+                                        controls-position="right" class="cfg-num-sm" />
                                     <span class="row-unit">MiB/s 以下</span>
                                     <el-input-number
                                         v-model="form.brush.slow_up_delete_minutes"
                                         :min="0" :max="1440" :step="5"
                                         :disabled="!form.brush.slow_up_delete_enabled"
-                                        controls-position="right" style="width:78px;min-width:78px;" />
+                                        controls-position="right" class="cfg-num-sm" />
                                     <span class="row-unit">分钟</span>
                                 </div>
                                 <div class="field-help">
-                                    只管上传，且<strong style="color:#f56c6c;font-weight:700;">只监测已经下载完成的种子</strong>：下载中的种上传速度低是正常的（数据还没凑齐），拿它当下的速度判会误删抢手种；已下完的种挂着却只跑 0.0x MiB/s，才说明真没人要。上传速度低于这个值并持续这么多分钟，就删掉腾出保种位和带宽。盒子（seedbox）位子有限，一个种挂着只跑 0.0x MiB/s，留着纯占坑，不如换新热门种。计时从掉速那一刻算，中途上传回升就清零；下载侧的死种另有「低速下载持续就删」管，两条互不影响。H&amp;R 种子跳过，不会被这条提前删掉。<strong style="color:#f56c6c;font-weight:700;">左侧是这条逻辑的总开关</strong>：关着的时候完全不判，两个数字只是记住的草稿（灰掉不可改）；打开后还要求阈值和分钟都大于 0 才真删，双保险。实际判定精度取决于检查周期，分钟数建议填检查周期的整数倍。
+                                    只管上传，且<strong style="color:#f56c6c;font-weight:700;">只监测已经下载完成的种子</strong>：下载中的种上传速度低是正常的（数据还没凑齐），拿它当下的速度判会误删抢手种；已下完的种挂着却只跑 0.0x MiB/s，才说明真没人要。上传速度低于这个值并持续这么多分钟，就删掉腾出保种位和带宽。盒子（seedbox）位子有限，一个种挂着只跑 0.0x MiB/s，留着纯占坑，不如换新热门种。计时从掉速那一刻算，中途上传回升就清零；下载侧的死种另有「低速下载持续就删」管，两条互不影响。H&amp;R 种子跳过，不会被这条提前删掉。左侧开关是这条逻辑的总开关：关着的时候完全不判，两个数字只是记住的草稿（灰掉不可改）；打开后还要求阈值和分钟都大于 0 才真删，双保险。实际判定精度取决于检查周期，分钟数建议填检查周期的整数倍。
                                 </div>
                             </el-form-item>
-                            <el-form-item label="无上传超时（分钟）">
-                                <div class="number-action-row">
+                            <el-form-item label="黑车：下载快但不上传">
+                                <div class="cfg-switch">
+                                    <el-switch v-model="form.brush.black_car_enabled" />
+                                    <span class="cfg-state" :class="{ on: form.brush.black_car_enabled }">{{ form.brush.black_car_enabled ? '启用' : '关闭' }}</span>
+                                </div>
+                                <div class="number-action-row row-wrap" style="margin-top:6px;">
+                                    <span class="row-unit">下载 ≥</span>
+                                    <el-input-number
+                                        v-model="form.brush.black_car_dl_speed"
+                                        :min="0" :max="1024" :step="0.5" :precision="1"
+                                        :disabled="!form.brush.black_car_enabled"
+                                        controls-position="right" class="cfg-num-sm" />
+                                    <span class="row-unit">上传 &lt;</span>
+                                    <el-input-number
+                                        v-model="form.brush.black_car_up_speed"
+                                        :min="0" :max="1024" :step="0.1" :precision="1"
+                                        :disabled="!form.brush.black_car_enabled"
+                                        controls-position="right" class="cfg-num-sm" />
+                                    <span class="row-unit">持续</span>
+                                    <el-input-number
+                                        v-model="form.brush.black_car_minutes"
+                                        :min="0" :max="1440" :step="5"
+                                        :disabled="!form.brush.black_car_enabled"
+                                        controls-position="right" class="cfg-num-sm" />
+                                    <span class="row-unit">分钟</span>
+                                </div>
+                                <div class="field-help">
+                                    专门治「下得飞快、一点也传不出去」的种：下行被它占满、下载位被它占着，上传却接近 0，是刷流里最亏的形态。两个条件必须<b>同时连续满足</b>这么多分钟才删，速度抖动不会误删。只判未下完的种子；H&amp;R 和保护名单跳过。
+                                </div>
+                            </el-form-item>
+                            <el-form-item label="慢车：下载和上传双低">
+                                <div class="cfg-switch">
+                                    <el-switch v-model="form.brush.slow_car_enabled" />
+                                    <span class="cfg-state" :class="{ on: form.brush.slow_car_enabled }">{{ form.brush.slow_car_enabled ? '启用' : '关闭' }}</span>
+                                </div>
+                                <div class="number-action-row row-wrap" style="margin-top:6px;">
+                                    <span class="row-unit">下载 &lt;</span>
+                                    <el-input-number
+                                        v-model="form.brush.slow_car_dl_speed"
+                                        :min="0" :max="1024" :step="0.1" :precision="1"
+                                        :disabled="!form.brush.slow_car_enabled"
+                                        controls-position="right" class="cfg-num-sm" />
+                                    <span class="row-unit">上传 &lt;</span>
+                                    <el-input-number
+                                        v-model="form.brush.slow_car_up_speed"
+                                        :min="0" :max="1024" :step="0.05" :precision="2"
+                                        :disabled="!form.brush.slow_car_enabled"
+                                        controls-position="right" class="cfg-num-sm" />
+                                    <span class="row-unit">持续</span>
+                                    <el-input-number
+                                        v-model="form.brush.slow_car_minutes"
+                                        :min="0" :max="1440" :step="5"
+                                        :disabled="!form.brush.slow_car_enabled"
+                                        controls-position="right" class="cfg-num-sm" />
+                                    <span class="row-unit">分钟</span>
+                                </div>
+                                <div class="field-help">
+                                    比单看下载速度更准：既下不快也传不出去，纯占位。要求两侧<b>同时</b>低于阈值并连续持续，避免抢手种在切换 peer 的瞬间被误删。它和「低速下载持续就删」不冲突：那条只看下载、且是单条件；这条要两个条件一起成立。
+                                </div>
+                            </el-form-item>
+
+                            <div class="cfg-section">按时间兜底</div>
+                            <el-form-item label="无上传超时">
+                                <div class="cfg-inline">
                                     <el-input-number
                                         v-model="form.brush.max_no_activate_time"
                                         :min="0"
-                                        controls-position="right" />
+                                        controls-position="right" class="cfg-num" />
+                                    <span class="cfg-unit">分钟</span>
                                 </div>
                                 <div class="field-help">
                                     只看上传速度：已经下完的种子连续这么多分钟上传速度都是 0，就认定没人拉了，删掉腾位置。正在下载的种子不受这条影响（它们归「低速下载持续就删」管）。填 0 关闭：没上传的种交给「低速下载持续就删」和「免费结束前就删」处理。1-4 分钟会按 5 分钟处理，防止误删短暂没速度的任务。H&amp;R 种子不参与（照旧留着做种，只按 H&amp;R 做种时长回收）。
                                 </div>
                             </el-form-item>
                             <el-form-item label="免费时间结束前就删">
-                                <el-select v-model="form.brush.free_end_delete_minutes" style="width:100%;">
+                                <el-select v-model="form.brush.free_end_delete_minutes">
                                     <el-option :value="0" label="关闭（不提前删）" />
                                     <el-option :value="10" label="提前 10 分钟" />
                                     <el-option :value="20" label="提前 20 分钟" />
@@ -736,7 +916,37 @@ export default defineComponent({
                                     没下完的种子，在免费期结束前这么多分钟就删掉：免费一过流量开始计入下载量，半截文件继续挂着只会白烧分享率。没写免费截止时间的不动；H&amp;R 种子不参与（照旧留着下完做种）。
                                 </div>
                             </el-form-item>
-                            <el-form-item label="保护标签 / 分类（不删）">
+                            <el-form-item label="添加超时">
+                                <div class="cfg-inline">
+                                    <el-input-number
+                                        v-model="form.brush.add_timeout_hours"
+                                        :min="0" :max="720" :step="1" :precision="1"
+                                        controls-position="right" class="cfg-num" />
+                                    <span class="cfg-unit">小时</span>
+                                </div>
+                                <div class="field-help">
+                                    加入下载器超过这么多小时还没下完，就删掉——不看当前状态和速度。用来兜住「速度不为 0 但永远下不完」「反复重连 tracker」的种。填 0 关闭，建议 24-48。
+                                </div>
+                            </el-form-item>
+
+                            <div class="field-help cfg-note-full">
+                                全部填 0 等于关闭条件删种，只保留本卡的「低速上传持续就删」「无上传超时」「低速下载持续就删」「免费结束前删种」几条老逻辑。
+                                <br />
+                                删种一律是「种子 + 已下载的数据文件」一起删（含未下载完的临时文件），不是只从下载器里摘掉种子。
+                                删之前会先向站点重新汇报一次做种数据，再从下载器删除；删完会反查确认种子确实不在了，不确定就重试一次，仍失败会记一条 ERROR 日志。
+                            </div>
+                        </div>
+                    </el-form>
+                </el-card>
+
+                <!-- 7. 保护与运行 -->
+                <el-card class="cfg-card" shadow="never">
+                    <template #header>
+                        <div class="cfg-card-head"><strong>保护与运行</strong></div>
+                    </template>
+                    <el-form label-position="top">
+                        <div class="form-grid">
+                            <el-form-item class="form-full" label="保护标签 / 分类（不删）">
                                 <el-input v-model="form.brush.keep_tags" placeholder="例如 keep,KEEP2,保种" />
                                 <div class="field-help">
                                     qB 里带这些<b>标签</b>或属于这些<b>分类</b>的种子，不参与任何自动删种：做种时长、分享率、黑车慢车、低速、添加超时、无上传、免费到期、促销失效全部跳过。保种目录、手工留档的种子填这里。逗号分隔，大小写不敏感。
@@ -748,147 +958,36 @@ export default defineComponent({
                                     只在窗内执行条件类删种（做种时长、分享率、黑车慢车、低速、添加超时、无上传）。格式同工作时间：<code>8-22</code> 或 <code>20-23,0-6</code>。免费到期、促销失效两条止损规则<b>不受</b>它约束，否则会白烧下载量。
                                 </div>
                             </el-form-item>
-                            <el-form-item label="黑车：下载快但不上传">
-                                <div class="number-action-row row-wrap" style="margin-bottom:8px;">
-                                    <el-switch v-model="form.brush.black_car_enabled" active-text="启用" inactive-text="关闭" />
-                                </div>
-                                <div class="number-action-row row-wrap">
-                                    <span class="row-unit">下载 ≥</span>
-                                    <el-input-number
-                                        v-model="form.brush.black_car_dl_speed"
-                                        :min="0" :max="1024" :step="0.5" :precision="1"
-                                        :disabled="!form.brush.black_car_enabled"
-                                        controls-position="right" style="width:96px;min-width:96px;" />
-                                    <span class="row-unit">MiB/s 且上传 &lt;</span>
-                                    <el-input-number
-                                        v-model="form.brush.black_car_up_speed"
-                                        :min="0" :max="1024" :step="0.1" :precision="1"
-                                        :disabled="!form.brush.black_car_enabled"
-                                        controls-position="right" style="width:96px;min-width:96px;" />
-                                    <span class="row-unit">MiB/s，持续</span>
-                                    <el-input-number
-                                        v-model="form.brush.black_car_minutes"
-                                        :min="0" :max="1440" :step="5"
-                                        :disabled="!form.brush.black_car_enabled"
-                                        controls-position="right" style="width:86px;min-width:86px;" />
-                                    <span class="row-unit">分钟</span>
-                                </div>
-                                <div class="field-help">
-                                    专门治「下得飞快、一点也传不出去」的种：下行被它占满、下载位被它占着，上传却接近 0，是刷流里最亏的形态。两个条件必须<b>同时连续满足</b>这么多分钟才删，速度抖动不会误删。只判未下完的种子；H&amp;R 和保护名单跳过。
-                                </div>
-                            </el-form-item>
-                            <el-form-item label="慢车：下载和上传双低">
-                                <div class="number-action-row row-wrap" style="margin-bottom:8px;">
-                                    <el-switch v-model="form.brush.slow_car_enabled" active-text="启用" inactive-text="关闭" />
-                                </div>
-                                <div class="number-action-row row-wrap">
-                                    <span class="row-unit">下载 &lt;</span>
-                                    <el-input-number
-                                        v-model="form.brush.slow_car_dl_speed"
-                                        :min="0" :max="1024" :step="0.1" :precision="1"
-                                        :disabled="!form.brush.slow_car_enabled"
-                                        controls-position="right" style="width:96px;min-width:96px;" />
-                                    <span class="row-unit">MiB/s 且上传 &lt;</span>
-                                    <el-input-number
-                                        v-model="form.brush.slow_car_up_speed"
-                                        :min="0" :max="1024" :step="0.05" :precision="2"
-                                        :disabled="!form.brush.slow_car_enabled"
-                                        controls-position="right" style="width:96px;min-width:96px;" />
-                                    <span class="row-unit">MiB/s，持续</span>
-                                    <el-input-number
-                                        v-model="form.brush.slow_car_minutes"
-                                        :min="0" :max="1440" :step="5"
-                                        :disabled="!form.brush.slow_car_enabled"
-                                        controls-position="right" style="width:86px;min-width:86px;" />
-                                    <span class="row-unit">分钟</span>
-                                </div>
-                                <div class="field-help">
-                                    比单看下载速度更准：既下不快也传不出去，纯占位。要求两侧<b>同时</b>低于阈值并连续持续，避免抢手种在切换 peer 的瞬间被误删。它和「低速下载持续就删」不冲突：那条只看下载、且是单条件；这条要两个条件一起成立。
-                                </div>
-                            </el-form-item>
-                            <el-form-item label="添加超时（小时）">
-                                <el-input-number
-                                    v-model="form.brush.add_timeout_hours"
-                                    :min="0" :max="720" :step="1" :precision="1"
-                                    controls-position="right" style="width:100%;" />
-                                <div class="field-help">
-                                    加入下载器超过这么多小时还没下完，就删掉——不看当前状态和速度。用来兜住「速度不为 0 但永远下不完」「反复重连 tracker」的种。填 0 关闭，建议 24-48。
-                                </div>
-                            </el-form-item>
-                            <el-form-item label="分享率口径">
-                                <el-select v-model="form.brush.ratio_mode" style="width:100%;">
-                                    <el-option value="download" label="上传 / 下载（qB 默认）" />
-                                    <el-option value="size" label="上传 / 种子体积（贴近站点保种考核）" />
-                                </el-select>
-                                <div class="field-help">
-                                    决定上面「分享率达到就删」怎么算。选「上传/下载」就是 qB 面板上的比值；选「上传/种子体积」对保种考核类站点更贴近它们的口径（大种难得涨、小种容易涨），换口径后同一个阈值松紧会变，先按默认用。
-                                </div>
-                            </el-form-item>
-                            <div class="field-help form-full">
-                                以上条件按顺序检查，命中任意一条即删除；H&amp;R 种子只走它自己的两条。全部填 0 等于关闭条件删种，只保留本卡的「低速上传持续就删」「无上传超时」「低速下载持续就删」「免费结束前删种」几条老逻辑。
-                                <br />
-                                删种一律是「种子 + 已下载的数据文件」一起删（含未下载完的临时文件），不是只从下载器里摘掉种子。
-                                删之前会先向站点重新汇报一次做种数据，再从下载器删除；删完会反查确认种子确实不在了，不确定就重试一次，仍失败会记一条 ERROR 日志。
-                            </div>
-                        </div>
-                    </el-form>
-                </el-card>
-
-                <el-card style="margin-bottom:16px;" shadow="hover">
-                    <template #header><strong>运行</strong></template>
-                    <el-form label-position="top">
-                        <div class="form-grid">
-                            <el-form-item label="检查周期（分钟）">
-                                <el-input-number
-                                    v-model="form.brush.check_interval"
-                                    :min="1" :max="1440" :step="1" step-strictly
-                                    controls-position="right" style="width:100%;" />
-                                <div class="field-help">
-                                    删种与状态检查单独用这个周期，跟上面的刷流间隔互不影响。每一轮会一起跑「免费结束前清理 + 无上传清理 + 低速删种 + 条件删种」。它通常比刷流间隔跑得更勤，种子下不动或一直等待时能更快腾出并发位。修改后保存即时生效。
-                                </div>
-                            </el-form-item>
-                            <el-form-item label="加种失败退避（分钟）">
-                                <el-input-number
-                                    v-model="form.brush.fail_backoff_minutes"
-                                    :min="0" :max="43200" :step="60"
-                                    controls-position="right" style="width:100%;" />
-                                <div class="field-help">
-                                    某个候选加种失败（取下载链接失败、种子内容下载失败、下载器拒收）后，这么多分钟内不再重试它，避免反复失败反复烧站点下载额度。填 0 表示不限制。
-                                </div>
-                            </el-form-item>
                             <el-form-item label="qBittorrent 分类名">
                                 <el-input v-model="form.brush.qb_category" placeholder="ptbrush" />
                                 <div class="field-help">
                                     本工具加入的种子统一打这个分类，删种、统计、同时下载数都只认这个分类。改名前请确认下载器里没有同名分类，改完后老分类的种子不归本工具管。
                                 </div>
                             </el-form-item>
-                            <el-form-item label="下载器速度闸（MiB/s）">
-                                <div class="number-action-row row-wrap">
-                                    <span class="row-unit">下行 ≥</span>
+                            <el-form-item label="加种失败退避">
+                                <div class="cfg-inline">
                                     <el-input-number
-                                        v-model="form.brush.max_global_dl_speed"
-                                        :min="0" :max="10240" :step="10"
-                                        controls-position="right" style="width:96px;min-width:96px;" />
-                                    <span class="row-unit">上行 ≥</span>
-                                    <el-input-number
-                                        v-model="form.brush.max_global_up_speed"
-                                        :min="0" :max="10240" :step="10"
-                                        controls-position="right" style="width:96px;min-width:96px;" />
-                                    <span class="row-unit">就不加种</span>
+                                        v-model="form.brush.fail_backoff_minutes"
+                                        :min="0" :max="43200" :step="60"
+                                        controls-position="right" class="cfg-num" />
+                                    <span class="cfg-unit">分钟</span>
                                 </div>
                                 <div class="field-help">
-                                    看的是 qB <b>整体</b>当前速度，不是单种速度。线已经跑满时再塞新种，只会把带宽摊薄到老种上，两边都进不了做种。多个下载器时，只有<b>全部下载器都达到闸门</b>才整轮停；单台跑满只跳过绑定它的站点，其它盘照常加种。盒子被限速、家宽跑满上行时最有价值。填 0 关闭（默认）；一般只填上行，按线路的八成分算。
+                                    某个候选加种失败（取下载链接失败、种子内容下载失败、下载器拒收）后，这么多分钟内不再重试它，避免反复失败反复烧站点下载额度。填 0 表示不限制。
                                 </div>
                             </el-form-item>
                             <el-form-item label="新种自动汇报">
-                                <div class="number-action-row row-wrap">
-                                    <el-switch v-model="form.brush.auto_reannounce" active-text="启用" inactive-text="关闭" />
+                                <div class="cfg-switch">
+                                    <el-switch v-model="form.brush.auto_reannounce" />
+                                    <span class="cfg-state" :class="{ on: form.brush.auto_reannounce }">{{ form.brush.auto_reannounce ? '启用' : '关闭' }}</span>
+                                </div>
+                                <div class="number-action-row row-wrap" style="margin-top:6px;">
                                     <span class="row-unit">持续</span>
                                     <el-input-number
                                         v-model="form.brush.reannounce_minutes"
                                         :min="0" :max="60" :step="1"
                                         :disabled="!form.brush.auto_reannounce"
-                                        controls-position="right" style="width:86px;min-width:86px;" />
+                                        controls-position="right" class="cfg-num-sm" />
                                     <span class="row-unit">分钟，每分钟一次</span>
                                 </div>
                                 <div class="field-help">

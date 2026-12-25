@@ -5635,3 +5635,336 @@ body {
     .notify-param-wide { grid-column: auto; }
     .notify-actions-gap { display: none; }
 }
+
+/* ============================================================
+   刷流配置页（/brush）信息层级重构
+   改动目标：卡片按语义重新分组、数字框不再拉成长条、说明文字默认折叠三行。
+   作用域全部在 .config-page 内，不影响站点配置 / 下载器配置等其它页面。
+   ============================================================ */
+
+.config-page {
+    max-width: 1180px;
+    padding-bottom: 72px;
+}
+
+/* —— 卡片：细边框 + 浅色卡头，替代默认大投影 —— */
+.config-page .cfg-card {
+    border: 1px solid #e8edf5;
+    border-radius: 10px;
+    background: #fff;
+    box-shadow: 0 1px 2px rgba(15, 23, 42, .04);
+}
+
+.config-page .cfg-card + .cfg-card {
+    margin-top: 14px;
+}
+
+.config-page .cfg-card > .el-card__header {
+    padding: 11px 16px;
+    border-bottom: 1px solid #eef2f8;
+    background: linear-gradient(180deg, #fbfcff, #f5f8ff);
+    border-radius: 10px 10px 0 0;
+}
+
+.config-page .cfg-card > .el-card__body {
+    padding: 14px 16px 2px;
+}
+
+.config-page .cfg-card-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    min-height: 22px;
+}
+
+.config-page .cfg-card-head strong {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 14.5px;
+    font-weight: 600;
+    color: #1f2937;
+}
+
+.config-page .cfg-card-head strong::before {
+    content: '';
+    width: 3px;
+    height: 13px;
+    border-radius: 2px;
+    background: #409eff;
+}
+
+.config-page .cfg-hint {
+    font-size: 12px;
+    color: #a6b0be;
+}
+
+/* —— 表单项：标签、控件、说明三段的间距统一 —— */
+.config-page .cfg-card .el-form-item {
+    margin-bottom: 15px;
+}
+
+.config-page .cfg-card .el-form-item__label {
+    padding: 0 0 6px;
+    font-size: 13px;
+    font-weight: 500;
+    color: #374151;
+    line-height: 1.4;
+}
+
+.config-page .cfg-card .el-select {
+    width: 100%;
+}
+
+/* —— 数字框：定宽，单位独立成右侧小字，不再铺满整栏 —— */
+.config-page .cfg-inline {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    width: 100%;
+    min-width: 0;
+}
+
+.config-page .cfg-inline > .el-input {
+    flex: 1 1 auto;
+    min-width: 0;
+}
+
+.config-page .cfg-inline > .el-input-number.cfg-num,
+.config-page .cfg-num {
+    width: 132px;
+    flex: 0 0 132px;
+}
+
+.config-page .number-action-row .cfg-num-sm,
+.config-page .cfg-num-sm {
+    width: 96px;
+    flex: 0 0 96px;
+}
+
+.config-page .cfg-unit,
+.config-page .row-unit {
+    font-size: 12px;
+    color: #8a94a6;
+    white-space: nowrap;
+    flex: 0 0 auto;
+}
+
+/* —— 开关行：开关 + 一句状态说明 —— */
+.config-page .cfg-switch {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    min-height: 32px;
+}
+
+.config-page .cfg-state {
+    font-size: 12px;
+    color: #9aa4b2;
+    line-height: 1.4;
+}
+
+.config-page .cfg-state.on {
+    color: #409eff;
+}
+
+/* —— 说明文字：默认折叠三行，右侧渐隐提示「还有」，点页头展开看全文 —— */
+.config-page .el-form-item .field-help {
+    position: relative;
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 3;
+    overflow: hidden;
+}
+
+.config-page .el-form-item .field-help::after {
+    content: '';
+    position: absolute;
+    right: 0;
+    bottom: 0;
+    width: 34px;
+    height: 15px;
+    background: linear-gradient(90deg, rgba(255, 255, 255, 0), #fff 62%);
+}
+
+.config-page.help-open .el-form-item .field-help {
+    display: block;
+    -webkit-line-clamp: unset;
+    overflow: visible;
+}
+
+.config-page.help-open .el-form-item .field-help::after {
+    display: none;
+}
+
+/* 卡片底部的整段说明：始终全展开，不给折叠 */
+.config-page .form-grid > .cfg-note-full {
+    grid-column: 1 / -1;
+}
+
+.config-page .cfg-note-full,
+.config-page .form-grid > * > .cfg-note-full {
+    display: block;
+    font-size: 12px;
+    line-height: 1.75;
+    color: #8b95a5;
+    background: #f8fafc;
+    border: 1px dashed #e6ebf3;
+    border-radius: 8px;
+    padding: 10px 12px;
+    margin: 0 0 14px;
+    -webkit-line-clamp: unset;
+    overflow: visible;
+}
+
+.config-page .cfg-note-full::after {
+    display: none;
+}
+
+/* —— 促销类型：胶囊式多选 —— */
+.config-page .cfg-chips {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    width: 100%;
+}
+
+.config-page .cfg-chips .el-checkbox {
+    margin: 0;
+    height: 30px;
+    padding: 0 12px;
+    border: 1px solid #e4e9f2;
+    border-radius: 999px;
+    background: #fff;
+    transition: border-color .15s, background-color .15s;
+}
+
+.config-page .cfg-chips .el-checkbox:hover {
+    border-color: #bcd8ff;
+}
+
+.config-page .cfg-chips .el-checkbox.is-checked {
+    border-color: #a8cdff;
+    background: #f0f7ff;
+}
+
+.config-page .cfg-chips .el-checkbox__label {
+    font-size: 13px;
+    padding-left: 6px;
+    color: #4b5563;
+}
+
+.config-page .cfg-chips .el-checkbox.is-checked .el-checkbox__label {
+    color: #2563eb;
+}
+
+/* —— 站点清单：放进浅色面板里，和参数卡区分开 —— */
+.config-page .cfg-panel {
+    width: 100%;
+    padding: 10px 12px;
+    background: #fafcff;
+    border: 1px solid #eef2f8;
+    border-radius: 8px;
+}
+
+.config-page .cfg-panel .site-toggle-row {
+    background: #fff;
+    border-color: #e9eef7;
+    transition: border-color .15s, box-shadow .15s;
+}
+
+.config-page .cfg-panel .site-toggle-row:hover {
+    border-color: #bcd8ff;
+    box-shadow: 0 1px 4px rgba(64, 158, 255, .12);
+}
+
+/* —— 卡内小标题：把同一张卡里的不同规则分开 —— */
+.config-page .cfg-section {
+    grid-column: 1 / -1;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    margin: 2px 0 12px;
+    font-size: 12px;
+    font-weight: 600;
+    letter-spacing: .4px;
+    color: #93a0b3;
+}
+
+.config-page .cfg-section::after {
+    content: '';
+    flex: 1 1 auto;
+    height: 1px;
+    background: #eef2f8;
+}
+
+/* —— 两栏网格（复合条件多的卡用，避免一行挤四五个控件） —— */
+.config-page .form-grid.cols-2 {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 0 22px;
+}
+
+@media (max-width: 900px) {
+    .config-page .form-grid.cols-2 {
+        grid-template-columns: minmax(0, 1fr);
+    }
+}
+
+/* —— 当前值胶囊（工作时间这类由子组件生成的只读摘要） —— */
+.config-page .cfg-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    margin-bottom: 8px;
+    padding: 2px 10px;
+    font-size: 12px;
+    color: #2563eb;
+    background: #eff6ff;
+    border: 1px solid #dbeafe;
+    border-radius: 999px;
+}
+
+/* —— 页头按钮区 / 底部保存条 —— */
+.config-page .config-actions {
+    align-items: center;
+    gap: 8px;
+}
+
+.config-page .cfg-help-toggle {
+    font-size: 12px;
+    color: #7b8694;
+    padding: 0 6px;
+}
+
+.config-page .config-bottom-actions {
+    position: sticky;
+    bottom: 0;
+    z-index: 5;
+    display: flex;
+    justify-content: flex-end;
+    gap: 8px;
+    margin-top: 14px;
+    padding: 10px 12px;
+    border-top: 1px solid #eef2f8;
+    background: #fff;
+    box-shadow: 0 -4px 12px rgba(15, 23, 42, .06);
+}
+
+@media (max-width: 520px) {
+    .config-page .cfg-card > .el-card__body {
+        padding: 12px 12px 2px;
+    }
+
+    .config-page .cfg-inline > .el-input-number.cfg-num,
+    .config-page .cfg-num {
+        width: 118px;
+        flex: 0 0 118px;
+    }
+
+    .config-page .number-action-row .cfg-num-sm,
+    .config-page .cfg-num-sm {
+        width: 84px;
+        flex: 0 0 84px;
+    }
+}
