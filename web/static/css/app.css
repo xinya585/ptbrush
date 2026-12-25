@@ -5968,3 +5968,8 @@ body {
         flex: 0 0 84px;
     }
 }
+
+/* 磁盘下限用 SizeInput（数字 + 单位下拉），别让它拉满整栏 */
+.config-page .cfg-card .compound-input {
+    max-width: 320px;
+}

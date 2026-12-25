@@ -602,6 +602,19 @@ export default defineComponent({
                                     <strong style="color:#f56c6c;font-weight:700;">单值表示上限：填 <code>30</code> 表示做种人数超过 30 就不下（人太多抢不到上传）。</strong>区间表示两端都卡：<code>10-50</code>（两个数写反了会自动对调）。留空不限制。
                                 </div>
                             </el-form-item>
+
+                            <el-form-item label="包含关键词">
+                                <el-input v-model="form.brush.include" clearable placeholder="正则，例如 2160p|HDR；留空不限制" />
+                                <div class="field-help">
+                                    对种子标题做正则匹配，不区分大小写。写了就只下命中的种子，多个关键词用 <code>|</code> 分隔。正则写错保存时会直接报错。
+                                </div>
+                            </el-form-item>
+                            <el-form-item label="排除关键词">
+                                <el-input v-model="form.brush.exclude" clearable placeholder="正则，例如 1080p|DV|国语；命中就不下" />
+                                <div class="field-help">
+                                    标题命中这个正则就跳过。常用来避开不想要的规格或重编码版本，优先级高于包含关键词。
+                                </div>
+                            </el-form-item>
                             <el-form-item label="发布时间范围">
                                 <el-input v-model="form.brush.pubtime" clearable placeholder="例如 60 或 10-120">
                                     <template #suffix><span class="cfg-unit">分钟</span></template>
@@ -609,18 +622,6 @@ export default defineComponent({
                                 <div class="field-help">
                                     <strong style="color:#f56c6c;font-weight:700;">单值表示上限：填 <code>60</code> 表示只下 60 分钟内发布的。</strong>区间表示两端都卡：<code>10-120</code>（两个数写反了会自动对调）。留空不限制。<br>
                                     时间取站点上的「发布时间」，不是本地入库时间；站点没给出发布时间的种子会被跳过（诊断里记为「缺少发布时间」）。
-                                </div>
-                            </el-form-item>
-                            <el-form-item class="form-full" label="包含关键词">
-                                <el-input v-model="form.brush.include" clearable placeholder="正则，例如 2160p|HDR；留空不限制" />
-                                <div class="field-help">
-                                    对种子标题做正则匹配，不区分大小写。写了就只下命中的种子，多个关键词用 <code>|</code> 分隔。正则写错保存时会直接报错。
-                                </div>
-                            </el-form-item>
-                            <el-form-item class="form-full" label="排除关键词">
-                                <el-input v-model="form.brush.exclude" clearable placeholder="正则，例如 1080p|DV|国语；命中就不下" />
-                                <div class="field-help">
-                                    标题命中这个正则就跳过。常用来避开不想要的规格或重编码版本，优先级高于包含关键词。
                                 </div>
                             </el-form-item>
                         </div>
@@ -685,13 +686,13 @@ export default defineComponent({
                                     看的是 qB <b>整体</b>当前速度，不是单种速度。线已经跑满时再塞新种，只会把带宽摊薄到老种上，两边都进不了做种。多个下载器时，只有<b>全部下载器都达到闸门</b>才整轮停；单台跑满只跳过绑定它的站点，其它盘照常加种。盒子被限速、家宽跑满上行时最有价值。填 0 关闭（默认）；一般只填上行，按线路的八成分算。
                                 </div>
                             </el-form-item>
-                            <el-form-item class="form-full" label="最小剩余磁盘空间">
+                            <el-form-item label="最小剩余磁盘空间">
                                 <SizeInput v-model="form.brush.min_disk_space" />
                                 <div class="field-help">
                                     指 qBittorrent 通过 Web API 返回的剩余空间，通常是 qBittorrent 下载目录所在磁盘或 Docker 挂载卷。剩余空间低于这个值就只停止新增，已存在的任务仍按清理条件处理。如果种子体积上限接近或大于这个值，建议把下限调到“最大种子体积 + 10%～20% 余量”，否则磁盘快满时仍可能挑进一个装不下的包。
                                 </div>
                             </el-form-item>
-                            <el-form-item class="form-full" label="默认站点体积配额">
+                            <el-form-item label="默认站点体积配额">
                                 <div class="cfg-inline">
                                     <el-input-number
                                         v-model="form.brush.site_quota"
@@ -946,7 +947,7 @@ export default defineComponent({
                     </template>
                     <el-form label-position="top">
                         <div class="form-grid">
-                            <el-form-item class="form-full" label="保护标签 / 分类（不删）">
+                            <el-form-item label="保护标签 / 分类（不删）">
                                 <el-input v-model="form.brush.keep_tags" placeholder="例如 keep,KEEP2,保种" />
                                 <div class="field-help">
                                     qB 里带这些<b>标签</b>或属于这些<b>分类</b>的种子，不参与任何自动删种：做种时长、分享率、黑车慢车、低速、添加超时、无上传、免费到期、促销失效全部跳过。保种目录、手工留档的种子填这里。逗号分隔，大小写不敏感。
