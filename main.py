@@ -563,11 +563,14 @@ def main():
 
     # 每 5 分钟只刷「正在执行的刷流站点」的账号数据：
     # 仪表盘那张卡每 5 分钟读一次 siteuserdata，全量站点仍是 6 小时一次，这里只补参与站点。
+    # 相位放整点后 1 分 30 秒：标签补齐也在 5 分钟网格上抢 :01，两个任务都要写库
+    # （标签补齐写 qB 标签 + 种子映射，这里写站点账号快照），同一秒开跑等于每 5 分钟
+    # 固定撞一次 SQLite 写锁，所以让它比标签补齐晚半分钟起跑。
     scheduler.add_job(
         tasks.refresh_brush_sites,
         "interval",
         minutes=5,
-        next_run_time=grid_start(5, 60),
+        next_run_time=grid_start(5, 90),
         id="brush_site_refresh",
         replace_existing=True
     )

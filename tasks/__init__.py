@@ -37,6 +37,9 @@ _TASK_TITLES = {
     "refresh_site_data": "刷新站点数据",
     "refresh_brush_sites": "刷新刷流站点",
     "predessert_update": "站点库更新",
+    # 首次启动那次单独挂一个 date 任务，函数名也是独立的；少了这一行，
+    # 它抛异常时企微通知里只会看到 predessert_update_startup 这种英文函数名
+    "predessert_update_startup": "站点配置库首次同步",
     "cookiecloud_auto_sync": "CookieCloud 同步",
     "notify_daily_summary": "每日汇总通知",
 }
