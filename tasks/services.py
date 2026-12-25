@@ -1107,11 +1107,13 @@ class QBTorrentService():
             return
         dlspeed = upspeed = up_total = dl_total = free_space = 0
         answered = 0
+        errors = []
         for qb in self._qbs:
             try:
                 st = qb.status
             except Exception as e:  # noqa: BLE001
                 logger.warning(f"读取下载器状态失败，这一台本次跳过: {e}")
+                errors.append((str(getattr(qb, "qb_url", "") or ""), f"{type(e).__name__}: {e}"))
                 continue
             answered += 1
             dlspeed += int(st.dlspeed or 0)
@@ -1121,6 +1123,7 @@ class QBTorrentService():
             free_space += int(st.free_space_size or 0)
         if not answered:
             logger.warning("所有下载器状态都读取失败，本次不写QB状态样本")
+            self._notify_dashboard_status_failure(errors)
             return
         logger.info(
             f"正在记录QB状态（{answered} 台下载器合计）- 上传速度: {upspeed/1024/1024:.2f}MiB/s, "
@@ -1133,6 +1136,36 @@ class QBTorrentService():
             up_total_size=up_total,
             dl_total_size=dl_total,
         )
+
+    @staticmethod
+    def _notify_dashboard_status_failure(errors) -> None:
+        """所有下载器都采不到状态时推一条 system 通知。
+
+        以前这里只写一句 warning：任务本身没抛异常，`catch_error` 的任务级故障通知
+        也就不会触发，于是 qB 掉线/改端口/改密码之后，仪表盘的速度与剩余空间停在
+        最后一次成功采样上，用户那边一条消息都收不到（「仪表盘失败也要通知」正是
+        这个场景）。这里按 1 小时去重推一条，system 事件吃 RATE_LIMIT_BYPASS，
+        不会被加种量挤掉；通知自身出错只写 debug，绝不影响采样任务。
+        """
+        try:
+            from notify import notify_event
+
+            rows = list(errors or [])
+            blocks = [f"{url or '下载器'}：{msg[:120]}" for url, msg in rows[:5]]
+            if len(rows) > 5:
+                blocks.append(f"…另有 {len(rows) - 5} 台下载器失败")
+            blocks.append("仪表盘的速度、累计流量与剩余空间会停在最后一次成功采样，检查 qB 是否在线、地址/账号/API Key 是否被改过")
+            notify_event(
+                "system",
+                f"仪表盘数据采集失败：{len(rows) or 1} 台下载器都连不上",
+                fields={"下载器": f"{len(rows) or 1} 台", "影响": "仪表盘停止更新"},
+                blocks=blocks,
+                level="error",
+                dedup_key="dashboard_status_fail",
+                dedup_seconds=60 * 60,
+            )
+        except Exception as e:  # noqa: BLE001
+            logger.debug(f"发送仪表盘采集失败通知失败（不影响采样任务）: {e}")
 
     @staticmethod
     def _record_deletion(torrent, reason, rule="", detail=""):
