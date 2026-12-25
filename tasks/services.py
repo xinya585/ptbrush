@@ -67,7 +67,13 @@ _HR_VERIFY_PER_ROUND = 4
 
 # 多站点轮值游标：抓种和下载位各用一套，记录下一轮从哪个站点开始。
 # 放模块级：BrushService / PtTorrentService 每轮都会重新 new，挂在实例上会每轮归零。
+# 还要落盘（data/rotation.json）：只放内存的话，容器一重启游标就回 0，
+# 每重启一次都是「配置里第一个站点」再抓一轮——重启多了排在后面的站点会被
+# 长期饿着（实测连着重启三次，彩虹岛连抓三轮、春天等了 80 分钟）。
 _ROTATION_CURSOR: Dict[str, int] = {"fetch": 0, "download": 0}
+_ROTATION_KINDS = ("fetch", "download")
+_ROTATION_LOADED = False
+_ROTATION_FILE = "rotation.json"
 
 # 刷流互斥锁：手动点「立即刷流」和 5 分钟的定时任务可能同时进来，
 # 两轮会各自读同一份候选池、把同一颗种子往下载器里加两遍。
@@ -101,12 +107,49 @@ def single_flight(name: str):
     return deco
 
 
+def _rotation_path() -> Path:
+    return data_dir() / _ROTATION_FILE
+
+
+def _load_rotation() -> None:
+    """把上次退出时的游标读回来（只读一次）；文件缺失/损坏就从头轮。"""
+    global _ROTATION_LOADED
+    if _ROTATION_LOADED:
+        return
+    _ROTATION_LOADED = True
+    try:
+        raw = json.loads(_rotation_path().read_text(encoding="utf-8"))
+    except Exception:
+        return
+    if not isinstance(raw, dict):
+        return
+    for kind in _ROTATION_KINDS:
+        try:
+            _ROTATION_CURSOR[kind] = max(0, int(raw.get(kind) or 0))
+        except (TypeError, ValueError):
+            continue
+
+
+def _save_rotation() -> None:
+    """游标很小（几十字节），每轮覆盖写一次；写失败只影响重启后的起点，不打断本轮。"""
+    try:
+        path = _rotation_path()
+        tmp = path.with_name(path.name + ".tmp")
+        tmp.write_text(json.dumps(_ROTATION_CURSOR, ensure_ascii=False), encoding="utf-8")
+        os.replace(tmp, path)
+    except Exception as e:
+        logger.debug(f"保存轮值游标失败（重启后会从第一个站点轮起）: {e}")
+
+
 def _rotation_start(kind: str, count: int) -> int:
     """取本轮轮值的起始下标，并把游标推进到下一轮。"""
     if count <= 0:
         return 0
+    _load_rotation()
     start = int(_ROTATION_CURSOR.get(kind, 0)) % count
-    _ROTATION_CURSOR[kind] = (start + 1) % count
+    # 存绝对值而不是取模后的值：可抓站点数变化时（加站/减站）也能继续往后轮
+    _ROTATION_CURSOR[kind] = start + 1
+    _save_rotation()
     return start
 
 
