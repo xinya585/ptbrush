@@ -61,6 +61,12 @@ def _pending_path():
 # 否则停机一晚上会把几十条过时消息攒到早上一起炸出来。
 PENDING_MAX_AGE = 3 * 3600
 
+# 渠道全发失败时的补发节奏（秒）：先隔 1 分钟、再隔 3 分钟各试一次，三次都不行才放弃。
+# 原来「失败即丢」——企微 token 接口抖一下、TG 被限流几十秒，这条提醒就永远没了，
+# 而出事时最需要发出去的恰恰是这一类。补发沿用原条目（at 不动，消息里的时间还是事发时间），
+# 队列落盘带 attempt/retry_at，中途重启也不会把补发计划弄丢。
+RETRY_DELAYS = (60, 180)
+
 
 def _save_pending(items: Optional[List[dict]] = None) -> None:
     """把待发队列落盘：合并窗口内重启（热更、崩溃、断电）不会把已发生的事件丢掉。
@@ -490,8 +496,15 @@ def _flush_due() -> None:
     with _LOCK:
         keep: List[dict] = []
         for item in _PENDING:
-            limit = window if item["event"] in MERGE_WINDOW_EVENTS else 0
-            if now - float(item["at"] or 0) >= limit:
+            # 补发条目按 retry_at 单独排队：at 是事发时间（消息里要用它显示），
+            # 不能再拿合并窗口去算，否则「1 分钟后补发」会被 5 分钟窗口再加一层延迟
+            retry_at = item.get("retry_at")
+            if retry_at is not None:
+                ready = now >= float(retry_at or 0)
+            else:
+                limit = window if item["event"] in MERGE_WINDOW_EVENTS else 0
+                ready = now - float(item["at"] or 0) >= limit
+            if ready:
                 due.append(item)
             else:
                 keep.append(item)
@@ -536,15 +549,41 @@ def _flush_due() -> None:
         return
 
     for event, items in grouped.items():
+        msg = _compose(event, items)
         try:
-            sent = _dispatch(cfg, proxy, _compose(event, items))
+            sent, retryable = _dispatch(cfg, proxy, msg)
         except Exception:  # noqa: BLE001
             logger.exception(f"分发通知失败（{event}）")
-            sent = False
-        # 被每小时上限挡掉、或者渠道全失败：把去重键还回去，
-        # 否则下一次真的出问题时会因为「6 小时内报过」而不吭声
-        if not sent:
+            # 分发本身炸了（DNS、代理库、拼包）也当「渠道暂时不行」，给补发机会
+            sent, retryable = False, True
+        if sent:
+            continue
+        delay = _retry_delay(items) if retryable else None
+        if delay is None:
+            # 被每小时上限挡掉、没有渠道订阅、或者补发次数用尽：把去重键还回去，
+            # 否则下一次真的出问题时会因为「6 小时内报过」而不吭声
             _clear_dedup(items)
+            continue
+        requeued = []
+        for it in items:
+            it = dict(it)
+            it["attempt"] = int(it.get("attempt") or 0) + 1
+            it["retry_at"] = time.time() + delay
+            requeued.append(it)
+        with _LOCK:
+            _PENDING.extend(requeued)
+        _save_pending()
+        logger.warning(
+            f"通知没发出去，{int(delay)} 秒后补发（本条第 {requeued[0]['attempt']} 次重试，"
+            f"共 {len(RETRY_DELAYS)} 次机会）：{msg.title}")
+
+
+def _retry_delay(items: List[dict]) -> Optional[float]:
+    """这次失败后还要不要再补发：返回等待秒数，None 表示次数用尽。"""
+    used = max(int(it.get("attempt") or 0) for it in items) if items else 0
+    if used >= len(RETRY_DELAYS):
+        return None
+    return float(RETRY_DELAYS[used])
 
 
 def _compose(event: str, items: List[dict]) -> NotifyMessage:
@@ -601,12 +640,17 @@ def _count_sent() -> None:
         _SENT_AT.append(time.time())
 
 
-def _dispatch(cfg: NotifyConfig, proxy: Optional[dict], msg: NotifyMessage) -> bool:
-    """发给所有订阅该事件的渠道，返回「是否至少有一条真的发出去了」。"""
+def _dispatch(cfg: NotifyConfig, proxy: Optional[dict], msg: NotifyMessage) -> Tuple[bool, bool]:
+    """发给所有订阅该事件的渠道。
+
+    返回 (是否至少有一条真的发出去了, 是否值得过一会儿补发)：
+    第二个值只在「确实该发、但所有渠道都失败」时为真。被每小时上限挡掉、
+    或者订阅已经取消，都不该补发——补发只会白白再撞一次上限、再刷一条历史。
+    """
     targets = [c for c in (cfg.channels or []) if c.enabled and c.accepts(msg.event)]
     if not targets:
         # 订阅在出队前被取消：不报错，但也算没发出去（调用方会把去重键还回去）
-        return False
+        return False, False
     if _rate_limited(cfg):
         # 每小时上限是防「刷流加种 / 删种」这类高频事件刷屏的。
         # 站点故障与后台任务异常本身有去重（6 小时 / 1 小时），量很有限，
@@ -617,7 +661,7 @@ def _dispatch(cfg: NotifyConfig, proxy: Optional[dict], msg: NotifyMessage) -> b
                 f"（可在「系统设置 → 通知」里调大上限）"
             )
             _record(msg, [], skipped=f"超过每小时上限 {cfg.max_per_hour} 条，未发送")
-            return False
+            return False, False
         logger.warning(f"通知已达每小时上限 {cfg.max_per_hour} 条，但属于故障提醒，照发：{msg.title}")
     results: List[dict] = []
     for channel in targets:
@@ -638,7 +682,7 @@ def _dispatch(cfg: NotifyConfig, proxy: Optional[dict], msg: NotifyMessage) -> b
         _count_sent()
     if not sent and results:
         logger.warning("这条通知没有任何渠道发送成功，检查渠道参数或网络（本条不占每小时额度）")
-    return bool(sent)
+    return bool(sent), (not sent and bool(results))
 
 
 def _send_with_retry(channel: NotifyChannelConfig, proxy: Optional[dict], msg: NotifyMessage) -> Tuple[bool, str]:
