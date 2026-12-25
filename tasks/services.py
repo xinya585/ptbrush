@@ -2702,7 +2702,15 @@ class QBTorrentService():
             if custom and custom in sites:
                 return sites[custom]
             for name, cfg in sites.items():
-                dom = _norm_domain(getattr(cfg, "domain", "") or "")
+                # 和「补站点标签」的 tracker 兜底同口径：显式 domain → base_url → rss_url。
+                # 只取 domain 的话，CookieCloud 一键添加 / 手写配置里的站点（只有 base_url）
+                # 域名算空、永远匹配不上，这些站的 Tracker 报错种就一直核对不了、删不掉。
+                raw_domain = (
+                    getattr(cfg, "domain", "")
+                    or getattr(cfg, "base_url", "")
+                    or ((getattr(cfg, "options", None) or {}).get("rss_url") or "")
+                )
+                dom = _norm_domain(site_domain_of(raw_domain) or raw_domain)
                 if dom and (host == dom or host.endswith("." + dom)):
                     return cfg
         return None
