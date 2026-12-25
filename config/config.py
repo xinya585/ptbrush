@@ -688,28 +688,29 @@ class BrushConfig(BaseModel):
     # 位于下载状态的种子数上限，当qb中下载状态种子数大于此值时不会添加新的任务
     max_downloading_torrents: int = 5
 
-    # 低速种子不占下载位：未完成种子的下载速度低于该值（MB/s）并持续 download_cycle 秒以上，
+    # 低速种子不占下载位：未完成种子的下载速度低于该值（MiB/s）并持续 download_cycle 秒以上，
     # 就不计入 max_downloading_torrents；0 表示关闭这条判断（等待状态本来就不占位）
     download_speed_min: float = Field(default=2.0, ge=0, le=1024)
-    # 低速种子持续多少分钟就删：配合 download_speed_min 用，0 表示不删。
-    # 只对没下完、且速度一直低于 download_speed_min 的种子生效，H&R 种子跳过。
+    # 低速种子持续多少分钟就删：0 表示不删。
+    # 只对没下完、且速度一直低于 slow_delete_speed（下面那条独立的阈值，
+    # 不是 download_speed_min）的种子生效，一直卡在等待/排队的也按同一时长计时；H&R 种子跳过。
     # 出厂默认 15 分钟（3 个检查周期）：必须短于 download_cycle（20 分钟），
     # 这样死种先被删掉、下载位随删释放，不会出现「已经开始让位、种子还赖在位里」的超发。
-    # 死种阈值仍取 1.0：5 个下载位分摊下行时单种只有 1.2~1.4 MB/s，
+    # 死种阈值仍取 1.0：5 个下载位分摊下行时单种只有 1.2~1.4 MiB/s，
     # 阈值定到 1.5 会把「还能在免费期内下完」的种误删。
     slow_delete_minutes: int = Field(default=15, ge=0, le=1440)
-    # 低速删种自己的阈值（MB/s）：和「低速种子不占下载位」分开配，互不影响
+    # 低速删种自己的阈值（MiB/s）：和「低速种子不占下载位」分开配，互不影响
     slow_delete_speed: float = Field(default=1.0, ge=0, le=1024)
 
     # 低速上传删种的独立开关（盒子专用）。默认关闭：这条规则杀伤力大（针对全部已下完的种子），
     # 只有明确打开、且阈值和分钟都 > 0 才会真删；关掉开关时下面两个数字只是记住的草稿。
     slow_up_delete_enabled: bool = False
     # 低速上传持续多少分钟就删（盒子专用）：只判已经下载完成的种子，
-    # 上传速度一直低于 slow_up_delete_speed（MB/s）并持续 N 分钟，就删掉腾保种位/带宽。
-    # 0 表示关闭。盒子上位子有限，一个 200G 的种挂着只跑 0.05 MB/s，不如换新热门种。
+    # 上传速度一直低于 slow_up_delete_speed（MiB/s）并持续 N 分钟，就删掉腾保种位/带宽。
+    # 0 表示关闭。盒子上位子有限，一个 200G 的种挂着只跑 0.05 MiB/s，不如换新热门种。
     # H&R 种子跳过（删了要挨站点处罚）。
     slow_up_delete_minutes: int = Field(default=0, ge=0, le=1440)
-    # 低速上传的阈值（MB/s）：盒子上单种 0.1 MB/s 以下基本就是没人拉了；默认 0.1
+    # 低速上传的阈值（MiB/s）：盒子上单种 0.1 MiB/s 以下基本就是没人拉了；默认 0.1
     slow_up_delete_speed: float = Field(default=0.1, ge=0, le=1024)
 
     # 「平均上传速度计算周期」已移除：全仓从来没有消费方，配置页也不渲染，
