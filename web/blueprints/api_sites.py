@@ -617,17 +617,20 @@ def _migrate_site_domain(old_domain: str, new_domain: str) -> None:
             raw = read_raw()
             brush = dict(raw.get("brush") or {})
             targets = [str(t) for t in (brush.get("target_sites") or [])]
-            if old_domain not in targets:
-                return
-            out: list = []
-            for t in targets:
-                value = new_domain if t == old_domain else t
-                if value and value not in out:
-                    out.append(value)
-            brush["target_sites"] = out
-            raw["brush"] = brush
-            atomic_write(raw)
-            logger.info(f"站点换域名迁移：参与刷流列表 {old_domain} → {new_domain}")
+            # 注意：这里不能用 return 提前退出函数。没参与刷流的站点（target_sites 是空的
+            # 「全部参与」，或者用户压根没勾它）本来就不在列表里，但下面的搜片开关、
+            # 账号快照/统计/图标同样按域名键存，一样要迁——以前这里直接 return，
+            # 非刷流站换域名后快照变「未抓取」、图标空白、统计归零、搜片开关失效。
+            if old_domain in targets:
+                out: list = []
+                for t in targets:
+                    value = new_domain if t == old_domain else t
+                    if value and value not in out:
+                        out.append(value)
+                brush["target_sites"] = out
+                raw["brush"] = brush
+                atomic_write(raw)
+                logger.info(f"站点换域名迁移：参与刷流列表 {old_domain} → {new_domain}")
     except Exception as e:  # noqa: BLE001
         logger.warning(f"站点换域名迁移「参与刷流列表」失败（跳过）: {e}")
     # 搜片开关也按域名键存、没记录的站点默认参与：不搬的话用户在搜片里关掉的站，
