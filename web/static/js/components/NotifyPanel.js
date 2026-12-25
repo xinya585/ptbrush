@@ -191,6 +191,18 @@ export default defineComponent({
             }
         }
 
+        // 立刻按站点跑一次「当日」汇总（不等 09:05）：一个站点一条
+        async function runDaily() {
+            try {
+                const res = await api.post('/api/notify/daily/run', {});
+                if (res?.ok) ElMessage.success(res.message || '已开始发送');
+                else ElMessage.warning(res?.message || '没有可发的汇总');
+                setTimeout(refreshHistory, 1500);
+            } catch (e) {
+                ElMessage.error(e.message || '生成汇总失败');
+            }
+        }
+
         async function clearHistory() {
             try {
                 await ElMessageBox.confirm('清空发送历史？只删记录，不影响通知功能。', '清空记录', { type: 'warning' });
@@ -223,7 +235,7 @@ export default defineComponent({
             loading, saving, loaded, testing, events, channelTypes, historyRows, statusInfo,
             sampleEvent, showSecret, form, typeMap, enabledCount,
             fieldsOf, labelOf, addChannel, changeType, removeChannel, load, save, testChannel,
-            sendSample, refreshHistory, clearHistory, failDetail,
+            sendSample, refreshHistory, clearHistory, failDetail, runDaily,
         };
     },
     template: `
@@ -358,6 +370,7 @@ export default defineComponent({
                             <span class="upd-badge" style="margin-right:8px;">
                                 近 1 小时已发 {{ statusInfo.sent_last_hour || 0 }} 条 · 队列 {{ statusInfo.pending || 0 }}
                             </span>
+                            <el-button size="small" plain @click="runDaily">立即汇总</el-button>
                             <el-button size="small" plain @click="refreshHistory">刷新</el-button>
                             <el-button size="small" plain @click="clearHistory">清空</el-button>
                         </div>

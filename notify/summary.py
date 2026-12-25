@@ -225,6 +225,7 @@ def daily_summary() -> dict:
             blocks=[f"{day} 00:00 起，所有站点都没有新的刷流动作"],
             dedup_key=f"daily:{day}",
             dedup_seconds=20 * 3600,
+            single=True,
         )
         return {"sent": True, "sites": [], "date": day}
 
@@ -245,6 +246,7 @@ def daily_summary() -> dict:
             blocks=blocks,
             dedup_key=f"daily:{day}:{site}",
             dedup_seconds=20 * 3600,
+            single=True,
         )
         if ok:
             sent_sites.append(site)

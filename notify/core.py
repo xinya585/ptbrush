@@ -344,11 +344,14 @@ def notify_event(
     level: str = "info",
     dedup_key: str = "",
     dedup_seconds: float = 0,
+    single: bool = False,
 ) -> bool:
     """业务侧唯一入口：塞一条事件进队列，返回是否真的入队（便于调试与埋点自检）。
 
     dedup_key + dedup_seconds 用来压重复提醒（例如同一站点 6 小时内只报一次抓取失败）；
     合并窗口解决「一轮里几十条同类事件」，去重解决「同一个毛病每 5 分钟报一次」。
+    single=True 表示这条不许和其它同类事件合并成「（N 条）」——每日汇总一个站点一条，
+    合并就把各站的数字搅在一起了。
     """
     if event not in NOTIFY_EVENT_VALUES:
         return False
@@ -397,6 +400,7 @@ def notify_event(
         "at": time.time(),
         # 去重键跟着条目走：真的发出去了才保留，被上限/静默/渠道失败挡掉时要还回去
         "dedup_key": dedup_key if dedup_on else "",
+        "single": bool(single),
     }
     with _LOCK:
         _PENDING.append(item)
@@ -519,15 +523,25 @@ def _flush_due() -> None:
     if not due:
         return
 
-    grouped: Dict[str, List[dict]] = {}
+    # 分组：默认同一事件合并成一条；打了 single 的条目各自成组。
+    # 每日汇总就是「一站点一条」，合并成「每日汇总（12 条）」会把各站的数字混在一起。
+    grouped: List[Tuple[str, List[dict]]] = []
     for item in due:
-        grouped.setdefault(item["event"], []).append(item)
+        if item.get("single"):
+            grouped.append((item["event"], [item]))
+            continue
+        for _ev, bucket in grouped:
+            if _ev == item["event"] and not bucket[0].get("single"):
+                bucket.append(item)
+                break
+        else:
+            grouped.append((item["event"], [item]))
 
     # 总开关是在入队之后被关掉的：这些事件不能再发出去，否则「关掉通知还会收到消息」
     if not cfg.enabled:
-        total = sum(len(v) for v in grouped.values())
+        total = sum(len(v) for _e, v in grouped)
         _record(
-            NotifyMessage(event=next(iter(grouped)), title=f"通知已关闭，丢弃 {total} 条待发事件",
+            NotifyMessage(event=grouped[0][0], title=f"通知已关闭，丢弃 {total} 条待发事件",
                           at=time.time()),
             [],
             skipped="通知总开关已关闭，未发送",
@@ -537,7 +551,7 @@ def _flush_due() -> None:
 
     # 入队时不在静默、出队时已经进入静默：这条也不能发（否则静默时段照样响）
     if cfg.quiet_now():
-        for event, items in grouped.items():
+        for event, items in grouped:
             _record(
                 NotifyMessage(
                     event=event,
@@ -552,7 +566,7 @@ def _flush_due() -> None:
         _clear_dedup(due)
         return
 
-    for event, items in grouped.items():
+    for event, items in grouped:
         msg = _compose(event, items)
         try:
             sent, retryable = _dispatch(cfg, proxy, msg)

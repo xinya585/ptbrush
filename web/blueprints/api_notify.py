@@ -156,6 +156,30 @@ def test_sample():
     return jsonify(send_sample(event)), 200
 
 
+@api_notify_bp.route("/api/notify/daily/run", methods=["POST"])
+@login_required
+def run_daily_summary():
+    """立刻跑一次「按站点当日汇总」。
+
+    必须在 Web 进程里跑：daily_summary 只负责入队，真正发送的是 notify 的 worker
+    线程。以前在容器外用临时 python 进程调用，事件只写进 notify_pending.json，
+    主进程下一次落盘就把它们覆盖掉，看起来「跑成功了」却一条没发。
+    """
+    from notify.summary import daily_summary
+
+    try:
+        result = daily_summary()
+    except Exception as e:  # noqa: BLE001
+        return jsonify({"ok": False, "message": f"生成汇总失败：{e}"}), 200
+    sites = result.get("sites") or []
+    msg = (
+        f"已按站点生成 {len(sites)} 条当日汇总，正在发送"
+        if sites
+        else "今天各站点都没有刷流动作，已生成一条空汇总"
+    )
+    return jsonify({"ok": bool(result.get("sent")), "message": msg, "result": result}), 200
+
+
 @api_notify_bp.route("/api/notify/history", methods=["GET"])
 @login_required
 def get_history():
