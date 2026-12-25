@@ -703,6 +703,10 @@ from urllib.parse import quote
 
 _RESOURCE_CACHE: dict = {}
 _RESOURCE_TTL = 300
+# 有站点报错/超时的那一次结果只能短缓存：站点偶发握手超时本来就是一次性的，
+# 按 300 秒缓存等于把一次失败固化 5 分钟——页面反复点「搜索」拿回的还是同一条
+# 「站点无响应」，用户会当成站点被限流或已失效，反而去改站点配置。
+_RESOURCE_ERROR_TTL = 60
 _RESOURCE_LOCK = threading.Lock()
 _TID_RE = re.compile(r"^[A-Za-z0-9]{1,40}$")
 
@@ -902,8 +906,11 @@ def search_resources():
     now = time.time()
     with _RESOURCE_LOCK:
         hit = _RESOURCE_CACHE.get(cache_key)
-        if hit and now - hit[0] < _RESOURCE_TTL:
-            return jsonify(hit[1])
+        if hit:
+            # 老条目是二元组（这次改动之前写进去的），按正常 TTL 处理
+            ttl = float(hit[2]) if len(hit) > 2 else _RESOURCE_TTL
+            if now - hit[0] < ttl:
+                return jsonify(hit[1])
 
     pool = ThreadPoolExecutor(max_workers=min(8, len(sites)))
     try:
@@ -946,10 +953,12 @@ def search_resources():
     site_payloads.sort(key=lambda x: (-x.get("count", 0), str(x.get("name"))))
 
     data = {"keywords": keywords, "sites": site_payloads, "total": total}
+    # 这一轮有站点失败（含超时）就只短缓存，让用户再点一次能真的重搜
+    ttl = _RESOURCE_ERROR_TTL if any(sp.get("error") for sp in site_payloads) else _RESOURCE_TTL
     with _RESOURCE_LOCK:
         if len(_RESOURCE_CACHE) > 40:
             _RESOURCE_CACHE.clear()
-        _RESOURCE_CACHE[cache_key] = (now, data)
+        _RESOURCE_CACHE[cache_key] = (now, data, ttl)
     return jsonify(data)
 
 
