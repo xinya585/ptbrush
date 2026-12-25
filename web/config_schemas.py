@@ -30,7 +30,7 @@ class BrushInput(BaseModel):
     # 默认站点体积配额（GiB，0=不限制）：站点自己没单独设上限时用这个值
     site_quota: float = Field(default=0, ge=0, le=1_000_000)
     max_downloading_torrents: int = Field(ge=1, le=100)
-    # 低速种子不占下载位：低于该下载速度（MB/s）持续一个采样周期就不计入上限；0 关闭
+    # 低速种子不占下载位：低于该下载速度（MB/s）持续 download_cycle 秒（「判定窗口」，默认 1200 秒）就不计入上限；0 关闭
     download_speed_min: float = Field(default=2.0, ge=0, le=1024)
     slow_delete_minutes: int = Field(default=15, ge=0, le=1440)
     slow_delete_speed: float = Field(default=1.0, ge=0, le=1024)
