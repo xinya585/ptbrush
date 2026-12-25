@@ -70,6 +70,34 @@ def _is_torrents_add_success(response) -> bool:
     return not any(bool(value) for value in failed_values)
 
 
+def _match_row_by_name(by_name: dict, tags: str, raw_name: str):
+    """按名字兜底认种子：同名候选跨多个站点时只认「标签能唯一定位」的那一条。
+
+    qB 标签里写着站点名（加种时写入、sync_site_tags 会给老种子补）。同一部剧两个站
+    都发、种子名一字不差时，以前直接取候选池里第一条，会把站点与种子 ID 认到别的站上：
+    那一行被误标成「已刷」、当天流量记到别的站、删种也按别站的促销/免费期判。
+    所以多站同名时只有标签能唯一定位才认，认不出就留给「同步 qB 种子」补。
+
+    名字里带 __meta. 尾巴但正则认不出（id 不是纯数字、被手工改过）的老种子，
+    用拆掉尾巴的名字再兜一次——查询侧本来就是按拆过的名字建索引的。
+    """
+    candidates = list(by_name.get(raw_name) or [])
+    if not candidates:
+        head = raw_name.split("__meta.")[0]
+        if head and head != raw_name:
+            candidates = list(by_name.get(head) or [])
+    if not candidates:
+        return None
+    if len(candidates) == 1:
+        return candidates[0]
+    tag_set = {t.strip() for t in str(tags or "").split(",") if t.strip()}
+    hits = [r for r in candidates if str(getattr(r, "site", "") or "") in tag_set]
+    sites = {str(getattr(r, "site", "") or "") for r in hits}
+    if len(sites) == 1:
+        return hits[0]
+    return None
+
+
 class QBittorrent:
 
     # 同一个下载器/分类/目标路径只提示一次，避免每次建客户端都刷日志
@@ -150,14 +178,16 @@ class QBittorrent:
         except Exception as e:  # noqa: BLE001
             logger.warning(f"按 hash 读取种子映射失败，改用名字兜底: {e}")
 
-        # 兜底索引：种子名 → 数据库记录。老种子没回写 hash，或者 v2 种子算不出 v1 hash。
+        # 兜底索引：种子名 → 数据库记录（列表）。同一个名字可能对应多个站点的候选行
+        # （同一部剧两个站都发），所以这里全收下来，挑的时候再按站点标签定。
+        # 老种子没回写 hash，或者 v2 种子算不出 v1 hash。
         by_name = {}
         try:
             names = [(i.get('name') or '').split('__meta.')[0] for i in infos]
             names = [n for n in names if n]
             for chunk in _chunks(names, 200):
                 for row in TorrentDB.select().where(TorrentDB.name.in_(chunk)):
-                    by_name.setdefault(row.name, row)
+                    by_name.setdefault(row.name, []).append(row)
         except Exception as e:  # noqa: BLE001
             logger.warning(f"按名字读取种子记录失败: {e}")
 
@@ -187,7 +217,7 @@ class QBittorrent:
                     name = raw_name.split('__meta.')[0]
                     backfill.append((site, str(torrent_id), name, end_time, i.get('hash') or ''))
                 else:
-                    fallback = by_name.get(raw_name)
+                    fallback = _match_row_by_name(by_name, i.get('tags'), raw_name)
                     if fallback is None:
                         # 既没有 hash 记录、名字也不是本软件加的，跳过，别让整张表抛异常
                         continue
