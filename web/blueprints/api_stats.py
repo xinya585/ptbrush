@@ -268,7 +268,20 @@ def get_brush_sites():
                 .where((SiteUserData.domain == domain) & (SiteUserData.updated_day == today))
                 .order_by(SiteUserData.created_time.asc())
             )
+            # 昨天最后一条也可能是「刷新失败」的空快照（upload=0）：直接拿它当基线，
+            # 下面的 `int(base.upload or 0)` 守卫会让今日增量整天从 0 起算，
+            # 卡片在跨零点后的第一个刷新周期里显示「今日 0 / 0」。和今天那侧同理，
+            # 先在今天之前找「最后一条有流量的」，实在没有才退回「最后一条」。
             prev_row = (
+                SiteUserData.select()
+                .where(
+                    (SiteUserData.domain == domain)
+                    & (SiteUserData.updated_day < today)
+                    & (SiteUserData.upload > 0)
+                )
+                .order_by(SiteUserData.created_time.desc())
+                .first()
+            ) or (
                 SiteUserData.select()
                 .where((SiteUserData.domain == domain) & (SiteUserData.updated_day < today))
                 .order_by(SiteUserData.created_time.desc())
