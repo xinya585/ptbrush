@@ -64,6 +64,9 @@ _HR_VERIFY_TTL = 12 * 3600
 # 每轮最多核对几颗：详情页有站点限速（默认 3 秒一颗），一轮里核对太多会把
 # 5 分钟的检查任务拖长。超出的这轮先保留、下一轮继续核，宁可晚删也不误删。
 _HR_VERIFY_PER_ROUND = 4
+# 「H&R 做种时长填 0 且站点没给时数」的提示只打一次：这种情况每轮都会遇到，
+# 每颗种子打一条会把日志刷满。用列表当可变标志，重启后重新提示一次。
+_HR_NO_HOURS_WARNED = [False]
 
 # 多站点轮值游标：抓种和下载位各用一套，记录下一轮从哪个站点开始。
 # 放模块级：BrushService / PtTorrentService 每轮都会重新 new，挂在实例上会每轮归零。
@@ -1913,6 +1916,32 @@ class QBTorrentService():
         self._track_day_download(torrent)
         logger.info(f"记录种子状态: {torrent.name} - 上传速度: {torrent.upspeed/1024/1024:.2f} MiB/s, 下载速度: {torrent.dlspeed/1024/1024:.2f} MiB/s, 已上传: {torrent.up_total_size/1024/1024:.2f} MiB, 已下载: {torrent.dl_total_size/1024/1024:.2f} MiB")
 
+    @staticmethod
+    def _zero_upload_minutes(records) -> float:
+        """最近一段「连续 0 上传」持续了多少分钟；最近一次采样还在上传时返回 0。
+
+        records 必须按 created_time 升序（调用方就是这么取的）。起点取第一条 0 上传采样的
+        时间：以前取的是最后一条还有上传的采样时间，等于把那次采样到第一次 0 采样之间的
+        一个采样周期（check_interval，默认 5 分钟）也算成「没有上传」，阈值填最小值 5 分钟时
+        误差接近一倍，会把刚掉速的种子提前删掉。按第一条 0 采样算只会少算、不会多算，
+        宁可晚删一轮也不误删。
+        """
+        if not records:
+            return 0.0
+        latest = records[-1]
+        if getattr(latest, "upspeed", 0) != 0:
+            return 0.0
+        end_time = latest.created_time
+        start_time = end_time
+        for rec in reversed(records[:-1]):
+            if getattr(rec, "upspeed", 0) != 0:
+                break
+            start_time = rec.created_time
+        try:
+            return max(0.0, (end_time - start_time).total_seconds() / 60)
+        except TypeError:
+            return 0.0
+
     def clean_long_time_no_activate(self):
         """
         清理长时间没有上传的种子（页面上的「无上传超时」）
@@ -1920,9 +1949,19 @@ class QBTorrentService():
         只看上传速度：已下完的种子连续 N 分钟上传速度都是 0，就认定没人拉、删掉腾位置。
         还没下完的种子不受这条影响（下不动的由「低速下载持续就删」管）。
         """
-        if self._config.brush.max_no_activate_time <= 0:
+        try:
+            max_no_activate_time = int(getattr(self._config.brush, "max_no_activate_time", 0) or 0)
+        except (TypeError, ValueError):
+            max_no_activate_time = 0
+        if max_no_activate_time <= 0:
             logger.info("无上传超时清理已关闭，跳过本次任务")
             return 0
+        # 阈值下限 5 分钟：采样周期本身就是 5 分钟，比它更小的阈值没有判定意义。
+        # 提示放在循环外，一次运行只打一条——以前写在逐颗循环里，几十颗种子就是几十条同样的告警。
+        if max_no_activate_time < 5:
+            logger.warning(
+                f"无上传超时阈值填了 {max_no_activate_time} 分钟（小于 5 分钟），按 5 分钟执行")
+            max_no_activate_time = 5
         if not self._in_delete_window():
             logger.info("当前不在删种时间窗，本轮跳过「无上传超时」清理")
             return 0
@@ -2009,26 +2048,10 @@ class QBTorrentService():
                 # 保护名单里的种子不做「无上传」回收，保种目录要留着
                 continue
             
-            latest_record = brush_torrent_records.pop()
-
-            if latest_record.upspeed != 0:
-                # 还在上传的种子跳过
+            inactive_duration = self._zero_upload_minutes(brush_torrent_records)
+            if inactive_duration <= 0:
+                # 最近一次采样还在上传（或只采到一次 0）：跳过
                 continue
-            
-            end_time = latest_record.created_time
-            # 统计出无活动的持续时间
-            while brush_torrent_records:
-                latest_record = brush_torrent_records.pop()
-                if latest_record.upspeed != 0:
-                    break
-            start_time = latest_record.created_time
-            if self._config.brush.max_no_activate_time < 5:
-                logger.warning(
-                    f"无上传超时阈值填了 {self._config.brush.max_no_activate_time} 分钟（小于 5 分钟），按 5 分钟执行")
-                max_no_activate_time = 5
-            else:
-                max_no_activate_time = self._config.brush.max_no_activate_time
-            inactive_duration = (end_time - start_time).total_seconds() / 60
             if inactive_duration > max_no_activate_time:
                 logger.info(f"清理无上传种子: {torrent.name}, 无上传时长: {inactive_duration:.1f}分钟, 超过配置阈值: {max_no_activate_time}分钟")
                 owner = hash_owner.get(target_qb_torrent.hash)
@@ -2113,7 +2136,7 @@ class QBTorrentService():
     def _delete_reason(self, t, is_hr: bool, hr_hours: float = 0) -> Optional[str]:
         """
         单个种子的删除理由，返回 None 表示不删。
-        删种判定顺序：H&R 种单独分支 → 做种时长 → 分享率（仅已完成）。
+        删种判定顺序：H&R 种单独分支 → 做种时长 → 分享率（仅已完成，且不作用于 H&R 种）。
         「累计上传量」「未完成下载耗时」「平均上传速度」三条已下线，配置字段保留只为兼容旧 config.toml。
         """
         cfg = self._config.brush
@@ -2128,8 +2151,19 @@ class QBTorrentService():
                 if t.seeding_time >= need_hours * 3600:
                     return f"H&R 做种达到 {need_hours:g} 小时"
                 return None
-            if cfg.seed_ratio and t.completed and ratio >= float(cfg.seed_ratio):
-                return f"H&R 分享率达到 {cfg.seed_ratio}"
+            # 一项时长要求都没有（hr_seed_time=0 且站点详情页也没写出时数）：
+            # 这时唯一还能“到期”的条件只剩分享率，但站点判 H&R 看的是做满做种时长，
+            # 分享率再高也可能照罚。以前这里会落到分享率分支，默认 1.0 就能把 H&R 种删掉，
+            # 和上面「H&R 只看做种时长」「绝不落进普通条件」的写法自相矛盾。
+            # 现在按 fail-closed 处理：要求未知就不删，和其它几条 H&R 保护
+            # （免费到期 / 低速下载 / 低速上传 / 添加超时 / 删前复核）保持同一口径。
+            # 想回收就把「H&R 做种时长」填上；填 0 表示不做时长回收、一直保种。
+            if not _HR_NO_HOURS_WARNED[0]:
+                _HR_NO_HOURS_WARNED[0] = True
+                logger.warning(
+                    "「H&R 做种时长」为 0 且站点详情页没给出要求的小时数：这类 H&R 种子只保留、"
+                    "不再按分享率删除（分享率高也可能被判 H&R）；需要回收请把该时长填上"
+                )
             return None
         if cfg.seed_time and t.seeding_time >= float(cfg.seed_time) * 3600:
             return f"做种达到 {cfg.seed_time} 小时"

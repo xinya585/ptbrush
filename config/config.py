@@ -772,7 +772,7 @@ class BrushConfig(BaseModel):
 
     # 条件删种（0 表示关闭该条件）
     seed_time: float = Field(default=12, ge=0)      # 做种时长达到 N 小时就删
-    hr_seed_time: float = Field(default=72, ge=0)   # H&R 种子做种达到 N 小时才删
+    hr_seed_time: float = Field(default=72, ge=0)   # H&R 种子做种达到 N 小时才删（0=不额外要求，只认站点时数；两处都没给时数则一直保留，不按分享率删）
     seed_ratio: float = Field(default=1.0, ge=0)     # 分享率达到 N 就删（仅对已完成种子）；实测做种 12h 只到 0.1~0.4，3.0 永不触发
     # 条件删种每轮上限：把「一次改小保种时间、整批种子同秒被删」摊成多轮。
     # 0 = 不限制（老行为）。只约束做种时长/分享率这两条，止损类规则（免费到期、促销失效、
