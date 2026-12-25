@@ -1397,7 +1397,7 @@ export default defineComponent({
                             </div>
                         </div>
 
-                        <div class="st-grid" v-if="(draft.rss_url || '').trim()">
+                        <div class="st-grid cols3" v-if="(draft.rss_url || '').trim()">
                             <div class="st-field">
                                 <div class="st-label">用 RSS 抓种</div>
                                 <el-switch v-model="draft.rss_fetch" />
@@ -1434,18 +1434,24 @@ export default defineComponent({
                             </div>
                         </div>
 
-                        <div class="st-grid">
+                        <div class="st-grid cols3">
                             <div class="st-field">
                                 <div class="st-label">本站排除关键词</div>
-                                <el-input v-model="draft.filter" placeholder="例如 演唱会, 综艺, 纪录片" />
-                                <div class="st-help">抓种时种子名命中任意一个就跳过，逗号或换行分隔；只对本站生效，和刷流配置里的全局排除规则叠加。</div>
+                                <el-input v-model="draft.filter" placeholder="例如 演唱会, 综艺" />
+                                <div class="st-help">命中任一关键词即跳过，逗号或换行分隔；与全局排除规则叠加。</div>
                             </div>
                             <div class="st-field">
                                 <div class="st-label">备注</div>
-                                <el-input v-model="draft.note" placeholder="例如 主刷站 / 只刷免费种 / 每月上限 2 TiB" />
+                                <el-input v-model="draft.note" placeholder="例如 主刷站 / 只刷免费种" />
+                            </div>
+                            <div class="st-field">
+                                <div class="st-label">站点 User-Agent</div>
+                                <el-input v-model="draft.user_agent" placeholder="留空则用默认 UA" />
+                                <div class="st-help">建议和拿 Cookie 的浏览器保持一致。</div>
                             </div>
                         </div>
 
+                        <div class="st-sec-title">下载与保存</div>
                         <div class="st-grid">
                             <div class="st-field">
                                 <div class="st-label">下载器</div>
@@ -1470,62 +1476,7 @@ export default defineComponent({
 
                     </div>
 
-                    <div class="st-sec-title">凭证</div>
-                    <el-tabs v-model="apiTab" class="st-tabs">
-                        <el-tab-pane label="COOKIE" name="cookie">
-                            <div class="st-field">
-                                <div class="st-label">
-                                    站点 Cookie
-                                    <el-button
-                                        v-if="draft.has_cookie"
-                                        link
-                                        size="small"
-                                        :loading="secretBusy"
-                                        @click="loadSecret(draft, true)">查看</el-button>
-                                </div>
-                                <el-input
-                                    v-model="draft.cookie"
-                                    type="textarea"
-                                    :rows="5"
-                                    :placeholder="secretPlaceholder(draft.cookie, '粘贴浏览器里该站点的整条 Cookie', draft.has_cookie)" />
-                                <div class="st-help">F12 → 网络 → 任意请求 → 请求头里的整条 Cookie；留空保存即沿用旧值。</div>
-                                <div v-if="secretError" class="st-help" style="color:#e6a23c;">{{ secretError }}</div>
-                            </div>
-                        </el-tab-pane>
-                        <el-tab-pane label="API" name="api">
-                            <div class="st-grid">
-                                <div class="st-field span2">
-                                    <div class="st-label">请求头 Authorization</div>
-                                    <el-input
-                                        :model-value="headerValue('Authorization')"
-                                        placeholder="Bearer xxxxxxxx"
-                                        @update:model-value="v => setHeaderValue('Authorization', v)" />
-                                    <div class="st-help">少数站点用 Authorization 头鉴权。</div>
-                                </div>
-                            </div>
-                            <div class="st-grid">
-                                <div class="st-field">
-                                    <div class="st-label">
-                                        API Key
-                                        <el-button v-if="draft.has_api_key" link size="small"
-                                                   :loading="secretBusy" @click="loadSecret(draft, true)">查看</el-button>
-                                    </div>
-                                    <el-input v-model="draft.api_key" :placeholder="secretPlaceholder(draft.api_key, '例如 M-Team 的 x-api-key', draft.has_api_key)" />
-                                </div>
-                                <div class="st-field">
-                                    <div class="st-label">
-                                        备用令牌 Token
-                                        <el-button v-if="draft.has_token" link size="small"
-                                                   :loading="secretBusy" @click="loadSecret(draft, true)">查看</el-button>
-                                    </div>
-                                    <el-input v-model="draft.token" :placeholder="secretPlaceholder(draft.token, '一般留空', draft.has_token)" />
-                                    <div class="st-help">有 API Key 时优先用 API Key。M-Team 只填 API Key 只能读账号名，要读上传/下载量必须填 Cookie。</div>
-                                </div>
-                            </div>
-                        </el-tab-pane>
-                    </el-tabs>
-
-                    <div class="st-sec-title">代理与配额</div>
+<div class="st-sec-title">代理与配额</div>
                     <div class="st-limit-head">
                         <el-switch v-model="draft.proxy" />
                         <span class="st-limit-head-text">使用系统代理</span>
@@ -1719,13 +1670,60 @@ export default defineComponent({
                     </div>
                     </div>
 
-                    <div class="st-section st-section-tight">
-                        <div class="st-field">
-                            <div class="st-label">站点 User-Agent</div>
-                            <el-input v-model="draft.user_agent" placeholder="留空则用默认 UA" />
-                            <div class="st-help">建议和拿 Cookie 的浏览器保持一致。</div>
-                        </div>
-                    </div>
+                    <div class="st-sec-title">凭证</div>
+                    <el-tabs v-model="apiTab" class="st-tabs">
+                        <el-tab-pane label="COOKIE" name="cookie">
+                            <div class="st-field">
+                                <div class="st-label">
+                                    站点 Cookie
+                                    <el-button
+                                        v-if="draft.has_cookie"
+                                        link
+                                        size="small"
+                                        :loading="secretBusy"
+                                        @click="loadSecret(draft, true)">查看</el-button>
+                                </div>
+                                <el-input
+                                    v-model="draft.cookie"
+                                    type="textarea"
+                                    :rows="5"
+                                    :placeholder="secretPlaceholder(draft.cookie, '粘贴浏览器里该站点的整条 Cookie', draft.has_cookie)" />
+                                <div class="st-help">F12 → 网络 → 任意请求 → 请求头里的整条 Cookie；留空保存即沿用旧值。</div>
+                                <div v-if="secretError" class="st-help" style="color:#e6a23c;">{{ secretError }}</div>
+                            </div>
+                        </el-tab-pane>
+                        <el-tab-pane label="API" name="api">
+                            <div class="st-grid">
+                                <div class="st-field span2">
+                                    <div class="st-label">请求头 Authorization</div>
+                                    <el-input
+                                        :model-value="headerValue('Authorization')"
+                                        placeholder="Bearer xxxxxxxx"
+                                        @update:model-value="v => setHeaderValue('Authorization', v)" />
+                                    <div class="st-help">少数站点用 Authorization 头鉴权。</div>
+                                </div>
+                            </div>
+                            <div class="st-grid">
+                                <div class="st-field">
+                                    <div class="st-label">
+                                        API Key
+                                        <el-button v-if="draft.has_api_key" link size="small"
+                                                   :loading="secretBusy" @click="loadSecret(draft, true)">查看</el-button>
+                                    </div>
+                                    <el-input v-model="draft.api_key" :placeholder="secretPlaceholder(draft.api_key, '例如 M-Team 的 x-api-key', draft.has_api_key)" />
+                                </div>
+                                <div class="st-field">
+                                    <div class="st-label">
+                                        备用令牌 Token
+                                        <el-button v-if="draft.has_token" link size="small"
+                                                   :loading="secretBusy" @click="loadSecret(draft, true)">查看</el-button>
+                                    </div>
+                                    <el-input v-model="draft.token" :placeholder="secretPlaceholder(draft.token, '一般留空', draft.has_token)" />
+                                    <div class="st-help">有 API Key 时优先用 API Key。M-Team 只填 API Key 只能读账号名，要读上传/下载量必须填 Cookie。</div>
+                                </div>
+                            </div>
+                        </el-tab-pane>
+                    </el-tabs>
 
                     <div class="st-footer">
                         <el-button :loading="testing" @click="testDraft">测试此站点</el-button>

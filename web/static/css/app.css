@@ -6218,3 +6218,19 @@ body {
     .verified-panel .vx-summary { grid-template-columns: 1fr; }
     .verified-panel .vx-stats { flex-wrap: wrap; }
 }
+
+/* 站点弹窗：分区标题统一间距，凭证 / 代理与配额不再贴着上一块 */
+.pt-modal .st-sec-title { margin: 24px 0 12px; }
+.pt-modal .st-grid + .st-sec-title,
+.pt-modal .st-help + .st-sec-title,
+.pt-modal .st-duo + .st-sec-title,
+.pt-modal .el-tabs + .st-sec-title,
+.pt-modal .st-limit-head + .st-sec-title { margin-top: 26px; }
+.pt-modal .st-tabs .el-tabs__header { margin-bottom: 10px; }
+.pt-modal .st-footer { box-shadow: 0 -8px 20px rgba(15, 23, 42, .06); }
+
+/* 配额模式三态按钮保持一行，不再折成两行 */
+.pt-modal .st-limit-card .el-radio-group { display: flex; flex-wrap: nowrap; }
+.pt-modal .st-limit-card .el-radio-button__inner { padding: 7px 12px; }
+
+.pt-modal .st-limit + .st-sec-title { margin-top: 26px; }
