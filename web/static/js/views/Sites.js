@@ -860,7 +860,10 @@ export default defineComponent({
         const qbsBusy = ref(false);
         const qbsResult = ref(null);
         const qbsError = ref('');
-        const qbsApply = ref(true);
+        // 默认干跑：打开抽屉先只读扫描，「写入种子库」才真正落库。
+        // 以前默认 true，点开「同步 qB 种子」就直接写库（占下载位、被删种规则接管），
+        // 和抽屉里写的「扫描只读；写入后这些种子才会被统计」以及 dry 状态自相矛盾。
+        const qbsApply = ref(false);
 
         const QBS_STATUS_META = {
             applied: { text: '已补齐', type: 'success' },
@@ -932,7 +935,12 @@ export default defineComponent({
 
         async function qbsToApply() {
             qbsApply.value = true;
-            await runQbSync();
+            try {
+                await runQbSync();
+            } finally {
+                // 写完立刻回到干跑：之后点「重新扫描」不该又写一遍库
+                qbsApply.value = false;
+            }
             if (qbsResult.value && qbsResult.value.applied) {
                 ElMessage.success(`已补齐 ${qbsResult.value.applied} 颗种子`);
                 load();
