@@ -1456,6 +1456,11 @@ class QBTorrentService():
         except Exception:
             threshold_mbps = 0.0
         if minutes <= 0 or threshold_mbps <= 0:
+            # 关着（或阈值填 0）的时候把计时清空：否则关几小时再打开，旧时间戳还在，
+            # 一开就把当下正慢的种子直接判成「已持续低速 N 分钟」当场删掉。
+            # 上传侧 clean_by_slow_upload 早就是这么处理的，这里补齐。
+            _SLOW_SINCE.clear()
+            _WAITING_SINCE.clear()
             return 0
         window = minutes * 60
         hr_keys = self._hr_keys_or_skip("低速删种")
