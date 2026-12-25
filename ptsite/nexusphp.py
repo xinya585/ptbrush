@@ -13,7 +13,9 @@ NexusPHP 通用适配器。
 3. 促销识别三路并行：属性标记 / 正文中文标记 / 标题里的【免费】
 4. 免费结束时间：优先解析「剩余时间 3天5小时」，解析不到按 default_free_hours 估算
 """
+import base64
 import html
+import json
 import re
 import time
 from datetime import datetime, timedelta
@@ -1508,6 +1510,36 @@ class NexusPhpSpider(BaseSiteSpider):
             return True
         return bool(re.search(r"[?&(]id=%s(?!\d)" % re.escape(tid), url, re.I))
 
+    @staticmethod
+    def _downhash_tid(url: str) -> str:
+        """从 downhash 链接里读出它属于哪个种子。
+
+        这类链接（樱花等站）形如 `download.php?downhash=<uid>.<jwt头>.<jwt载荷>.<签名>`，
+        载荷是 base64url 的 JSON，里面带 `id`（就是种子 id）。拿到它才能确认这条链接
+        是「本种」的，而不是详情页下方「相关推荐 / 同片其他版本」里别人的下载按钮——
+        以前第二轮直接取第一个 downhash，认错了就会把别人那颗种子加进 qB。
+        读不出来（站点换格式、载荷不是 JSON）返回空串，由调用方决定敢不敢用。
+        """
+        hit = re.search(r"downhash=([^&\"'\s<>]+)", url or "")
+        if not hit:
+            return ""
+        for part in hit.group(1).split(".")[1:]:
+            text = part.strip()
+            if not text:
+                continue
+            try:
+                raw = base64.urlsafe_b64decode((text + "=" * (-len(text) % 4)).encode("ascii"))
+                data = json.loads(raw.decode("utf-8"))
+            except Exception:  # noqa: BLE001
+                continue
+            if not isinstance(data, dict):
+                continue
+            for key in ("id", "tid", "torrent_id", "torrentId", "torrent"):
+                value = data.get(key)
+                if isinstance(value, (int, str)) and str(value).strip().isdigit():
+                    return str(value).strip()
+        return ""
+
     def _download_link_from_details(self, torrent_id: str) -> str:
         tid = str(torrent_id)
         try:
@@ -1526,9 +1558,25 @@ class NexusPhpSpider(BaseSiteSpider):
                 if "/dl/" in url or "sign=" in url or "passkey=" in url:
                     return urljoin(self.base_url + "/", url)
         # 第二轮：部分站（樱花这类）用 download.php?downhash=<jwt> 做鉴权，链接里没有
-        # 字面的 id=，而裸 download.php?id= 会被站点直接跳登录页，所以带 token 的要先认
+        # 字面的 id=，而裸 download.php?id= 会被站点直接跳登录页，所以带 token 的要先认。
+        # 但这一轮同样必须核对 id：载荷能解出种子 id 的，只认对得上的那条；解不出来时
+        # 也只在「整页只有这一条 downhash」时才敢用，多条一律不猜（宁可退回第三轮）。
+        downhash_links: List[str] = []
         for m in re.finditer(r'download\.php\?downhash=[^"\'\s<>]+', text):
-            return urljoin(self.base_url + "/", html.unescape(m.group(0)).strip())
+            link = html.unescape(m.group(0)).strip()
+            if link not in downhash_links:
+                downhash_links.append(link)
+        if downhash_links:
+            matched = [u for u in downhash_links if self._downhash_tid(u) == tid]
+            if matched:
+                return urljoin(self.base_url + "/", matched[0])
+            readable = [u for u in downhash_links if self._downhash_tid(u)]
+            if not readable and len(downhash_links) == 1:
+                return urljoin(self.base_url + "/", downhash_links[0])
+            logger.info(
+                f"[{self.site_name}] 种子 {tid} 详情页有 {len(downhash_links)} 条 downhash 链接"
+                "但都对不上这个种子，不猜，改用带 id 的下载链接"
+            )
         # 第三轮放宽：同一 id 的裸 download.php 就行（部分站不校验签名）
         for pattern in self.DETAIL_DL_RES:
             for m in pattern.finditer(text):
