@@ -1514,7 +1514,13 @@ class QBTorrentService():
         )
         alive = set()
         for qb in self._qbs:
-            for torrent in qb.torrents:
+            try:
+                torrents = qb.torrents
+            except Exception as e:  # noqa: BLE001
+                # 一台下载器连不上不该让整条规则（甚至整轮刷流）跟着停：只跳过这一台
+                logger.warning(f"读取下载器种子失败，低速删种跳过该下载器: {e}")
+                continue
+            for torrent in torrents:
                 if torrent.completed:
                     continue
                 alive.add(torrent.hash)
@@ -1621,7 +1627,13 @@ class QBTorrentService():
         )
         alive = set()
         for qb in self._qbs:
-            for torrent in qb.torrents:
+            try:
+                torrents = qb.torrents
+            except Exception as e:  # noqa: BLE001
+                # 一台下载器连不上不该让整条规则（甚至整轮刷流）跟着停：只跳过这一台
+                logger.warning(f"读取下载器种子失败，低速上传清理跳过该下载器: {e}")
+                continue
+            for torrent in torrents:
                 # 只看下载完成的种子：还在下的种上传低是正常的，不能据此删
                 if not torrent.completed:
                     continue
@@ -1684,7 +1696,13 @@ class QBTorrentService():
             return 0
         keep = self._keep_tokens()
         for qb in self._qbs:
-            for torrent in qb.torrents:
+            try:
+                torrents = qb.torrents
+            except Exception as e:  # noqa: BLE001
+                # 一台下载器连不上不该让整条规则（甚至整轮刷流）跟着停：只跳过这一台
+                logger.warning(f"读取下载器种子失败，免费到期删种跳过该下载器: {e}")
+                continue
+            for torrent in torrents:
                 if torrent.completed:
                     continue
                 # 保护名单的种子连「免费到期」也不动：用户显式标了留着，就按留着处理
@@ -2068,7 +2086,13 @@ class QBTorrentService():
         site_promos: Dict[str, list] = {}
         site_allow_all: Dict[str, bool] = {}
         for qb in self._qbs:
-            for torrent in qb.torrents:
+            try:
+                torrents = qb.torrents
+            except Exception as e:  # noqa: BLE001
+                # 一台下载器连不上不该让整条规则（甚至整轮刷流）跟着停：只跳过这一台
+                logger.warning(f"读取下载器种子失败，促销复核跳过该下载器: {e}")
+                continue
+            for torrent in torrents:
                 if torrent.completed:
                     continue
                 # 保护名单：连「促销失效」也不删，用户明确标了要留
@@ -2437,7 +2461,13 @@ class QBTorrentService():
         )
         alive = set()
         for qb in self._qbs:
-            for torrent in qb.torrents:
+            try:
+                torrents = qb.torrents
+            except Exception as e:  # noqa: BLE001
+                # 一台下载器连不上不该让整条规则（甚至整轮刷流）跟着停：只跳过这一台
+                logger.warning(f"读取下载器种子失败，黑车/慢车清理跳过该下载器: {e}")
+                continue
+            for torrent in torrents:
                 if torrent.completed:
                     continue
                 alive.add(torrent.hash)
@@ -2516,7 +2546,13 @@ class QBTorrentService():
         limit = hours * 3600
         count = 0
         for qb in self._qbs:
-            for torrent in qb.torrents:
+            try:
+                torrents = qb.torrents
+            except Exception as e:  # noqa: BLE001
+                # 一台下载器连不上不该让整条规则（甚至整轮刷流）跟着停：只跳过这一台
+                logger.warning(f"读取下载器种子失败，添加超时清理跳过该下载器: {e}")
+                continue
+            for torrent in torrents:
                 if torrent.completed:
                     continue
                 if self._is_protected(torrent, keep):
