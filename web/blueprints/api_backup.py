@@ -401,6 +401,8 @@ def backup_import():
         except Exception as e:  # noqa: BLE001
             logger.exception("导入替换阶段出错，尝试回滚")
             rolled = False
+            restored: list = []
+            unrestored: list = []
             if auto_name and auto_path.exists():
                 try:
                     with tempfile.TemporaryDirectory(prefix="ptbrush-rollback-") as td2:
@@ -408,20 +410,42 @@ def backup_import():
                             _safe_extract(bz, Path(td2))
                         for name in applied:
                             src2 = Path(td2) / name
-                            if src2.exists():
-                                if name.startswith("ptbrush.db"):
-                                    for suffix in ("-wal", "-shm"):
-                                        (root / f"ptbrush.db{suffix}").unlink(missing_ok=True)
-                                tmp_rb = root / (name + ".rollback-tmp")
-                                shutil.copy2(src2, tmp_rb)
-                                os.replace(tmp_rb, root / name)
-                    rolled = True
-                    logger.warning(f"导入失败，已用 {auto_name} 回滚 {len(applied)} 个文件")
+                            if not src2.exists():
+                                # 导入前不存在这个状态文件（是这次导入新加进来的），
+                                # 自动备份里自然没有它的副本，回滚时补不回去，必须如实上报
+                                unrestored.append(name)
+                                continue
+                            if name.startswith("ptbrush.db"):
+                                for suffix in ("-wal", "-shm"):
+                                    (root / f"ptbrush.db{suffix}").unlink(missing_ok=True)
+                            tmp_rb = root / (name + ".rollback-tmp")
+                            shutil.copy2(src2, tmp_rb)
+                            os.replace(tmp_rb, root / name)
+                            restored.append(name)
+                    rolled = bool(restored)
+                    logger.warning(
+                        f"导入失败，已用 {auto_name} 回滚 {len(restored)} 个文件"
+                        + (f"，{len(unrestored)} 个没有导入前副本：{', '.join(unrestored[:5])}" if unrestored else "")
+                    )
                 except Exception as e2:  # noqa: BLE001
                     logger.error(f"回滚失败，数据可能不一致：{e2}")
+            if not applied:
+                note = "，本次没有文件被替换，数据未改动"
+            elif rolled and not unrestored:
+                note = "，已回滚到导入前数据"
+            elif rolled:
+                note = (
+                    "，已回滚 %d 个文件；另有 %d 个文件在导入前不存在或没进自动备份，"
+                    "无法回滚（%s），请手动检查"
+                    % (len(restored), len(unrestored), "、".join(unrestored[:5]))
+                )
+            else:
+                note = "，请手动恢复备份"
             return jsonify({
-                "error": f"替换文件失败：{e}" + ("，已回滚到导入前数据" if rolled else "，请手动恢复备份"),
+                "error": f"替换文件失败：{e}" + note,
                 "replaced": replaced,
+                "rolled_back": restored,
+                "not_rolled_back": unrestored,
             }), 500
 
         # 4) 清缓存；调度器里的站点对象要重启才会重新加载
