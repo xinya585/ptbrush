@@ -1,8 +1,13 @@
-"""每日汇总：把近 24 小时的加种、删种，加上下载器的累计上传量，整理成一条通知。
+"""每日汇总：按站点统计**当天**（自然日 00:00 起）的加种、删种与上传量，一站点一条。
 
-为什么单独一个文件：汇总要读几张业务表（加种流水、删种记录、下载器状态），
-放在 notify 包里不污染「事件队列」那套通用逻辑，也让 main.py 里只挂一个 job。
-所有查询都做兜底：表不存在或字段缺失时退化成「未知」，不影响通知本身。
+口径说明（这几条是用户明确要求的，改代码时别退回旧口径）：
+- 一律当日：窗口是 datetime.now() 的自然日 0 点到此刻，不是「近 24 小时」滚动窗；
+- 上传也是当日增量：站点账号页快照的今日上传（与仪表盘「站点」卡片同一个算法），
+  不是 qB 的累计上传总量；
+- 几个站点就发几条，各站只报自己的数，不做合并成一条。
+
+所有查询都做兜底：表不存在、站点配置读不到、账号页拿不到流量时退化成「未知」，
+不影响通知本身。
 """
 
 from datetime import datetime, timedelta
@@ -10,47 +15,182 @@ from datetime import datetime, timedelta
 from loguru import logger
 
 
-def _count_recent(model, hours: int = 24) -> int:
-    cutoff = datetime.now() - timedelta(hours=hours)
+def _day_start() -> datetime:
+    """当天的 0 点：汇总窗口的起点。"""
+    return datetime.now().replace(hour=0, minute=0, second=0, microsecond=0)
+
+
+def _count_today(model, site: str, day_start: datetime) -> int:
     try:
-        return int(model.select().where(model.created_time >= cutoff).count())
+        return int(
+            model.select()
+            .where((model.site == site) & (model.created_time >= day_start))
+            .count()
+        )
     except Exception:  # noqa: BLE001
         return -1
 
 
-def collect_summary() -> dict:
-    """近 24 小时的概况：加种数、删种数、删种原因 Top、上传量。"""
-    from db import BrushAddLog, BrushDelRecord, QBStatus
-
-    added = _count_recent(BrushAddLog, 24)
-    deleted = _count_recent(BrushDelRecord, 24)
+def _reasons_today(site: str, day_start: datetime, limit: int = 5) -> dict:
+    from db import BrushDelRecord
 
     reasons = {}
     try:
-        cutoff = datetime.now() - timedelta(hours=24)
-        rows = BrushDelRecord.select(BrushDelRecord.reason).where(BrushDelRecord.created_time >= cutoff)
+        rows = BrushDelRecord.select(BrushDelRecord.reason).where(
+            (BrushDelRecord.site == site) & (BrushDelRecord.created_time >= day_start)
+        )
         for row in rows:
             key = str(row.reason or "未知")[:40]
             reasons[key] = reasons.get(key, 0) + 1
     except Exception:  # noqa: BLE001
         pass
+    return dict(sorted(reasons.items(), key=lambda kv: kv[1], reverse=True)[:limit])
 
-    uploaded = -1
+
+def _site_today_upload(domain: str) -> int:
+    """站点账号页口径的「当日上传」字节数，拿不到时返回 -1（未知）。
+
+    算法与仪表盘站点卡片一致（web/blueprints/api_stats.py::get_brush_sites）：
+    今日最新快照 − 今日基线。基线取「今天最早一条有流量的快照」，没有就退
+    「今天之前最后一条有流量的」；站点自己不给流量（馒头这类）时返回未知，
+    不要显示成 0，免得看成「今天一点没传」。
+    """
+    if not domain:
+        return -1
     try:
-        # 只读最新一条采样：qbstatus 记的是「从开始用 qB 累积到现在的上传总量」，
-        # 不是近 24 小时的增量，所以文案写「累计上传」，别让人误读成当天上传。
-        latest = QBStatus.select().order_by(QBStatus.created_time.desc()).first()
-        if latest is not None:
-            uploaded = int(getattr(latest, "up_total_size", 0) or 0)
+        from db import SiteUserData
+    except Exception:  # noqa: BLE001
+        return -1
+
+    try:
+        today = datetime.now().strftime("%Y-%m-%d")
+        day_start = _day_start()
+        snap = (
+            SiteUserData.select()
+            .where(SiteUserData.domain == domain)
+            .order_by(SiteUserData.created_time.desc())
+            .first()
+        )
+        if snap is None:
+            return -1
+        # 最新一条可能是「刷新失败」的空快照，退回最近一次成功且有流量的
+        if not snap.ok or not int(snap.upload or 0):
+            good = (
+                SiteUserData.select()
+                .where(
+                    (SiteUserData.domain == domain)
+                    & (SiteUserData.ok == True)  # noqa: E712
+                    & (SiteUserData.upload > 0)
+                )
+                .order_by(SiteUserData.created_time.desc())
+                .first()
+            )
+            if good is not None:
+                snap = good
+        # 现状还停在昨天（今天全是失败快照）：今天的增量无从谈起，报未知
+        if str(getattr(snap, "updated_day", "") or "") != today:
+            return -1
+        up = int(snap.upload or 0)
+        if up <= 0:
+            return -1
+
+        today_rows = list(
+            SiteUserData.select()
+            .where((SiteUserData.domain == domain) & (SiteUserData.updated_day == today))
+            .order_by(SiteUserData.created_time.asc())
+        )
+        # 基线要覆盖「0 点起」这一段：站点快照 5 分钟一条，昨天最后一条≈0 点时点了。
+        # 只有昨天之前完全没有可用快照（新加的站点）时，才退到「今天最早一条有流量的」，
+        # 那种情况下 0 点到第一条成功快照之间的上传只能丢掉——总比整天显示 0 强。
+        prev_row = (
+            SiteUserData.select()
+            .where(
+                (SiteUserData.domain == domain)
+                & (SiteUserData.updated_day < today)
+                & (SiteUserData.upload > 0)
+                & (SiteUserData.created_time >= day_start - timedelta(days=2))
+            )
+            .order_by(SiteUserData.created_time.desc())
+            .first()
+        )
+
+        base = None
+        if prev_row is not None and prev_row.id != snap.id and int(prev_row.upload or 0) > 0:
+            base = prev_row
+        else:
+            for row in today_rows:
+                if row.id == snap.id:
+                    continue
+                if int(row.upload or 0) > 0:
+                    base = row
+                    break
+        if base is None or base.id == snap.id or int(base.upload or 0) <= 0:
+            # 只有一条快照、或基线本身没数：这一天的增量算不出来
+            return -1
+        return max(0, up - int(base.upload or 0))
+    except Exception as e:  # noqa: BLE001
+        logger.debug(f"算站点当日上传失败 {domain}: {e}")
+        return -1
+
+
+def _site_pairs() -> list:
+    """[(站点名, domain)]：配置里的全部站点 + 当日流水里出现过但配置里没有的。"""
+    pairs = []
+    try:
+        from config.config import PTBrushConfig, site_key
+
+        cfg = PTBrushConfig()
+        for s in (cfg.sites or []):
+            name = str(getattr(s, "name", "") or "")
+            if name:
+                pairs.append((name, str(site_key(s) or "")))
+    except Exception as e:  # noqa: BLE001
+        logger.debug(f"读站点配置失败，汇总按流水站点来: {e}")
+
+    known = {name for name, _ in pairs}
+    day_start = _day_start()
+    try:
+        from db import BrushAddLog, BrushDelRecord
+
+        extra = set()
+        for row in BrushAddLog.select(BrushAddLog.site).where(BrushAddLog.created_time >= day_start):
+            extra.add(str(row.site or ""))
+        for row in BrushDelRecord.select(BrushDelRecord.site).where(BrushDelRecord.created_time >= day_start):
+            extra.add(str(row.site or ""))
+        for name in sorted(x for x in extra if x and x not in known):
+            pairs.append((name, ""))
     except Exception:  # noqa: BLE001
         pass
+    return pairs
 
-    return {
-        "added": added,
-        "deleted": deleted,
-        "reasons": dict(sorted(reasons.items(), key=lambda kv: kv[1], reverse=True)[:5]),
-        "uploaded_bytes": uploaded,
-    }
+
+def collect_summary_by_site() -> list:
+    """当日各站点的概况：[{site, added, deleted, reasons, upload_bytes}]。
+
+    只有当天真有动静（加种 / 删种 / 上传三者任一 > 0）的站点才会进列表，
+    免得几个站点推几条全是 0 的噪音。
+    """
+    from db import BrushAddLog, BrushDelRecord
+
+    day_start = _day_start()
+    result = []
+    for name, domain in _site_pairs():
+        added = _count_today(BrushAddLog, name, day_start)
+        deleted = _count_today(BrushDelRecord, name, day_start)
+        reasons = _reasons_today(name, day_start)
+        upload = _site_today_upload(domain)
+        if added <= 0 and deleted <= 0 and upload <= 0:
+            continue
+        result.append(
+            {
+                "site": name,
+                "added": added,
+                "deleted": deleted,
+                "reasons": reasons,
+                "upload_bytes": upload,
+            }
+        )
+    return result
 
 
 def _human_size(size: int) -> str:
@@ -65,30 +205,47 @@ def _human_size(size: int) -> str:
 
 
 def daily_summary() -> dict:
-    """定时任务入口：默认 09:00 跑一次；没开通知或没有渠道订阅 daily 时什么也不做。"""
+    """定时任务入口：默认 09:05 跑一次，一个站点一条；没订阅 daily 时什么也不做。"""
     from notify import notify_event
 
     try:
-        data = collect_summary()
+        rows = collect_summary_by_site()
     except Exception as e:  # noqa: BLE001
         logger.warning(f"生成每日汇总失败: {e}")
         return {"sent": False, "error": str(e)}
 
-    blocks = [
-        f"{reason}：{count} 颗" for reason, count in (data.get("reasons") or {}).items()
-    ] or ["近 24 小时没有自动删种"]
-    fields = {
-        "新增做种": ("未知" if data["added"] < 0 else f"{data['added']} 颗"),
-        "自动删种": ("未知" if data["deleted"] < 0 else f"{data['deleted']} 颗"),
-        "累计上传": _human_size(data.get("uploaded_bytes")),
-    }
-    # 一天只发一条：进程在 09:05 前后重启、或者手动触发，都不该再补一条
-    sent = notify_event(
-        "daily",
-        "PTBrush 每日汇总",
-        fields=fields,
-        blocks=blocks,
-        dedup_key=f"daily:{datetime.now().strftime('%Y-%m-%d')}",
-        dedup_seconds=20 * 3600,
-    )
-    return {"sent": bool(sent), **data}
+    day = datetime.now().strftime("%Y-%m-%d")
+    sent_sites = []
+    if not rows:
+        # 一整天什么都没发生：仍留一条，避免「没收到」被当成通知坏了
+        notify_event(
+            "daily",
+            "PTBrush 每日汇总",
+            fields={"当日情况": "没有加种、删种与上传"},
+            blocks=[f"{day} 00:00 起，所有站点都没有新的刷流动作"],
+            dedup_key=f"daily:{day}",
+            dedup_seconds=20 * 3600,
+        )
+        return {"sent": True, "sites": [], "date": day}
+
+    for row in rows:
+        site = row["site"]
+        blocks = [
+            f"{reason}：{count} 颗" for reason, count in (row.get("reasons") or {}).items()
+        ] or ["今天还没有自动删种"]
+        fields = {
+            "新增做种": ("未知" if row["added"] < 0 else f"{row['added']} 颗"),
+            "自动删种": ("未知" if row["deleted"] < 0 else f"{row['deleted']} 颗"),
+            "当日上传": _human_size(row.get("upload_bytes", -1)),
+        }
+        ok = notify_event(
+            "daily",
+            f"PTBrush 每日汇总 · {site}",
+            fields=fields,
+            blocks=blocks,
+            dedup_key=f"daily:{day}:{site}",
+            dedup_seconds=20 * 3600,
+        )
+        if ok:
+            sent_sites.append(site)
+    return {"sent": bool(sent_sites), "sites": sent_sites, "date": day}
