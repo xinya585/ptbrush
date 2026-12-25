@@ -86,6 +86,27 @@ def _vacuum_into(src: Path, dest: Path) -> None:
         con.close()
 
 
+def _backup_api_into(src: Path, dest: Path) -> None:
+    """SQLite 在线备份 API：VACUUM INTO 用不了时的一致性快照。
+
+    以前这里直接 `zf.write(主库文件)`。WAL 模式下（本项目 `journal_mode=wal`、
+    `wal_autocheckpoint=10000`）已提交的数据先落在 `-wal` 里，主库文件可能长时间还是旧的：
+    实测新建的库里插了行、`-wal` 有 386KB，裸拷主库拿出来连 `brushaddlog` 这张表都不存在。
+    于是「数据库快照失败 → 改用直接拷贝」这条路导出的备份看着成功，导入时却被判成
+    「不像是 PTBrush 的数据库」，或者干脆是几天前的旧状态 —— 假成功比失败更糟。
+    backup API 会自己处理 WAL，产出的文件同样能独立打开。
+    """
+    src_con = sqlite3.connect(str(src), timeout=10)
+    try:
+        dst_con = sqlite3.connect(str(dest))
+        try:
+            src_con.backup(dst_con)
+        finally:
+            dst_con.close()
+    finally:
+        src_con.close()
+
+
 def _zip_size(p: Path) -> int:
     try:
         return p.stat().st_size
@@ -106,9 +127,17 @@ def write_backup(dest: Path, reason: str = "manual") -> dict:
                     zf.write(snap, "ptbrush.db")
                     files.append({"name": "ptbrush.db", "size": snap.stat().st_size})
                 except Exception as e:  # noqa: BLE001
-                    logger.warning(f"数据库快照失败，改用直接拷贝：{e}")
-                    zf.write(db, "ptbrush.db")
-                    files.append({"name": "ptbrush.db", "size": db.stat().st_size})
+                    logger.warning(f"VACUUM 快照失败，改用 SQLite 在线备份：{e}")
+                    try:
+                        _backup_api_into(db, snap)
+                        zf.write(snap, "ptbrush.db")
+                        files.append({"name": "ptbrush.db", "size": snap.stat().st_size})
+                    except Exception as e2:  # noqa: BLE001
+                        # 最后兜底：裸拷主库。WAL 模式下可能丢掉还在 -wal 里没落盘的写入，
+                        # 必须留一条 error 级别的日志，别让它静默变成「看起来成功的旧备份」。
+                        logger.error(f"数据库在线备份也失败，只能裸拷主库（可能丢最新数据）：{e2}")
+                        zf.write(db, "ptbrush.db")
+                        files.append({"name": "ptbrush.db", "size": db.stat().st_size})
         for p in _collect_files():
             # 打包期间文件被清掉（后台清理 / 用户手动删）不该让整次导出 500，
             # 少一个状态文件比导不出来强。
