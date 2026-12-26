@@ -17,6 +17,8 @@ export default defineComponent({
         const torrents = ref([]);
         const totalActive = ref(0);
         const managedCount = ref(null);
+        // 做种体积（字节）：qB 连不上时为 null，卡片显示「—」
+        const seedVolume = ref(null);
         const statsConfigured = ref(true);
         const statsStale = ref(false);
         const health = ref({ ok: true, missing: [] });
@@ -30,12 +32,13 @@ export default defineComponent({
                 torrents.value = data.torrents;
                 totalActive.value = data.total_active;
                 managedCount.value = typeof data.total_managed === 'number' ? data.total_managed : null;
+                seedVolume.value = typeof data.seed_volume === 'number' ? data.seed_volume : null;
             } catch (e) {
                 console.error('加载统计数据出错:', e);
             }
         }
 
-        // 五块状态卡：数字统一走 LED 面板
+        // 六块状态卡：数字统一走 LED 面板
         const statCards = computed(() => [
             { label: '上传速度', unit: 'MiB/s', val: formatSpeed(stats.upspeed) },
             { label: '下载速度', unit: 'MiB/s', val: formatSpeed(stats.dlspeed) },
@@ -46,6 +49,15 @@ export default defineComponent({
                 val: managedCount.value === null || managedCount.value === undefined
                     ? '—'
                     : String(managedCount.value),
+            },
+            {
+                // 刷流占着盘的那部分：已下完且正在做种的种子体积合计
+                label: '做种体积',
+                unit: 'GiB',
+                tip: '本软件管理范围内已下完、正在做种的种子体积合计，也就是刷流当前占用的磁盘体积',
+                val: seedVolume.value === null || seedVolume.value === undefined
+                    ? '—'
+                    : formatGiB(seedVolume.value),
             },
             { label: '剩余空间', unit: 'GiB', val: formatGiB(stats.free_space) },
         ]);
@@ -579,6 +591,9 @@ export default defineComponent({
                     <div class="stat-label">
                         {{ card.label }}
                         <span class="speed-unit" v-if="card.unit">({{ card.unit }})</span>
+                        <el-tooltip v-if="card.tip" :content="card.tip" placement="top">
+                            <span class="stat-tip">?</span>
+                        </el-tooltip>
                     </div>
                 </el-card>
             </div>
@@ -587,7 +602,7 @@ export default defineComponent({
                 <div style="display:flex;align-items:center;justify-content:space-between;gap:16px;flex-wrap:wrap;">
                     <div>
                         <div class="stat-value" style="font-size:18px;">未配置下载器</div>
-                        <div class="stat-label" style="margin-top:4px;">添加一个 qBittorrent 下载器后，这里会显示实时上传、下载、活跃种子和剩余空间。</div>
+                        <div class="stat-label" style="margin-top:4px;">添加一个 qBittorrent 下载器后，这里会显示实时上传、下载、活跃种子、做种体积和剩余空间。</div>
                     </div>
                     <router-link to="/downloader">
                         <el-button type="primary" plain>去下载器配置</el-button>

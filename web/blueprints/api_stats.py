@@ -58,6 +58,7 @@ def get_stats():
                 "torrents": [],
                 "total_active": 0,
                 "total_managed": 0,
+                "seed_volume": 0,
             })
 
         latest_status = QBStatus.select().order_by(QBStatus.created_time.desc()).first()
@@ -75,18 +76,27 @@ def get_stats():
         torrents_data = []
         # qB 连不上时这个值给 None，前端显示「—」，不要拿历史记录凑数
         total_managed = None
+        # 做种体积（字节）：本软件管理范围内「已下完 + 正在做种」的种子体积合计，
+        # 就是刷流占着盘的那部分。和下面表格用的是同一次 qB 拉取，不额外发请求；
+        # qB 连不上时同样给 None（前端显示「—」），别用 0 假装盘上没东西。
+        seed_volume = None
         try:
-            from tasks.services import QBTorrentService
+            from tasks.services import QBTorrentService, SEEDING_STATES
 
             svc = QBTorrentService()
             total_active = 0
             total_managed = 0
+            seed_volume = 0
             for qb in svc._qbs:
                 # 卡片显示的是「qB 分类里实际有多少个」，直接问 qB，不走库里补全那条路
                 total_managed += qb.count_torrents()
                 for t in qb.torrents:
                     if int(t.upspeed or 0) > 0 or int(t.dlspeed or 0) > 0:
                         total_active += 1
+                    _size = int(getattr(t, "size", 0) or getattr(t, "total_size", 0) or 0)
+                    if _size > 0 and getattr(t, "completed", False) and \
+                            str(getattr(t, "state", "") or "") in SEEDING_STATES:
+                        seed_volume += _size
                     torrents_data.append(
                         {
                             "name": re.sub(r"__meta\..*$", "", t.name or ""),
@@ -115,6 +125,10 @@ def get_stats():
             # 里已经躺着上一台的实时行，不先清空就会和下面补的采样行叠在一起，
             # 同一个种子出现两条、速度还是两个口径。
             torrents_data = []
+            # 做种体积同理：这台已经加了一半、那台抛异常时留下的半截数字不能用
+            seed_volume = None
+            # 管理种子数也是逐台累加的：半截数字会被当成准确值显示，同样作废成「—」
+            total_managed = None
             brushed = list(Torrent.select().where(Torrent.brushed == True))
             brushed.sort(key=lambda t: (t.free_end_time <= now, t.free_end_time))
             brushed = brushed[:20]
@@ -164,6 +178,7 @@ def get_stats():
                 "torrents": torrents_data,
                 "total_active": total_active,
                 "total_managed": total_managed,
+                "seed_volume": seed_volume,
             }
         )
     except Exception as e:

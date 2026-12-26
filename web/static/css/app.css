@@ -6908,6 +6908,23 @@ body {
 .stat-grid .stat-card:nth-child(3) { --stat-acc: #f0a63c; }
 .stat-grid .stat-card:nth-child(4) { --stat-acc: #8b7bff; }
 .stat-grid .stat-card:nth-child(5) { --stat-acc: #36c5e0; }
+.stat-grid .stat-card:nth-child(6) { --stat-acc: #3ddc97; }
+/* 指标卡标题旁的小问号：鼠标悬停看口径说明（做种体积这类需要解释的指标才带） */
+.stat-tip {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 13px;
+    height: 13px;
+    margin-left: 4px;
+    border: 1px solid currentColor;
+    border-radius: 50%;
+    font-size: 9px;
+    line-height: 1;
+    opacity: .65;
+    cursor: help;
+    vertical-align: 1px;
+}
 .stat-card .el-card__body {
     display: flex;
     flex-direction: column;
