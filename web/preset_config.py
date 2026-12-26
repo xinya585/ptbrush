@@ -463,10 +463,14 @@ def apply_preset(pack: Dict[str, Any]) -> Dict[str, Any]:
     # 路径漏了同一步，这里补上。函数放在 api_config 里（它 import 本模块，反向
     # import 只能在调用时做，模块加载期会循环）。
     clamped: List[str] = []
+    normalized: List[str] = []
     try:
-        from web.blueprints.api_config import _sync_clamped_brush
+        from web.blueprints.api_config import _sync_clamped_brush, _sync_normalized_brush
 
         clamped = _sync_clamped_brush(raw, cfg)
+        # 文本型参数同理：套餐里的 seeder="0"（= 不限制）会被校验器改成空串，
+        # 不回写就变成「文件写 0、页面显示不限制」，和上面数字字段是同一类问题
+        normalized = _sync_normalized_brush(raw, cfg)
     except Exception as e:  # noqa: BLE001
         logger.warning(f"套餐套用：越界值回写失败（按原值落盘）: {e}")
     atomic_write(raw)
@@ -484,6 +488,8 @@ def apply_preset(pack: Dict[str, Any]) -> Dict[str, Any]:
         "check_interval_applied": check_applied,
         # 被夹到边界的字段说明（如 brush_interval 1 → 5），前端拼在成功提示后面
         "clamped": clamped,
+        # 被校验器规范化过的文本参数（如 seeder 0 → 不限制），同样拼在提示后面
+        "normalized": normalized,
         "brush": _current_raw(PTBrushConfig()),
     }
 

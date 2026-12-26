@@ -101,7 +101,11 @@ export default defineComponent({
                 const clampNote = res.clamped && res.clamped.length
                     ? `；${res.clamped.join('、')} 超出允许范围，已按边界执行`
                     : '';
-                ElMessage.success(`已套用「${res.preset.name}」：${changed}（共 ${res.total} 项）${clampNote}`);
+                // 文本参数也会被规范化（如做种人数填 0 = 不限制，落盘为空值），一起说明
+                const normNote = res.normalized && res.normalized.length
+                    ? `；以下参数按规则规范化：${res.normalized.join('、')}`
+                    : '';
+                ElMessage.success(`已套用「${res.preset.name}」：${changed}（共 ${res.total} 项）${clampNote}${normNote}`);
                 await load();
                 if (previewVisible.value) previewVisible.value = false;
             } catch (e) {

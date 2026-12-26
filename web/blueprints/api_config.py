@@ -381,6 +381,43 @@ def _sync_clamped_brush(merged: dict, cfg_obj) -> List[str]:
     return notes
 
 
+# 文本型参数里会被校验器「规范化」的几项 + 界面名。
+# size/seeder/pubtime 会把「区间写反」对调、把「0」整段归成空值（= 不限制），
+# qb_category 空值回落 ptbrush，ratio_mode 非法值回落 download。
+_TEXT_SYNC_FIELDS = (
+    ("size", "种子体积范围"),
+    ("seeder", "做种人数范围"),
+    ("pubtime", "发布时间范围"),
+    ("qb_category", "qB 分类名"),
+    ("ratio_mode", "分享率口径"),
+)
+
+
+def _sync_normalized_brush(merged: dict, cfg_obj) -> List[str]:
+    """把「被校验器规范化过的文本参数」写回待落盘的 merged。
+
+    和 _sync_clamped_brush 同一类问题：保存接口落盘的是 merge 后的原始 dict，
+    校验器改写过的值不会回写，于是 config.toml 里留着 `seeder = "0"`、页面回读
+    却是「不限制」（0 在选种侧等于不限制）。用户照着文件核对时得到的是错的结论。
+    """
+    notes: List[str] = []
+    brush_merged = merged.get("brush")
+    brush_obj = getattr(cfg_obj, "brush", None)
+    if not isinstance(brush_merged, dict) or brush_obj is None:
+        return notes
+    for field, label in _TEXT_SYNC_FIELDS:
+        if field not in brush_merged:
+            continue
+        raw = brush_merged.get(field)
+        raw_text = "" if raw is None else str(raw).strip()
+        effective = str(getattr(brush_obj, field, "") or "").strip()
+        if raw_text == effective:
+            continue
+        notes.append(f"{label}「{raw_text or '空'}」→「{effective or '不限制'}」")
+        brush_merged[field] = effective
+    return notes
+
+
 def _error_details(exc: ValidationError) -> list:
     """把 pydantic 的校验错误压成能塞进 JSON 的形态。
 
@@ -494,6 +531,7 @@ def update_config():
         # 留着 1/0，页面回读却是 5/1，保存后的提示还照着 1/0 说「每 1 分钟即时生效」——
         # 用户拿文件、提示和实际行为三边对不上。这里把被夹住的数字写回 merged，三边一致。
         clamped = _sync_clamped_brush(merged, cfg_obj)
+        normalized = _sync_normalized_brush(merged, cfg_obj)
 
         atomic_write(merged)
         # 保种时间被改小时候先数一遍会命中多少颗，回给页面提示（下载器读不到就为 None）
@@ -521,6 +559,8 @@ def update_config():
             message = "已保存，配置将在下次任务周期自动生效（重启容器后全部生效）"
         if clamped:
             message += "。以下数值超出允许范围，已按边界执行：" + "、".join(clamped)
+        if normalized:
+            message += "。以下参数按规则规范化后保存：" + "、".join(normalized)
         return jsonify({
             "ok": True,
             "message": message,
