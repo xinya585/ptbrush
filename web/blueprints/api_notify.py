@@ -1,6 +1,6 @@
 """消息通知：渠道配置、试发与发送历史。
 
-页面 `/security` 的「通知」标签页对应这些接口：
+页面 `/notify`（顶部「系统」菜单 → 通知）对应这些接口：
 
   GET    /api/notify                    通知配置（渠道、事件、窗口、限流、静默）+ 元数据 + 最近记录
   PUT    /api/notify                    只改 [notify] 段，不碰 brush / sites / downloaders
@@ -15,6 +15,7 @@ from flask import Blueprint, jsonify, request
 from config.config import (
     validate_config_dict,
     NOTIFY_CHANNEL_META,
+    NOTIFY_CHANNEL_TYPES,
     NOTIFY_EVENTS,
     NotifyChannelConfig,
     NotifyConfig,
@@ -110,6 +111,27 @@ def update_notify():
         channel.params = {k: str(v) for k, v in (channel.params or {}).items()}
         channel.name = (channel.name or "").strip()[:40]
         channels.append(channel)
+
+    # 启用中的渠道必须把必填参数填齐再保存：以前只存不校验，页面上照样回
+    # 「通知已开启，共 N 个渠道生效」，可运行时每一条都会在 channels.send 里
+    # 因为「缺少参数」直接失败——用户看着是开着的，实际一条都收不到，
+    # 还要去翻发送记录里的失败原因才能发现。停用的渠道不校验（保存一半是常态）。
+    for idx, channel in enumerate(channels, 1):
+        if not channel.enabled:
+            continue
+        meta = NOTIFY_CHANNEL_TYPES.get(channel.type) or {}
+        missing = [
+            str(field.get("label") or field.get("key"))
+            for field in (meta.get("fields") or [])
+            if field.get("required")
+            and not str((channel.params or {}).get(field.get("key")) or "").strip()
+        ]
+        if missing:
+            label = channel.name or meta.get("label") or channel.type
+            return jsonify({
+                "error": f"第 {idx} 个渠道（{label}）还缺必填参数："
+                         f"{'、'.join(missing)}；填好再保存，或者先把它停用"
+            }), 400
 
     # 请求里没带哪个键，就沿用文件里的现值：避免「只改一处」的调用把其它项悄悄重置成默认值
     current = (read_raw().get("notify") or {})

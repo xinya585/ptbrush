@@ -209,6 +209,17 @@ export default defineComponent({
             return formatBytes(row[field] || 0) || '0 B';
         }
 
+        // 站点还没抓到图标时 /api/sites/icon 会回 404，img 就会露出浏览器的破图标。
+        // 抓不到就把这一格换成站点首字（和分享页、站点配置页一个做法），别留碎图。
+        function logoText(row) {
+            const raw = String((row && (row.name || row.domain)) || '?').trim();
+            return raw.slice(0, 1).toUpperCase() || '?';
+        }
+
+        function onLogoError(row) {
+            if (row) row.logoMiss = true;
+        }
+
         // 今日增量：站点没给账号数据时是 —，给了就是具体数值（0 也写成 0 B，别留空让人以为没数据）
         function todayText(row, field) {
             if (!row || !row.ok) return '—';
@@ -523,6 +534,8 @@ export default defineComponent({
             ratioText,
             bytesOrDash,
             todayText,
+            logoText,
+            onLogoError,
         };
     },
     template: `
@@ -594,7 +607,11 @@ export default defineComponent({
                 <el-table :data="brushSites" stripe size="small" class="brush-sites-table">
                     <el-table-column label="Logo" width="54" align="center">
                         <template #default="{ row }">
-                            <img class="site-logo" :src="row.icon" :alt="row.name" loading="lazy" />
+                            <span class="site-logo">
+                                <img v-if="!row.logoMiss" :src="row.icon" :alt="row.name" loading="lazy"
+                                     @error="onLogoError(row)" />
+                                <span v-else class="site-logo-fallback">{{ logoText(row) }}</span>
+                            </span>
                         </template>
                     </el-table-column>
                     <el-table-column label="站名" width="210">
@@ -642,7 +659,9 @@ export default defineComponent({
                 <div class="brush-mobile-list">
                     <div class="brush-mobile-item" v-for="row in brushSites" :key="'m-' + row.domain">
                         <div class="brush-mobile-head">
-                            <img :src="row.icon" :alt="row.name" loading="lazy" />
+                            <img v-if="!row.logoMiss" :src="row.icon" :alt="row.name" loading="lazy"
+                                 @error="onLogoError(row)" />
+                            <span v-else class="brush-mobile-logo-text">{{ logoText(row) }}</span>
                             <span class="brush-mobile-name">{{ row.name }}</span>
                         </div>
                         <div class="brush-mobile-grid">

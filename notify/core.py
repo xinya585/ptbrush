@@ -676,7 +676,7 @@ def _dispatch(cfg: NotifyConfig, proxy: Optional[dict], msg: NotifyMessage) -> T
         if msg.event not in RATE_LIMIT_BYPASS:
             logger.warning(
                 f"通知已达每小时上限 {cfg.max_per_hour} 条，本条丢弃：{msg.title}"
-                f"（可在「系统设置 → 通知」里调大上限）"
+                f"（可在顶部「系统」菜单 → 通知页里调大上限）"
             )
             _record(msg, [], skipped=f"超过每小时上限 {cfg.max_per_hour} 条，未发送")
             return False, False
@@ -721,7 +721,7 @@ def _sample_message(event: str = "test", title: str = "") -> NotifyMessage:
     return NotifyMessage(
         event=event if event in NOTIFY_EVENT_VALUES else "system",
         title=title or f"PTBrush 测试通知（{label}）",
-        fields={"来源": "系统设置 → 通知", "说明": "能收到这条，说明渠道参数可用"},
+        fields={"来源": "通知页 → 渠道测试", "说明": "能收到这条，说明渠道参数可用"},
         blocks=["这是一条测试消息，不会影响刷流任务", "真实通知会带上站点、种子数、删种原因等字段"],
         level="info",
         at=time.time(),
