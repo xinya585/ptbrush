@@ -3,7 +3,7 @@ import { ElMessage, ElMessageBox } from 'element-plus';
 import { api } from '../api.js';
 
 /**
- * 通知面板（挂在「系统设置 → 通知」标签页）。
+ * 通知面板（挂在「系统 → 通知」独立页）。
  *
  * 结构参考 MoviePilot 的通知页，但只留三件事：
  * 1. 渠道：类型 → 参数由后端 NOTIFY_CHANNEL_META 驱动，前端不写死任何平台的字段；

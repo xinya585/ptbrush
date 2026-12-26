@@ -2,26 +2,26 @@ import { defineComponent, ref, computed, onMounted } from 'vue';
 import { ElMessage, ElMessageBox } from 'element-plus';
 import { api } from '../api.js';
 import PasswordCard from '../components/PasswordCard.js';
-import NotifyPanel from '../components/NotifyPanel.js';
 
 /**
- * 系统设置页。
+ * 常规设置页（原「系统设置 → 常规设置」标签页，1.4.15 后独立成页）。
  *
- * 三块内容：
- * 1. Web 访问        —— 登录密码（PasswordCard 组件）
- * 2. 备份与恢复      —— 一键导出全部配置数据；换设备导入恢复
- * 3. 下载与更新节点  —— 安装包走哪个节点（CF / 海外），更新清单一律自动选最快
+ * 四块内容：
+ * 1. 全局代理        —— 站点打开「使用代理」后走的出口
+ * 2. Web 访问        —— 登录密码（PasswordCard 组件）
+ * 3. 备份与恢复      —— 一键导出全部配置数据；换设备导入恢复
+ * 4. 下载与更新节点  —— 安装包走哪个节点（CF / 海外），更新清单一律自动选最快
  *
- * CookieCloud 同步已迁到「站点配置」页；详单已迁到「参考数据」页。
+ * 「通知」独立成页（/notify），「日志」在同一个「系统」菜单下；
+ * CookieCloud 同步在「站点配置」页；详单在「参考数据」页。
  */
 
 export default defineComponent({
-    name: 'Security',
-    components: { PasswordCard, NotifyPanel },
+    name: 'Settings',
+    components: { PasswordCard },
     setup() {
         const loading = ref(false);
         const loginRequired = ref(false);
-        const tab = ref('settings');
 
         // ---- 全局代理 ----
         const proxyForm = ref({
@@ -313,7 +313,7 @@ export default defineComponent({
         });
 
         return {
-            tab, loading, loginRequired, load,
+            loading, loginRequired, load,
             proxyForm, proxySaving, proxyTesting, saveProxy, testProxy, proxyClearing, clearProxy,
             exporting, importing, importDone, backupInfo,
             exportBackup, pickBackup, restartApp,
@@ -326,12 +326,11 @@ export default defineComponent({
         <div class="sites-page" v-loading="loading">
             <div class="sites-header">
                 <div>
-                    <div class="sites-title">系统设置</div>
+                    <div class="sites-title">常规设置</div>
+                    <div class="sites-sub">全局代理、访问密码、备份与恢复、更新节点</div>
                 </div>
             </div>
 
-            <el-tabs v-model="tab" class="settings-tabs">
-                <el-tab-pane label="常规设置" name="settings">
                     <el-card shadow="hover" style="margin-bottom:16px;">
                         <template #header>
                             <div class="card-header-row">
@@ -499,12 +498,6 @@ export default defineComponent({
                     <div v-if="upd.has_update && upd.notes" class="upd-notes">{{ upd.notes }}</div>
                 </div>
             </el-card>
-                </el-tab-pane>
-
-                <el-tab-pane label="通知" name="notify">
-                    <NotifyPanel />
-                </el-tab-pane>
-            </el-tabs>
         </div>
     `,
 });

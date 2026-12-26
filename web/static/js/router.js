@@ -9,7 +9,8 @@ import Share from './views/Share.js';
 import Search from './views/Search.js';
 import Logs from './views/Logs.js';
 import Reference from './views/Reference.js';
-import Security from './views/Security.js';
+import Settings from './views/Settings.js';
+import Notify from './views/Notify.js';
 import Login from './views/Login.js';
 
 export const router = createRouter({
@@ -27,7 +28,11 @@ export const router = createRouter({
         { path: '/search', component: Search, meta: { title: '搜片' } },
         { path: '/reference', component: Reference, meta: { title: '参考数据' } },
         { path: '/logs', component: Logs, meta: { title: '日志' } },
-        { path: '/security', component: Security, meta: { title: '系统设置' } },
+        // 「系统」菜单下的三个独立页：常规设置 / 通知 / 日志
+        { path: '/settings', component: Settings, meta: { title: '常规设置' } },
+        { path: '/notify', component: Notify, meta: { title: '通知' } },
+        // 老的「系统设置」页已拆成两页，旧书签统一落到常规设置
+        { path: '/security', redirect: '/settings' },
         // 详单已从系统设置迁到「参考数据」，旧书签统一跳过去
         { path: '/verified', redirect: '/reference' },
         // 老链接和书签还指向 /config，统一落到刷流配置

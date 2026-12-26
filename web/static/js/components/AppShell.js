@@ -209,8 +209,12 @@ export default defineComponent({
                         <el-menu-item index="/share">参数广场</el-menu-item>
                         <el-menu-item index="/reference">参考数据</el-menu-item>
                     </el-sub-menu>
-                    <el-menu-item index="/logs">日志</el-menu-item>
-                    <el-menu-item index="/security">系统设置</el-menu-item>
+                    <el-sub-menu index="nav-sys" popper-class="app-nav-pop">
+                        <template #title>系统</template>
+                        <el-menu-item index="/settings">常规设置</el-menu-item>
+                        <el-menu-item index="/notify">通知</el-menu-item>
+                        <el-menu-item index="/logs">日志</el-menu-item>
+                    </el-sub-menu>
                 </el-menu>
                 <div v-if="isMobile" class="app-header-mobile">
                     <button class="app-nav-toggle" type="button" aria-label="打开导航" @click="menuOpen = true">
@@ -304,8 +308,9 @@ export default defineComponent({
                     <el-menu-item index="/share">参数广场</el-menu-item>
                     <el-menu-item index="/search">搜片</el-menu-item>
                     <el-menu-item index="/reference">参考数据</el-menu-item>
+                    <el-menu-item index="/settings">常规设置</el-menu-item>
+                    <el-menu-item index="/notify">通知</el-menu-item>
                     <el-menu-item index="/logs">日志</el-menu-item>
-                    <el-menu-item index="/security">系统设置</el-menu-item>
                 </el-menu>
             </el-drawer>
 

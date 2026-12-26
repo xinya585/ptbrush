@@ -579,7 +579,7 @@ export default defineComponent({
                 priority: Math.max(0, Math.min(999, Math.round(Number.isFinite(priorityRaw) ? priorityRaw : 5))),
                 cookie: d.cookie || '',
                 api_key: d.api_key || '',
-                // proxy 是站点开关：打开后走系统设置里的全局代理
+                // proxy 是站点开关：打开后走常规设置里的全局代理
                 proxy: !!d.proxy,
                 token: d.token || '',
                 // public 已从界面下线，不上报，保存时沿用配置文件里的原值
@@ -1561,7 +1561,7 @@ export default defineComponent({
                                                 <el-switch v-model="draft.proxy" size="small" />
                                                 <span class="sm-toggle-name">使用系统代理</span>
                                             </div>
-                                            <div class="sm-help">抓种、账号刷新与下载都走「系统设置 → 代理」的全局代理；没配置时直连。</div>
+                                        <div class="sm-help">抓种、账号刷新与下载都走「常规设置 → 代理」的全局代理；没配置时直连。</div>
                                         </div>
                                     </div>
                                     <div class="sm-f">
