@@ -79,6 +79,17 @@ def atomic_write(data: Dict[str, Any]) -> None:
     with _LOCK:
         with open(_TMP_PATH, "wb") as f:
             tomli_w.dump(data, f)
+        # 落盘前把刚写出的内容读回来验一遍：配置读不动就等于整个应用挂掉
+        # （鉴权、状态、所有接口都要读它），宁可不换文件也不能留下一份坏配置。
+        try:
+            with open(_TMP_PATH, "rb") as f:
+                tomllib.load(f)
+        except Exception as e:  # noqa: BLE001
+            try:
+                os.remove(_TMP_PATH)
+            except OSError:
+                pass
+            raise RuntimeError(f"配置序列化结果无法解析，已放弃本次写入：{e}") from e
         os.replace(_TMP_PATH, CONFIG_FILE_PATH)
 
 
