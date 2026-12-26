@@ -195,7 +195,7 @@ def run_daily_summary():
     elif result.get("reason"):
         msg = f"没有生成汇总：{result.get('reason')}"
     else:
-        msg = "汇总没有入队（通知总开关关闭，或没有渠道订阅「每日汇总」）"
+        msg = "汇总没有入队（通知总开关关闭、没有渠道订阅「每日汇总」，或今天已经报过）"
     return jsonify({"ok": bool(result.get("sent")), "message": msg, "result": result}), 200
 
 

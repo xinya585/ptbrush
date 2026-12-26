@@ -127,7 +127,7 @@ SCREEN_TASKS = [
         "id": "notify_daily_summary",
         "name": "每日汇总通知",
         "group": "维护",
-        "hint": "每天 09:05 推近 24 小时加种、删种与累计上传",
+        "hint": "每天 09:05 按站点推当日加种、删种与当日上传",
         "accent": "violet",
     },
 ]
