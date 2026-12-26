@@ -2544,6 +2544,36 @@ body {
 .brush-sites .today-up { color: #1f2937; font-weight: 600; }
 .brush-sites .today-dl { color: #909399; }
 
+/* 仪表盘「未识别」：认不出站点归属的种子单独一类，弱化但不藏起来 */
+.unrecognized-card .el-card__header { border-bottom: 1px solid rgba(230, 162, 60, 0.22); }
+.unrecognized-card .el-card__header span:first-child {
+    font-weight: 600;
+    color: #1f2937;
+    position: relative;
+    padding-left: 10px;
+}
+.unrecognized-card .el-card__header span:first-child::before {
+    content: "";
+    position: absolute;
+    left: 0;
+    top: 50%;
+    transform: translateY(-50%);
+    width: 3px;
+    height: 14px;
+    border-radius: 2px;
+    background: linear-gradient(180deg, #e6a23c, rgba(230, 162, 60, 0.55));
+}
+.unrecognized-hint {
+    margin: 0 0 10px;
+    font-size: 12px;
+    line-height: 1.6;
+    color: #909399;
+}
+.unrecognized-table { table-layout: fixed; }
+.unrecognized-table .num { font-variant-numeric: tabular-nums; color: #1f2937; }
+.unrecognized-table .unrecognized-name { font-size: 13px; color: #1f2937; }
+.unrecognized-card .brush-mobile-list { display: none; }
+
 /* 科技风底色：顶部两团淡蓝光 + 26px 细网格，卡片半透明浮在上面 */
 body {
     background-color: #eef3fb;
@@ -4476,6 +4506,17 @@ body {
     }
 
     .brush-mobile-list {
+        display: flex;
+        flex-direction: column;
+        gap: 10px;
+    }
+
+    /* 未识别那块同样换成卡片列表 */
+    .unrecognized-table {
+        display: none;
+    }
+
+    .unrecognized-card .brush-mobile-list {
         display: flex;
         flex-direction: column;
         gap: 10px;

@@ -59,6 +59,7 @@ def get_stats():
                 "total_active": 0,
                 "total_managed": 0,
                 "seed_volume": 0,
+                "unrecognized": None,
             })
 
         latest_status = QBStatus.select().order_by(QBStatus.created_time.desc()).first()
@@ -76,6 +77,8 @@ def get_stats():
         torrents_data = []
         # qB 连不上时这个值给 None，前端显示「—」，不要拿历史记录凑数
         total_managed = None
+        # 未识别（认不出站点归属）单独一类：不并进「管理种子」，也不进做种体积
+        unrecognized = None
         # 做种体积（字节）：本软件管理范围内「已下完 + 正在做种」的种子体积合计，
         # 就是刷流占着盘的那部分。和下面表格用的是同一次 qB 拉取，不额外发请求；
         # qB 连不上时同样给 None（前端显示「—」），别用 0 假装盘上没东西。
@@ -87,10 +90,13 @@ def get_stats():
             total_active = 0
             total_managed = 0
             seed_volume = 0
+            unrecognized = {"count": 0, "size": 0, "items": []}
             for qb in svc._qbs:
-                # 卡片显示的是「qB 分类里实际有多少个」，直接问 qB，不走库里补全那条路
-                total_managed += qb.count_torrents()
-                for t in qb.torrents:
+                # 「管理种子」只数认得出站点归属的；认不出的单独归到「未识别」一类，
+                # 两类加起来才是 qB 分类里的总数（以前卡片直接数分类总数，两种口径混在一起）
+                managed_rows = list(qb.torrents)
+                total_managed += len(managed_rows)
+                for t in managed_rows:
                     if int(t.upspeed or 0) > 0 or int(t.dlspeed or 0) > 0:
                         total_active += 1
                     _size = int(getattr(t, "size", 0) or getattr(t, "total_size", 0) or 0)
@@ -110,6 +116,14 @@ def get_stats():
                             "score": score_of.get((t.site, str(t.torrent_id)), 0),
                         }
                     )
+                # 认不出的明细是 QBittorrent 特有的，换成别的下载器实现时没有这项：
+                # 取不到就当没有，不能让一个属性把整个实时口径打成「—」
+                for item in getattr(qb, "unrecognized", None) or ():
+                    unrecognized["count"] += 1
+                    unrecognized["size"] += int(item.get("size") or 0)
+                    unrecognized["items"].append(item)
+            unrecognized["items"].sort(key=lambda x: int(x.get("size") or 0), reverse=True)
+            unrecognized["items"] = unrecognized["items"][:50]
             torrents_data.sort(
                 key=lambda x: (
                     datetime.strptime(x["free_end_time"], "%Y-%m-%d %H:%M:%S") <= now if x["free_end_time"] else True,
@@ -129,6 +143,8 @@ def get_stats():
             seed_volume = None
             # 管理种子数也是逐台累加的：半截数字会被当成准确值显示，同样作废成「—」
             total_managed = None
+            # 未识别同理：拿不到实时分类就不显示这一类，别用库里的老记录冒充
+            unrecognized = None
             brushed = list(Torrent.select().where(Torrent.brushed == True))
             brushed.sort(key=lambda t: (t.free_end_time <= now, t.free_end_time))
             brushed = brushed[:20]
@@ -179,6 +195,7 @@ def get_stats():
                 "total_active": total_active,
                 "total_managed": total_managed,
                 "seed_volume": seed_volume,
+                "unrecognized": unrecognized,
             }
         )
     except Exception as e:

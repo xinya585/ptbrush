@@ -162,10 +162,35 @@ class QBittorrent:
 
     @property
     def torrents(self) -> List[QBitorrentTorrent]:
+        """本软件管得着的种子（能按 hash 或名字认出站点归属）。"""
+        return self._scan()[0]
+
+    @property
+    def unrecognized(self) -> List[dict]:
+        """分类里认不出站点归属的种子，单独归到「未识别」一类。
+
+        这些种子在 qB 的刷流分类里、确实占着盘，但库里既没有 hash 映射、名字也和候选池
+        对不上（例如加种成功后被重启打断），所以不计入做种体积、也不会被自动删种。
+        以前它们被直接跳过、界面上完全看不到；现在单独列出来，至少能看见、能手动处理。
+        `site_hint` 是 qB 标签（本软件加种时会写站点名），只作参考，没有建立归属关系。
+        """
+        return self._scan()[1]
+
+    def _scan(self):
+        """拉一次分类里的种子，返回 (认得出的条目, 认不出的原始信息)，5 秒内复用同一份。
+
+        仪表盘一次要「管理种子数 + 做种体积 + 种子列表 + 未识别」，共用一个入口就别重复请求 qB。
+        """
+        cache = getattr(self, "_scan_cache", None)
+        now_sec = datetime.now().timestamp()
+        if cache and now_sec - cache[0] < 5:
+            return cache[1], cache[2]
+
         # return []
         infos = [i for i in self.qb.torrents_info(category=self.category).data if i.get('hash')]
         if not infos:
-            return []
+            self._scan_cache = (now_sec, [], [])
+            return [], []
 
         # 主索引：infohash → 持久映射表。加种成功后会把 hash + 站点 + 免费截止时间记进 seedmeta，
         # 种子名保持站点原名，转种到别的站时文件名不会被 __meta 后缀污染。
@@ -192,6 +217,9 @@ class QBittorrent:
             logger.warning(f"按名字读取种子记录失败: {e}")
 
         result = []
+        # 认不出站点归属的种子（没有 hash 映射、名字也对不上候选池）：不进管理范围，
+        # 但要单独列进「未识别」，否则它们永远不露面、只剩下载器里能看到
+        unmatched = []
         # 老种子（名字里还带 __meta）反向补 hash：解析出站点/ID 后把 qB 的 hash 写回库，
         # 之后它们也走 hash 关联，名字以后怎么变都不影响识别。幂等，重复请求只是重复写同值。
         backfill = []
@@ -219,7 +247,25 @@ class QBittorrent:
                 else:
                     fallback = _match_row_by_name(by_name, i.get('tags'), raw_name)
                     if fallback is None:
-                        # 既没有 hash 记录、名字也不是本软件加的，跳过，别让整张表抛异常
+                        # 既没有 hash 记录、名字也不是本软件加的：跳过管理，但记进「未识别」
+                        unmatched.append({
+                            "hash": i.get('hash') or '',
+                            "name": (raw_name or '').split('__meta.')[0],
+                            "size": int(i.get('size') or 0),
+                            "state": i.get('state') or '',
+                            "tags": i.get('tags') or '',
+                            "site_hint": ((i.get('tags') or '').split(',')[0] or '').strip(),
+                            "added_on": int(i.get('added_on') or 0),
+                            "seeding_time": max(
+                                int(i.get('seeding_time') or 0),
+                                (now_ts - int(i.get('completion_on') or 0))
+                                if int(i.get('completion_on') or 0) > 0 else 0,
+                            ),
+                            "progress": float(i.get('progress') or 0),
+                            "ratio": float(i.get('ratio') or 0),
+                            "up_total": int(i.get('uploaded') or 0),
+                            "dl_total": int(i.get('downloaded') or 0),
+                        })
                         continue
                     site = fallback.site
                     torrent_id = fallback.torrent_id
@@ -298,7 +344,10 @@ class QBittorrent:
                     logger.info(f"已为 {written} 颗种子补记 hash 映射")
             except Exception as e:  # noqa: BLE001
                 logger.warning(f"补记种子 hash 映射失败: {e}")
-        return result
+        self._scan_cache = (now_sec, result, unmatched)
+        if unmatched:
+            logger.debug(f"分类 {self.category} 里有 {len(unmatched)} 颗种子认不出站点归属（见「未识别」）")
+        return result, unmatched
 
 
 

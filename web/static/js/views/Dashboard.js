@@ -19,6 +19,8 @@ export default defineComponent({
         const managedCount = ref(null);
         // 做种体积（字节）：qB 连不上时为 null，卡片显示「—」
         const seedVolume = ref(null);
+        // 未识别（认不出站点归属的种子）：{ count, size, items } | null
+        const unrecognized = ref(null);
         const statsConfigured = ref(true);
         const statsStale = ref(false);
         const health = ref({ ok: true, missing: [] });
@@ -33,6 +35,9 @@ export default defineComponent({
                 totalActive.value = data.total_active;
                 managedCount.value = typeof data.total_managed === 'number' ? data.total_managed : null;
                 seedVolume.value = typeof data.seed_volume === 'number' ? data.seed_volume : null;
+                unrecognized.value = data.unrecognized && typeof data.unrecognized === 'object'
+                    ? data.unrecognized
+                    : null;
             } catch (e) {
                 console.error('加载统计数据出错:', e);
             }
@@ -46,6 +51,7 @@ export default defineComponent({
             {
                 label: '管理种子',
                 unit: '个',
+                tip: '认得出站点归属的种子数（不计入未识别）。认不出的种子单独列在下面的「未识别」一类里，两类加起来才是下载器刷流分类里的总数。',
                 val: managedCount.value === null || managedCount.value === undefined
                     ? '—'
                     : String(managedCount.value),
@@ -61,6 +67,61 @@ export default defineComponent({
             },
             { label: '剩余空间', unit: 'GiB', val: formatGiB(stats.free_space) },
         ]);
+
+        // ---- 未识别这一类（认不出站点归属的种子）：单独一块，不混进管理种子 ----
+        const STATE_TEXT = {
+            stalledUP: '做种中',
+            forcedUP: '强制做种',
+            queuedUP: '排队做种',
+            checkingUP: '校验中',
+            uploading: '上传中',
+            pausedUP: '已暂停',
+            stalledDL: '下载停滞',
+            downloading: '下载中',
+            queuedDL: '排队下载',
+            checkingDL: '校验中',
+            metaDL: '取元数据',
+            forcedDL: '强制下载',
+            error: '出错',
+            missingFiles: '文件缺失',
+            moving: '移动中',
+        };
+
+        function stateText(state) {
+            return STATE_TEXT[state] || (state || '未知');
+        }
+
+        // 加种时间用短格式：今年不带年份
+        function shortTs(epochSec) {
+            const n = Number(epochSec);
+            if (!n || n <= 0) return '—';
+            const d = new Date(n * 1000);
+            if (isNaN(d.getTime())) return '—';
+            const mm = String(d.getMonth() + 1).padStart(2, '0');
+            const dd = String(d.getDate()).padStart(2, '0');
+            const hh = String(d.getHours()).padStart(2, '0');
+            const mi = String(d.getMinutes()).padStart(2, '0');
+            const prefix = d.getFullYear() === new Date().getFullYear() ? '' : d.getFullYear() + '-';
+            return prefix + mm + '-' + dd + ' ' + hh + ':' + mi;
+        }
+
+        const unrecognizedView = computed(() => {
+            const u = unrecognized.value;
+            if (!u || !u.count) return null;
+            return {
+                count: u.count,
+                sizeText: formatGiB(u.size || 0),
+                items: (u.items || []).map((it) => ({
+                    hash: it.hash,
+                    name: it.name || '(无名字)',
+                    siteHint: it.site_hint || '—',
+                    sizeText: formatBytes(it.size || 0),
+                    stateText: stateText(it.state),
+                    addedText: shortTs(it.added_on),
+                    ratio: Number(it.ratio || 0),
+                })),
+            };
+        });
 
         // ---- 免费期监控：剩余多久、是否已结束 ----
         function parseFreeTime(str) {
@@ -548,6 +609,8 @@ export default defineComponent({
             todayText,
             logoText,
             onLogoError,
+            unrecognized,
+            unrecognizedView,
         };
     },
     template: `
@@ -691,6 +754,54 @@ export default defineComponent({
                     </div>
                     <div v-if="!brushSites.length" style="color:#909399;font-size:12px;">
                         没有参与刷流的站点（全部站点参与时这里会列出所有启用的站点）
+                    </div>
+                </div>
+            </el-card>
+
+            <el-card v-if="unrecognizedView" class="mt-4 unrecognized-card" shadow="hover" style="margin-top:16px;">
+                <template #header>
+                    <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;">
+                        <span>未识别</span>
+                        <span style="color:#909399;font-size:12px;">
+                            {{ unrecognizedView.count }} 颗 · {{ unrecognizedView.sizeText }} GiB ｜ 不计入做种体积，也不参与自动删种
+                        </span>
+                    </div>
+                </template>
+                <div class="unrecognized-hint">
+                    这些种子在下载器的刷流分类里，但库里没有它们的站点归属（例如加种成功后正好重启，或种子被改过名），
+                    所以既不算「管理种子」、也不进做种体积。标签列是加种时写进下载器的站点名，仅供参考；
+                    要收回管理，到下载器里确认后手动删掉或重新加种即可。
+                </div>
+                <el-table :data="unrecognizedView.items" size="small" stripe max-height="320" class="unrecognized-table">
+                    <el-table-column label="种子名" min-width="300" show-overflow-tooltip>
+                        <template #default="{ row }"><span class="unrecognized-name">{{ row.name }}</span></template>
+                    </el-table-column>
+                    <el-table-column label="标签" width="110" prop="siteHint" />
+                    <el-table-column label="体积" width="110" align="right">
+                        <template #default="{ row }"><span class="num">{{ row.sizeText }}</span></template>
+                    </el-table-column>
+                    <el-table-column label="状态" width="96">
+                        <template #default="{ row }">{{ row.stateText }}</template>
+                    </el-table-column>
+                    <el-table-column label="加种时间" width="124">
+                        <template #default="{ row }"><span class="num">{{ row.addedText }}</span></template>
+                    </el-table-column>
+                    <el-table-column label="分享率" width="88" align="right">
+                        <template #default="{ row }"><span class="num">{{ row.ratio.toFixed(2) }}</span></template>
+                    </el-table-column>
+                </el-table>
+                <div class="brush-mobile-list">
+                    <div class="brush-mobile-item" v-for="row in unrecognizedView.items" :key="'u-' + row.hash">
+                        <div class="brush-mobile-head">
+                            <span class="brush-mobile-name">{{ row.name }}</span>
+                        </div>
+                        <div class="brush-mobile-grid">
+                            <div class="brush-mobile-kv"><span>标签</span><span>{{ row.siteHint }}</span></div>
+                            <div class="brush-mobile-kv"><span>体积</span><span>{{ row.sizeText }}</span></div>
+                            <div class="brush-mobile-kv"><span>状态</span><span>{{ row.stateText }}</span></div>
+                            <div class="brush-mobile-kv"><span>加种时间</span><span>{{ row.addedText }}</span></div>
+                            <div class="brush-mobile-kv"><span>分享率</span><span>{{ row.ratio.toFixed(2) }}</span></div>
+                        </div>
                     </div>
                 </div>
             </el-card>
