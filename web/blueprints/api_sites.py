@@ -471,10 +471,17 @@ def sites_overview():
         row["icon"] = _icon_url(row.get("domain", ""))
         row["cooldown"] = int(throttle.cooldown_left(row.get("domain", "")))
         snap = snapshots.get(row.get("domain", "")) or {}
-        # 快照里有流量就用快照（口径统一）；快照没有流量（零流量成功快照、或失败快照
-        # 记的 0）时回落实时抓到的值，但实时值是站点页面原文，要按界面口径重排一次
-        row["uploaded"] = human_bytes(snap.get("upload")) if snap.get("upload") else site_store_db.size_text(row.get("uploaded", ""))
-        row["downloaded"] = human_bytes(snap.get("download")) if snap.get("download") else site_store_db.size_text(row.get("downloaded", ""))
+        # 快照抓成功就用快照，哪怕流量是 0：零流量（新号、纯下载站）是**已知的 0**，
+        # 以前按真值判断，0 会被当成「没有数据」回落实时抓取，于是同一站点在仪表盘
+        # 显示「—」、在站点页却显示「0 B」。只有快照缺失或抓取失败（ok=False）才回落，
+        # 而实时值是站点页面原文（"99.312 TB"），要按界面口径重排一次。
+        if snap.get("ok"):
+            row["uploaded"] = human_bytes(snap.get("upload"))
+            row["downloaded"] = human_bytes(snap.get("download"))
+        else:
+            # 回落值也可能什么都没有（实时抓取同样失败）：给个「—」，别留空格子
+            row["uploaded"] = site_store_db.size_text(row.get("uploaded", "")) or "—"
+            row["downloaded"] = site_store_db.size_text(row.get("downloaded", "")) or "—"
     return jsonify({"sites": rows})
 
 
