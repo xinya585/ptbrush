@@ -390,10 +390,14 @@ export default defineComponent({
             }
         }
 
-        function openEdit(site) {            menuKey.value = '';
+        function openEdit(site) {
+            menuKey.value = '';
             oldDomain.value = site.domain || '';
             pmIconFail.value = false;
             rssNoteOpen.value = false;
+            // 说明展开状态、上一次的凭据报错都不跨站点残留
+            helpOpen.value = false;
+            secretError.value = '';
             const aliases = downloaders.value.map(d => d.alias);
             const bound = (site.downloader || '').trim();
             draft.value = {
@@ -449,6 +453,8 @@ export default defineComponent({
             apiTab.value = 'cookie';
             limitPanel.value = false;
             rssNoteOpen.value = false;
+            helpOpen.value = false;
+            secretError.value = '';
             modal.value = true;
         }
 
@@ -507,16 +513,20 @@ export default defineComponent({
         // 凭据按需取：列表接口只给「有没有」，编辑框打开（或点「查看」）时才拿明文
         const secretBusy = ref(false);
         const secretError = ref('');
+        // 请求序号：连续打开两个站时，先发的请求晚回来不能写进后开的那个站
+        // （否则会出现 A 站的 Cookie 被填进 B 站编辑框、一保存就把 B 站凭据改掉）
+        let secretSeq = 0;
 
         async function loadSecret(site, force) {
             const key = (site && (site.domain || site.name)) || '';
             if (!key || !draft.value) return;
+            const seq = ++secretSeq;
             secretBusy.value = true;
             secretError.value = '';
             try {
                 const res = await api.get(`/api/sites/${encodeURIComponent(key)}/secret`);
                 const d = draft.value;
-                if (!d) return;
+                if (seq !== secretSeq || !d) return;
                 // 打开弹窗是后台悄悄加载：用户已经开始输入时不要覆盖；
                 // 点「查看」是显式要看，按服务端值刷一遍
                 if (force || !(d.cookie || '').trim()) d.cookie = (res && res.cookie) || '';
@@ -527,9 +537,10 @@ export default defineComponent({
                     if (force || !(d.headers || []).length) d.headers = loaded;
                 }
             } catch (e) {
+                if (seq !== secretSeq) return;
                 secretError.value = e.message || '凭据加载失败，可以点「查看」重试';
             } finally {
-                secretBusy.value = false;
+                if (seq === secretSeq) secretBusy.value = false;
             }
         }
 
