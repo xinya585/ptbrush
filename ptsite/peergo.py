@@ -216,13 +216,38 @@ class PeerGoSpider(BaseSiteSpider):
 
     @staticmethod
     def _int(value: Any) -> int:
-        """接口计数/体积可能给成 "1,234" 或 "1.5 GB"，别让 int() 把整页抓种炸掉。"""
+        """接口计数可能给成 "1,234"；解析不了给 0，别让 int() 把整页抓种炸掉。"""
         if isinstance(value, (int, float)):
             return int(value)
         text = str(value or "").strip().replace(",", "")
         try:
             return int(float(text))
         except (TypeError, ValueError):
+            return 0
+
+    @classmethod
+    def _size_bytes(cls, value: Any) -> int:
+        """体积字段：接口正常给字节数；万一给成 "1.5 GB" 这类带单位的文本也要认出来。
+
+        以前体积和计数共用 _int()，文本写法解析失败就静默变成 0：种子体积 0 会
+        被体积闸当成「0 字节」放行、又被站点体积配额统计成不占空间，界面上还
+        显示 0 B，看不出是解析失败。这里带单位的交给 store.parse_bytes（1024 进制，
+        与 NexusPHP / RSS 同口径），认不出来仍然是 0。
+        """
+        if isinstance(value, (int, float)):
+            return max(0, int(value))
+        text = str(value or "").strip()
+        if not text:
+            return 0
+        try:
+            return max(0, int(float(text.replace(",", ""))))
+        except (TypeError, ValueError):
+            pass
+        try:
+            from ptsite.store import parse_bytes
+
+            return max(0, int(parse_bytes(text) or 0))
+        except Exception:  # noqa: BLE001 - 兜底解析失败不拖垮抓种
             return 0
 
     def _to_torrent(self, item: Dict[str, Any], promotion: str) -> Torrent:
@@ -235,7 +260,7 @@ class PeerGoSpider(BaseSiteSpider):
             created_time=published or datetime.now(),
             pub_time=published,
             free_end_time=self._free_end_time(item, promotion),
-            size=self._int(item.get("size") or item.get("size_bytes")),
+            size=self._size_bytes(item.get("size") or item.get("size_bytes")),
             site=self.site_name,
             promotion=promotion,
             hit_and_run=bool(item.get("hit_and_run") or item.get("hr") or False),
@@ -294,7 +319,7 @@ class PeerGoSpider(BaseSiteSpider):
                 text = f"{item.get('title') or item.get('name') or ''} {item.get('subtitle') or ''}".lower()
                 if kw not in text:
                     continue
-                size = self._int(item.get("size") or item.get("size_bytes"))
+                size = self._size_bytes(item.get("size") or item.get("size_bytes"))
                 results.append({
                     "id": item.get("id"),
                     "name": item.get("title") or item.get("name") or "",
