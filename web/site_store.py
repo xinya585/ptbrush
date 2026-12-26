@@ -97,15 +97,20 @@ def build_site(payload: Dict[str, Any], base: Optional[Dict[str, Any]] = None) -
     old_name = str((base or {}).get("name") or "")
     new_name = str(merged.get("name") or "")
     if src not in ("library", "user"):
-        src = base_src if base_src in ("library", "user") else ""
-        if base and old_name and new_name and new_name != old_name and src != "library":
+        if base and old_name and new_name and new_name != old_name:
+            # 名字变了就是用户改的：不管老标记是 library 还是不标，都得转 user，
+            # 否则下一次站点库同步会把用户刚改的名字默默改回去（页面上的「跟随站点库」
+            # 也还在，让人以为是自己没保存成功）。以前只在老标记不是 library 时才转，
+            # 于是「跟随库的站被改名」恰好是唯一漏掉的那种，靠前端 @input 打标记兜着。
+            # 「用库名」按钮会显式带 name_source=library，走不到这里。
             src = "user"
-        if not src:
+        elif base_src in ("library", "user"):
+            src = base_src
+        elif not base and new_name:
             # 新建站：名字就是库里的中文名（或库没收录这个站）→ 标 library，以后跟库走；
             # 自己起了个和库不一样的名字 → 标 user，库更新不覆盖
-            if not base and new_name:
-                lib = _library_site_name(merged.get("domain") or merged.get("base_url") or "")
-                src = "library" if (not lib or new_name == lib) else "user"
+            lib = _library_site_name(merged.get("domain") or merged.get("base_url") or "")
+            src = "library" if (not lib or new_name == lib) else "user"
     merged["name_source"] = src
 
     # 掩码 / 空值的敏感字段沿用原值
