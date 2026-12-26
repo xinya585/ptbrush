@@ -254,6 +254,8 @@ class NexusPhpSpider(BaseSiteSpider):
             opt_number(opts.get("default_free_hours", 24), 24, "default_free_hours", self.site_name),
         )
         self.download_url_template = opts.get("download_url_template") or ""
+        # 站点把链接协议写错时（如彩虹岛的 httpss://），只提醒一次，别每颗种子刷一行
+        self._bad_scheme_logged = False
         self.free_texts = list(opts.get("free_texts") or ["免费", "限时免费", "促销", "２Ｘ免费", "2X免费"])
         # HR 判定位置：list=按列表页标记（默认）；detail=列表页没有标记，逐条查详情页
         # 彩虹岛（ptchdbits）属于后者，列表页连 hitandrun 类名都没有，只有详情页写 H&R: Nday
@@ -1471,17 +1473,58 @@ class NexusPhpSpider(BaseSiteSpider):
         results.sort(key=lambda x: x["seeders"], reverse=True)
         return results[:limit]
 
+    # 链接里「冒号前的协议」：正常是 http / https，站点写错时可能是 httpss / htps 等
+    _SCHEME_RE = re.compile(r"^[a-zA-Z][a-zA-Z0-9+.\-]*://")
+
+    def _fix_link_scheme(self, url: str) -> str:
+        """把站点页面里写坏的协议前缀修回来，别原样丢给 requests。
+
+        彩虹岛的详情页把 download.php 链接写成 `httpss://ptchdbits.co/...`（站点自己
+        多了个 s）。urljoin 认得出它是「绝对地址」于是原样返回，requests 拿到就抛
+        InvalidSchema，重试三次后报「下载种子失败」——详情页明明挂着下载链接，却一颗
+        也加不上；又因为链接非空，不会退回按 base_url 拼的兜底写法，等于整条路堵死。
+
+        这里只做协议归一：`https` 原样返回；`http` 跟 base_url 看齐（base 是 https 就
+        升级成 https）；其它写法一律按 base_url 的协议重建。认不出的（javascript: 之类）
+        原样返回，交给调用方判空。
+        """
+        u = (url or "").strip()
+        if not u or not self._SCHEME_RE.match(u):
+            return u
+        low = u.lower()
+        if low.startswith("https://"):
+            return u
+        try:
+            base_scheme = (urlsplit(self.base_url).scheme or "https").lower()
+        except ValueError:
+            base_scheme = "https"
+        if base_scheme not in ("http", "https"):
+            base_scheme = "https"
+        if low.startswith("http://"):
+            if base_scheme == "http":
+                return u
+            fixed = "https://" + u[7:]
+        else:
+            fixed = f"{base_scheme}://" + u.split("://", 1)[1]
+            if not self._bad_scheme_logged:
+                self._bad_scheme_logged = True
+                logger.warning(
+                    f"[{self.site_name}] 站点页面里的下载链接协议写错了（{u[:20]}…），"
+                    f"按 {base_scheme} 修正后使用"
+                )
+        return fixed
+
     def parse_torrent_link(self, torrent_id: str) -> str:
         # RSS 模式：条目里自带带 passkey 的直链，直接用它，别再拼 download.php 撞 404
         cached = self._link_cache.get(str(torrent_id))
         if cached:
-            return cached
+            return self._fix_link_scheme(cached)
         if self.download_url_template:
-            return self.download_url_template.format(
+            return self._fix_link_scheme(self.download_url_template.format(
                 base_url=self.base_url,
                 id=torrent_id,
                 passkey=self.options.get("passkey", ""),
-            )
+            ))
         # TTG 走 /dl/<id>/<token>、天空走带 sign 的 download.php，凭空拼 download.php?id=
         # 会被站点当 404（点下载就回「下载到的内容是空的」）。详情页里其实带着完整链接，
         # 先取一次真实链接，取不到再退回老写法。
@@ -1556,7 +1599,7 @@ class NexusPhpSpider(BaseSiteSpider):
                 if not self._link_is_tid(url, tid):
                     continue
                 if "/dl/" in url or "sign=" in url or "passkey=" in url:
-                    return urljoin(self.base_url + "/", url)
+                    return self._fix_link_scheme(urljoin(self.base_url + "/", url))
         # 第二轮：部分站（樱花这类）用 download.php?downhash=<jwt> 做鉴权，链接里没有
         # 字面的 id=，而裸 download.php?id= 会被站点直接跳登录页，所以带 token 的要先认。
         # 但这一轮同样必须核对 id：载荷能解出种子 id 的，只认对得上的那条；解不出来时
@@ -1569,10 +1612,10 @@ class NexusPhpSpider(BaseSiteSpider):
         if downhash_links:
             matched = [u for u in downhash_links if self._downhash_tid(u) == tid]
             if matched:
-                return urljoin(self.base_url + "/", matched[0])
+                return self._fix_link_scheme(urljoin(self.base_url + "/", matched[0]))
             readable = [u for u in downhash_links if self._downhash_tid(u)]
             if not readable and len(downhash_links) == 1:
-                return urljoin(self.base_url + "/", downhash_links[0])
+                return self._fix_link_scheme(urljoin(self.base_url + "/", downhash_links[0]))
             logger.info(
                 f"[{self.site_name}] 种子 {tid} 详情页有 {len(downhash_links)} 条 downhash 链接"
                 "但都对不上这个种子，不猜，改用带 id 的下载链接"
@@ -1582,5 +1625,5 @@ class NexusPhpSpider(BaseSiteSpider):
             for m in pattern.finditer(text):
                 url = html.unescape(m.group(1)).strip()
                 if self._link_is_tid(url, tid):
-                    return urljoin(self.base_url + "/", url)
+                    return self._fix_link_scheme(urljoin(self.base_url + "/", url))
         return ""
