@@ -30,7 +30,7 @@ from flask import Blueprint, jsonify, request
 
 from config.config import BrushConfig, PTBrushConfig, bare_host, site_domain_of
 from web.auth import login_required
-from web.preset_config import GROUPS, MERGED_KEYS, SHARE_KEYS, apply_preset, preview_preset
+from web.preset_config import SHARE_KEYS, apply_preset, preview_preset
 from web.presets import (
     CUSTOM_SLOT_COUNT,
     export_custom_preset,
@@ -273,7 +273,7 @@ def _clean_site(raw: Any) -> str:
 def _with_quota_row(result: Dict[str, Any], brush: Dict[str, Any], config: PTBrushConfig) -> Dict[str, Any]:
     """站点体积配额在预览里补一行，免得悄悄改了。
 
-    1.4.11 起 site_quota 进了 GROUPS，preview_preset 已经会算这一行，
+    1.4.11 起 site_quota 已进预设字段表，preview_preset 已经会算这一行，
     这里只在结果里没有它的时候补（apply_preset 返回的是统计值，没有 items）。
     """
     if "site_quota" not in brush:
@@ -294,7 +294,7 @@ def _with_quota_row(result: Dict[str, Any], brush: Dict[str, Any], config: PTBru
         )
         result["changed"] = len(result["items"])
     # else：apply_preset 返回的是统计值（没有 items），而它的 changed 来自
-    # preview_preset —— GROUPS 自 1.4.11 起已含 site_quota，这一行早就被算进去了。
+    # preview_preset —— 预设字段表自 1.4.11 起已含 site_quota，这一行早就被算进去了。
     # 以前这里再加 1，套用套餐时「本次改动 N 项」会凭空多一项：
     # 实际只改了站点体积配额，提示却说改了 2 项。
     return result

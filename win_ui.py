@@ -123,10 +123,8 @@ _WM_KEYDOWN = 0x0100
 _WM_MOUSEMOVE = 0x0200
 _WM_LBUTTONDOWN = 0x0201
 _WM_LBUTTONUP = 0x0202
-_WM_SYSCOMMAND = 0x0112
 _WM_NCLBUTTONDOWN = 0x00A1
 _WM_SETICON = 0x0080
-_WM_GETMINMAXINFO = 0x0024
 
 _SW_SHOW = 5
 _SW_MINIMIZE = 6
@@ -136,7 +134,6 @@ _IDC_ARROW = 32512
 
 _DT_LEFT = 0x00000000
 _DT_CENTER = 0x00000001
-_DT_RIGHT = 0x00000002
 _DT_VCENTER = 0x00000004
 _DT_SINGLELINE = 0x00000020
 _DT_WORDBREAK = 0x00000010
@@ -462,7 +459,6 @@ class SkinnedWindow:
                        glow=_mix(_PURPLE, _BG_TOP, 0.3), glow_radius=2)
 
     def _paint_progress(self, hdc, w, pad, y, inner_w):
-        label_h = 14
         self._text(hdc, "正在下载更新包" if self.state != "done" else "更新包已下载",
                    pad, y, self._f("plabel", 11, 600), _TEXT_LABEL)
         pct_txt = str(int(round(max(0.0, min(100.0, self.pct)))))

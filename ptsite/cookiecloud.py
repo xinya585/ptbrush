@@ -261,31 +261,6 @@ def host_of(url: str) -> str:
         return ""
 
 
-def cookie_string(cookies: List[Dict[str, Any]], now: Optional[float] = None) -> str:
-    """把 CookieCloud 的 cookie 数组拼成 requests 用的 `k=v; k=v` 字符串。
-
-    过期的、已删除的（value 为空且 session 已过）跳过。
-    """
-    now = time.time() if now is None else now
-    parts = []
-    for c in cookies or []:
-        name = (c.get("name") or "").strip()
-        if not name:
-            continue
-        value = c.get("value")
-        if value is None:
-            continue
-        exp = c.get("expirationDate") or c.get("expires")
-        if exp:
-            try:
-                if float(exp) <= now:
-                    continue
-            except (TypeError, ValueError):
-                pass
-        parts.append(f"{name}={value}")
-    return "; ".join(parts)
-
-
 def cookie_domains(data: Dict[str, Any]) -> Dict[str, List[Dict[str, Any]]]:
     """取 cookie_data，顺手兼容个别版本把 cookie 直接放顶层的情况。"""
     cookie_data = data.get("cookie_data")

@@ -15,7 +15,7 @@ Gazelle 站点适配器（DIC Music / 海豚 这类基于 Gazelle 的音乐站�
 import html
 import re
 from datetime import datetime, timedelta
-from typing import Any, Dict, Generator, List, Optional
+from typing import Dict, Generator, List, Optional
 
 from loguru import logger
 

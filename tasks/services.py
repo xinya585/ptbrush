@@ -1854,7 +1854,7 @@ class QBTorrentService():
         （唯一键冲突 / 等锁超时 / 字段异常）不该让后面的种子和整台下载器都跳过——
         否则那 5 分钟里所有删除规则都拿不到数据，表现成「完全不删种」，而且每轮重复。
         """
-        logger.info(f"开始抓取QB中种子状态")
+        logger.info("开始抓取QB中种子状态")
         count = 0
         failed = 0
         answered = 0
@@ -4831,7 +4831,7 @@ class BrushService():
         """
         刷流入口,返回添加种子的个数
         """
-        logger.info(f"刷流任务开始...")
+        logger.info("刷流任务开始...")
         # 保种总量快照：每轮刷流重新测一次，供诊断卡显示「已用 / 上限」；
         # 本轮没设上限就清空，避免上一轮的旧数字挂在这轮的诊断里。
         self._seed_volume_snapshot = None

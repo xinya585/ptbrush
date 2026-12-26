@@ -592,9 +592,6 @@ def _cache_file(size: str, path: str):
     return _poster_cache_dir() / f"{digest}.img"
 
 
-_POSTER_MAGIC = (b"\xff\xd8", b"\x89PNG", b"RIFF", b"GIF8", b"BM")
-
-
 @api_search_bp.route("/api/search/poster", methods=["GET"])
 @login_required
 def search_poster():

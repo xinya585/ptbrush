@@ -17,7 +17,6 @@ Surge/Clash 风格的 `DOMAIN-SUFFIX` 清单判断哪些域名属于 PT 站，
 """
 import json
 import time
-from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 import requests

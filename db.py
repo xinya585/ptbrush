@@ -9,7 +9,6 @@
 
 # here put the import lib
 from datetime import datetime, timedelta
-from pathlib import Path
 import peewee
 from loguru import logger
 from paths import data_dir

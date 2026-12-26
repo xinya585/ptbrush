@@ -12,17 +12,11 @@ from config.config import parse_time_ranges
 
 
 SizeUnit = Literal["B", "KiB", "MiB", "GiB", "TiB"]
-SpeedUnit = Literal["B/s", "KiB/s", "MiB/s", "GiB/s"]
 
 
 class SizeWithUnit(BaseModel):
     value: float = Field(ge=0)
     unit: SizeUnit
-
-
-class SpeedWithUnit(BaseModel):
-    value: float = Field(ge=0)
-    unit: SpeedUnit
 
 
 class BrushInput(BaseModel):

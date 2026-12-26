@@ -307,7 +307,7 @@ def main():
             webbrowser.open(f"http://127.0.0.1:{existing}")
             sys.exit(0)
 
-    web_thread = start_web_server_thread(port=web_port)
+    start_web_server_thread(port=web_port)
     host = f"http://127.0.0.1:{web_port}"
     logger.info(f"Web界面已启动: {host}")
     logger.info(f"数据目录: {data_dir()}")
@@ -626,7 +626,7 @@ def main():
     except Exception as e:  # noqa: BLE001
         logger.warning(f"注册每日汇总任务失败（通知功能仍可用）: {e}")
 
-    logger.info(f"开始运行，稍后你可以在日志文件中查看日志，观察运行情况...")
+    logger.info("开始运行，稍后你可以在日志文件中查看日志，观察运行情况...")
     logger.info(f"Web界面访问地址: {host}")
 
     # 任务抛异常时推一条「系统事件」：以前只在日志里留 Traceback，夜里挂掉要等第二天才被发现。

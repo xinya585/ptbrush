@@ -391,12 +391,6 @@ def _looks_like_host(value: str) -> bool:
     return bool(_HOST_SHAPE_RE.match(text))
 
 
-def normalize_tracker_rules(text: str) -> str:
-    """把映射规则文本整理成规整的 `a -> b` 行（去注释、去空行、统一分隔符）。"""
-    parsed = parse_tracker_map(text)
-    return "\n".join(f"{k} -> {v}" for k, v in parsed.items())
-
-
 def _split_tracker_rule(line: str):
     """把一行规则切成 (左, 右)；切不出来返回 ("", "")。
 

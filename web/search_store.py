@@ -118,11 +118,6 @@ def site_flags() -> Dict[str, bool]:
     return {str(k).lower(): bool(v) for k, v in raw.items()}
 
 
-def is_site_on(domain: str) -> bool:
-    """没记录的站点默认参与，和刷流「名单留空=全参与」的直觉一致。"""
-    return site_flags().get(str(domain or "").strip().lower(), True)
-
-
 def public_view(data: Dict[str, Any] = None) -> Dict[str, Any]:
     """给前端的视图：key 只给「有没有 / 掩码」，不回明文。"""
     data = data or get_settings()

@@ -32,7 +32,6 @@ from version import get_version
 DEFAULT_MANIFEST_URL = "https://zta.cc.cd/latest.json"
 PLATFORM_KEY = "windows-x64"
 LINUX_PLATFORM_KEY = "linux-x64"
-LINUX_ASSET = "ptbrush-linux-amd64.tar.gz"
 UPDATE_DIR_NAME = "updates"
 
 # 节点表：key 同时用在 config.toml 的 [update] download_node 里

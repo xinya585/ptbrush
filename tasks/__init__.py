@@ -9,7 +9,6 @@
 
 # here put the import lib
 import functools
-from time import sleep
 from loguru import logger
 from tasks.services import (
     PtTorrentService,

@@ -17,7 +17,7 @@
 from typing import Any, Dict, Generator, List, Optional
 import re
 
-from ptsite.base import BaseSiteSpider, build_cookie_jar, strip_tags, to_int  # noqa: F401
+from ptsite.base import BaseSiteSpider  # noqa: F401
 
 # 视频/音频扩展名：qB 里单文件种子的 name 会带扩展名，站点标题一般不带，
 # 按名字精确比对前先剥掉，否则永远匹配不上。

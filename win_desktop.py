@@ -8,7 +8,6 @@ import ctypes
 import hashlib
 import json
 import os
-import queue
 import sys
 import threading
 import time
@@ -151,26 +150,6 @@ def _load_icon():
         if path.exists():
             return Image.open(path)
     return Image.new("RGBA", (64, 64), (0, 0, 0, 0))
-
-
-def _msgbox(text: str, title: str = APP_NAME, flags: int = 0x40) -> int:
-    """0x40 = 信息图标，返回值见 MessageBox 常量。"""
-    try:
-        return ctypes.windll.user32.MessageBoxW(0, str(text), title, flags)
-    except Exception:
-        return 0
-
-
-def _notify(icon, text: str, title: str = APP_NAME) -> bool:
-    """优先用托盘气泡提示，弹完就消失，不需要用户手动关；失败再退回弹窗。"""
-    try:
-        if icon is not None:
-            icon.notify(str(text), title)
-            return True
-    except Exception as e:
-        logger.warning(f"托盘气泡不可用，改用弹窗: {e}")
-    _msgbox(text, title=title)
-    return False
 
 
 # ---------------------------------------------------------------- 更新界面
