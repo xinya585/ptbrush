@@ -505,7 +505,14 @@ def site_key(site) -> str:
 
 
 def targets_site(target_sites, site, none=False) -> bool:
-    """这个站点是否在「参与刷流的站点」里；target_sites 为空表示全部参与（none=True 表示一个都不参与）。"""
+    """这个站点是否在「参与刷流的站点」里；target_sites 为空表示全部参与（none=True 表示一个都不参与）。
+
+    选择项按「裸主机名」比较：站点键是归一段（site_domain_of）算出来的，手写配置或照抄
+    base_url 填进去的却是完整主机名（`pt.keepfrds.com`）。以前只做字面比，这一项谁都对
+    不上，整条名单会被 normalize_target_sites 剔成空列表 —— 而空列表的含义是「全部站点
+    参与」，于是「只刷朋友站」悄悄变成「17 个站全刷」。这里把选择项也过一遍同一个归一段
+    再比，两种写法都能落到同一个站上。
+    """
     if none:
         return False
     target = {str(t).strip() for t in (target_sites or []) if str(t).strip()}
@@ -515,7 +522,14 @@ def targets_site(target_sites, site, none=False) -> bool:
         name = str(site.get("name") or "")
     else:
         name = str(getattr(site, "name", "") or "")
-    return name in target or site_key(site) in target
+    key = site_key(site)
+    if name in target or key in target:
+        return True
+    for item in target:
+        bare = site_domain_of(item)
+        if bare and bare == key:
+            return True
+    return False
 
 
 def filter_target_sites(target_sites, sites, none=False) -> List[Any]:
@@ -557,6 +571,18 @@ def normalize_target_sites(target_sites, sites) -> List[str]:
         key = site_key(site)
         if key and key not in result:
             result.append(key)
+    # 一条都没对上：说明名单里存的是已经不存在的站点（删站/换域名的迁移没走到）。
+    # 这时返回空列表等于「全部站点参与」，是范围放大的方向，所以留一句日志便于回溯。
+    if target and not result:
+        try:
+            from loguru import logger as _logger
+
+            _logger.warning(
+                "参与刷流的站点名单一条都对不上（{}），按「全部站点参与」处理；"
+                "请到站点页重新勾选".format("、".join(sorted(target)))
+            )
+        except Exception:  # noqa: BLE001
+            pass
     return result
 
 
