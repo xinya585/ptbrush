@@ -329,6 +329,11 @@ export default defineComponent({
                 tone = 'warn';
                 head = r.message || (result === 'speed_gate' ? '下载器速度已达闸门' : '已达每小时加种上限');
                 tail = result === 'speed_gate' ? '速度降下来后自动恢复' : '下一个小时有额度后自动恢复';
+            } else if (result === 'seed_volume_full') {
+                // 保种总量已达上限：不是出错，是主动不加种，等删种把存量降下来
+                tone = 'warn';
+                head = r.message || '保种总量已达上限，本轮没有加种';
+                tail = '删种把保种总量降回上限以下后自动恢复';
             } else if (added > 0) {
                 head = '本轮新增 ' + added + ' 个种子';
             } else {
@@ -353,6 +358,12 @@ export default defineComponent({
             }
             if (r.disk_free_gb !== undefined) {
                 put('盘剩余', r.disk_free_gb + ' GiB');
+            }
+            if (r.seed_volume_gb !== undefined) {
+                // 保种总量：有上限时显示「已用 / 上限」，没有上限时只显示已用
+                put('保种总量', r.seed_volume_limit_gb
+                    ? r.seed_volume_gb + ' / ' + r.seed_volume_limit_gb + ' GB'
+                    : r.seed_volume_gb + ' GiB');
             }
             if (r.size_range) {
                 // 单值是上限，区间是两端都卡：直接标出来，避免把「100」读成下限

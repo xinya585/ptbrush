@@ -53,6 +53,8 @@ GROUPS: List[Tuple[str, str]] = [
     ("seed_time", "做种时长"),
     ("hr_seed_time", "H&R 做种时长"),
     ("seed_ratio", "分享率"),
+    # 保种总量上限：按做种时长从长到短的动态回收
+    ("seed_volume_gb", "保种总量上限"),
     ("brush_interval", "刷流间隔"),
     ("check_interval", "检查周期"),
     # 1.3.6 新增的删种组合规则与抓种 / 加种闸门
@@ -119,7 +121,7 @@ _NUMBER_KEYS = {
     "max_no_activate_time", "free_end_delete_minutes", "seed_time",
     "hr_seed_time", "seed_ratio", "brush_interval", "check_interval",
     "add_timeout_hours", "fetch_max_sleep_minutes", "max_add_per_hour",
-    "site_quota",
+    "site_quota", "seed_volume_gb",
     # 只在「我的套餐」里出现的数值项
     "condition_delete_max_per_round", "fail_backoff_minutes",
     "download_cycle",
@@ -203,6 +205,8 @@ def _fmt_value(key: str, value: Any) -> str:
         return "不单独限制" if float(value or 0) <= 0 else f"{_num(value)} 小时"
     if key == "seed_ratio":
         return "关闭" if float(value or 0) <= 0 else _num(value)
+    if key == "seed_volume_gb":
+        return "关闭" if float(value or 0) <= 0 else f"{_num(value)} GB"
     if key == "brush_interval":
         return f"{_num(value)} 分钟"
     if key == "check_interval":
@@ -331,6 +335,7 @@ def _current_raw(config: PTBrushConfig) -> Dict[str, Any]:
         "seed_time": float(b.seed_time or 0),
         "hr_seed_time": float(b.hr_seed_time or 0),
         "seed_ratio": float(b.seed_ratio or 0),
+        "seed_volume_gb": float(b.seed_volume_gb or 0),
         "brush_interval": int(b.brush_interval or 0),
         "check_interval": int(b.check_interval or 0),
         # 1.3.6 删种组合规则

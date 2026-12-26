@@ -193,6 +193,12 @@ FROZEN_TRACKER_MSG_RE = re.compile(r"(torrent\s+frozen|frozen\s+torrent|种子.{
 # 4 和 5 都算「明确报错」——只认 4 会把 qB 5.x 标成 5 的报错整批漏掉。
 TRACKER_ERROR_STATUS = (4, 5)
 
+# 「保种总量（动态删种）」只认这几种状态：正在做种、排队上传、校验后上传、强制上传。
+# pausedUP（手动暂停）与 stoppedUP（已停）不算：用户暂停就是在说「这颗留着」，
+# 把它计入总量会让规则拿别的种子去补偿，等于变相删掉用户想留的种。
+SEEDING_STATES = ("uploading", "stalledUP", "queuedUP", "checkingUP", "forcedUP")
+
+
 
 class _DelSnapshot:
     """把 qB 的种子信息包成「删种记录」需要的形状。
@@ -2154,7 +2160,7 @@ class QBTorrentService():
 
     @staticmethod
     def _rule_of_reason(reason: str) -> str:
-        """条件删种的三条规则各自给一个规则名，供仪表盘「删种记录」区分。"""
+        """条件删种的几条规则各自给一个规则名，供仪表盘「删种记录」区分。"""
         reason = str(reason or "")
         if reason.startswith("H&R"):
             return "H&R"
@@ -2162,6 +2168,8 @@ class QBTorrentService():
             return "做种时长"
         if reason.startswith("分享率"):
             return "分享率"
+        if reason.startswith("保种总量"):
+            return "保种总量"
         return "条件"
 
     def _delete_reason(self, t, is_hr: bool, hr_hours: float = 0) -> Optional[str]:
@@ -2569,6 +2577,152 @@ class QBTorrentService():
             summary += "（" + "，".join(extra) + "）"
         logger.info(summary)
         return deleted
+
+    @single_flight("clean_by_seed_volume")
+    def clean_by_seed_volume(self) -> int:
+        """动态删种：保种总量超过上限时，按「做种时长从长到短」删掉最早的种子。
+
+        触发条件只有一个数字：`brush.seed_volume_gb`（GB，0 = 关闭）。总量 = 正在做种的
+        已完成种子体积之和；超过上限就从头删，删到回到上限以下为止。
+
+        与其它参数的分工（这几条是刻意的，别改成互相覆盖）：
+        - 与「做种时长 / 分享率」并存：那两条按「做够了没有」删，属于到期回收；这里按
+          「盘上堆太多」删，属于容量回收。同一个检查周期里先跑条件删种，这条看到的是
+          删完之后的总量，不会把同一颗种子重复算两次。
+        - 与 `site_quota` 不冲突：site_quota 管「加种闸门」（该站占用超了就不再抓种/加种），
+          这条管「已经在保种的存量」；加种侧也会在读到这里超限时本轮不加种，避免边加边删。
+        - 与保护名单 / 手动暂停 / H&R：这些种子既不计入总量、也不会被这条删掉（见 seeding_pool）。
+        - 与删种时间窗：属于条件类，受它约束；免费到期、促销失效这类止损规则不受约束，
+          它们会先把该走的种子删掉，这里再按剩余总量判。
+        - 每轮最多删 `condition_delete_max_per_round` 颗（0 = 不限制），剩下的下一轮继续，
+          避免一次把几百颗种子连着文件一起删。
+        """
+        cfg = self._config.brush
+        try:
+            limit_gb = float(getattr(cfg, "seed_volume_gb", 0) or 0)
+        except (TypeError, ValueError):
+            limit_gb = 0.0
+        if limit_gb <= 0:
+            return 0
+        if not self._in_delete_window():
+            logger.info("当前不在删种时间窗，本轮跳过保种总量删种")
+            return 0
+        # H&R 名单读不到就整条不删：删错 H&R 种要挨站点处罚，比少删几颗严重得多
+        hr_keys = self._hr_keys_or_skip("保种总量删种")
+        if hr_keys is None:
+            return 0
+
+        pool = self.seeding_pool(hr_keys)
+        if pool is None:
+            return 0
+        seeding, total = pool
+        limit_bytes = int(limit_gb * 1024 ** 3)
+        if total <= limit_bytes:
+            logger.info(f"保种总量 {total / 1024 ** 3:.2f} GiB，未超过上限 {limit_gb:g} GB，跳过")
+            return 0
+
+        # 最早的先走：seeding_time 越大 = 完成做种越早
+        seeding.sort(key=lambda item: int(getattr(item[0], "seeding_time", 0) or 0), reverse=True)
+        try:
+            cap = int(getattr(cfg, "condition_delete_max_per_round", 20) or 0)
+        except (TypeError, ValueError):
+            cap = 20
+
+        picked: List[tuple] = []
+        freed = 0
+        for t, qb, size in seeding:
+            if total - freed <= limit_bytes:
+                break
+            if cap > 0 and len(picked) >= cap:
+                break
+            picked.append((t, qb, size))
+            freed += size
+        if not picked:
+            return 0
+        deferred = max(0, len(seeding) - len(picked))
+        logger.info(
+            f"保种总量 {total / 1024 ** 3:.2f} GiB 超过上限 {limit_gb:g} GB，"
+            f"本轮按做种时长从长到短删 {len(picked)} 颗（约 {freed / 1024 ** 3:.2f} GiB）"
+            + (f"，另有 {deferred} 颗留到下一轮" if deferred else "")
+        )
+
+        # 按下载器分组批量删：同一台只汇报一次、只发一次删除请求
+        by_qb: Dict[int, tuple] = {}
+        for t, qb, size in picked:
+            entry = by_qb.setdefault(id(qb), (qb, [], 0))
+            entry[1].append(t)
+            by_qb[id(qb)] = (qb, entry[1], entry[2] + size)
+
+        deleted = 0
+        deferred_fail = 0
+        for qb, torrents, _bytes_ in by_qb.values():
+            hashes = [t.hash for t in torrents if t.hash]
+            if not hashes:
+                continue
+            try:
+                # 和其它删种分支一致：删前先汇报一次，让站点尽快记下这一轮做种数据
+                qb.reannounce(hashes)
+                if not qb.delete_torrents(hashes):
+                    deferred_fail += len(hashes)
+                    continue
+            except Exception as e:  # noqa: BLE001
+                logger.warning(f"保种总量删种执行失败（下一轮重试）: {e}")
+                deferred_fail += len(hashes)
+                continue
+            deleted += len(hashes)
+            for t in torrents:
+                self._record_deletion(
+                    t,
+                    f"保种总量 {total / 1024 ** 3:.1f} GB 超过 {limit_gb:g} GB，删最早的",
+                    rule="保种总量",
+                )
+
+        summary = f"保种总量删种完成，本次共删除 {deleted} 个种子"
+        if deferred or deferred_fail:
+            summary += f"（顺延到下一轮 {deferred + deferred_fail} 颗）"
+        logger.info(summary)
+        return deleted
+
+    def seeding_pool(
+        self,
+        hr_keys: Optional[Dict[tuple, float]] = None,
+    ) -> Optional[Tuple[List[tuple], int]]:
+        """当前「可回收保种池」：([(torrent, qb, size)], 合计字节)。
+
+        删种与加种闸门共用这一个口径，两处不能各算一套：
+        - 只算已下完、状态在 SEEDING_STATES 的种子（正在做种）；
+        - 保护名单、H&R 名单里的种子不算——它们不能被删，计进总量只会逼规则去删别的种；
+        - 体积优先取 qB 的 `size`（选中文件大小），退回 `total_size`（含未选中文件）。
+
+        hr_keys 不传时按 `_hit_and_run_keys()`（读失败当没有 H&R）——只用于闸门这类
+        「算大一点没关系」的场景；真正要删的路径必须传严格读出来的名单。
+        """
+        if hr_keys is None:
+            hr_keys = self._hit_and_run_keys()
+        keep = self._keep_tokens()
+        items: List[tuple] = []
+        total = 0
+        for qb in self._qbs:
+            try:
+                torrents = qb.torrents
+            except Exception as e:  # noqa: BLE001
+                logger.warning(f"统计保种总量时读取下载器失败，跳过该下载器: {e}")
+                continue
+            for t in torrents:
+                if not getattr(t, "completed", False):
+                    continue
+                if str(getattr(t, "state", "") or "") not in SEEDING_STATES:
+                    continue
+                size = int(getattr(t, "size", 0) or 0) or int(getattr(t, "total_size", 0) or 0)
+                if size <= 0:
+                    continue
+                if self._is_protected(t, keep):
+                    continue
+                if (str(t.site or ""), str(t.torrent_id or "")) in hr_keys:
+                    continue
+                items.append((t, qb, size))
+                total += size
+        return items, total
 
     @single_flight("clean_by_car_rules")
     def clean_by_car_rules(self) -> int:
@@ -3273,8 +3427,11 @@ class QBTorrentService():
         return deleted
 
     def check_all(self) -> dict:
-        """一次检查里跑完条件删种 + 促销复核 + 低速上传清理 + 黑车/慢车 + 添加超时，供 check_interval 调度。
-        「保种体积上限（动态删种）」已下线，volume 固定返回 0，字段保留给前端兼容。
+        """一次检查里跑完条件删种 + 保种总量 + 促销复核 + 低速上传清理 + 黑车/慢车 + 添加超时，
+        供 check_interval 调度。
+
+        「保种总量」（volume）放在条件删种之后：到期该走的先走，剩下的存量再按容量回收，
+        同一颗种子不会在一轮里被两条规则重复判一次。
 
         每条规则单独兜异常：某个规则炸了（库锁、下载器接口变更、单条数据脏）只跳过它，
         不让整轮检查停在那一条上——否则后面几条规则会永远轮不到。
@@ -3282,6 +3439,7 @@ class QBTorrentService():
         counts: Dict[str, int] = {}
         for key, fn in (
             ("conditions", self.clean_by_conditions),
+            ("volume", self.clean_by_seed_volume),
             ("promo", self.verify_free_status),
             ("slow_up", self.clean_by_slow_upload),
             ("car", self.clean_by_car_rules),
@@ -3293,7 +3451,7 @@ class QBTorrentService():
                 logger.error(f"删种检查「{key}」异常，本轮跳过该规则（其它规则继续）: {e}")
                 counts[key] = 0
         return {
-            "conditions": counts["conditions"], "volume": 0,
+            "conditions": counts["conditions"], "volume": counts["volume"],
             "promo": counts["promo"], "slow_up": counts["slow_up"],
             "car": counts["car"], "timeout": counts["timeout"],
         }
@@ -4394,6 +4552,11 @@ class BrushService():
         data = {"time": datetime.now().strftime("%Y-%m-%d %H:%M:%S")}
         data.update(self.last_stats)
         data.update(extra)
+        # 保种总量快照：设了上限的轮次每轮都带上（已用 / 上限），
+        # 让仪表盘不只在「被拦住」时才看得到这个数字。
+        snap = getattr(self, "_seed_volume_snapshot", None)
+        if snap and "seed_volume_gb" not in data:
+            data.update(snap)
         # 站点体积配额明细：每轮都带上（没开配额时为空表），界面上按站显示「已占/上限」，
         # 这样「为什么这轮没加种」在诊断卡里能一眼看到，不用去翻日志。
         if "site_usage" not in data:
@@ -4433,6 +4596,8 @@ class BrushService():
         "hourly_cap": "每小时加种上限已用完",
         "quota_full": "站点体积配额已满",
         "daily_cap": "站点每日加种配额已满",
+        # 保种总量已达上限：等删种把存量降下来，否则加了也会被按最早的删掉
+        "seed_volume_full": "保种总量已达上限",
     }
 
     def _notify_round(self, extra: Dict[str, object]) -> None:
@@ -4653,6 +4818,9 @@ class BrushService():
         刷流入口,返回添加种子的个数
         """
         logger.info(f"刷流任务开始...")
+        # 保种总量快照：每轮刷流重新测一次，供诊断卡显示「已用 / 上限」；
+        # 本轮没设上限就清空，避免上一轮的旧数字挂在这轮的诊断里。
+        self._seed_volume_snapshot = None
         # 没配置下载器或站点时不要跑刷流：否则每轮都会写一份「0 候选」的诊断报告，
         # 看起来像历史记录一直残留。初始化状态下仪表盘应当保持空白。
         if not self._qbs:
@@ -4706,6 +4874,37 @@ class BrushService():
                 **self._judge_payload(),
             )
             return 0
+
+        # 保种总量闸：盘上正在做种的存量已经达到「保种总量上限」时，本轮不再加种。
+        # 否则会出现「这一轮加一颗、下一轮又按最早的删一颗」的白烧下载量；等删种规则把
+        # 总量降回上限以下，下一轮自然继续加。口径与删种一致（保护名单/暂停/H&R 不计入）。
+        try:
+            volume_limit_gb = float(getattr(self._config.brush, "seed_volume_gb", 0) or 0)
+        except (TypeError, ValueError):
+            volume_limit_gb = 0.0
+        if volume_limit_gb > 0:
+            pool = cleaner.seeding_pool()
+            if pool is not None:
+                _items, seeding_bytes = pool
+                seeding_gb = seeding_bytes / 1024 ** 3
+                # 存一份快照：本轮无论加没加种，诊断卡都能显示「保种总量 已用 / 上限」
+                self._seed_volume_snapshot = {
+                    "seed_volume_gb": round(seeding_gb, 1),
+                    "seed_volume_limit_gb": round(volume_limit_gb, 1),
+                }
+                if seeding_bytes >= volume_limit_gb * 1024 ** 3:
+                    msg = (
+                        f"保种总量 {seeding_gb:.1f} GiB 已达到上限 {volume_limit_gb:g} GB，"
+                        f"本轮没有加种（等删种把存量降回上限以下）"
+                    )
+                    logger.info(msg)
+                    self.last_stats = {"candidates": 0, "filtered": 0, "added": 0, "reasons": {}}
+                    self._write_report(
+                        result="seed_volume_full",
+                        message=msg,
+                        **self._judge_payload(),
+                    )
+                    return 0
 
         # 检查当前刷流任务个数, 同时计算出还需要添加的刷流任务数
         uncompleted_count, waiting_count, slow_count = self._downloading_breakdown()

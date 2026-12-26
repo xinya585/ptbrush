@@ -39,6 +39,8 @@ function emptyForm() {
             seed_time: 12,
             hr_seed_time: 72,
             seed_ratio: 1,
+            // 保种总量上限（GB）：正在做种的种子合计体积达到它就按做种最早删，0 = 关闭
+            seed_volume_gb: 0,
             // 条件删种每轮上限：改小保种时间时把整批删除摊成多轮，0 = 不限制
             condition_delete_max_per_round: 20,
             include: '',
@@ -120,6 +122,7 @@ function stripPayload(form) {
             seed_time: Number(form.brush.seed_time) || 0,
             hr_seed_time: Number(form.brush.hr_seed_time) || 0,
             seed_ratio: Number(form.brush.seed_ratio) || 0,
+            seed_volume_gb: Number(form.brush.seed_volume_gb) || 0,
             condition_delete_max_per_round: Number(form.brush.condition_delete_max_per_round) || 0,
             include: (form.brush.include || '').trim(),
             exclude: (form.brush.exclude || '').trim(),
@@ -367,6 +370,7 @@ export default defineComponent({
             form.brush.seed_time = 0;
             form.brush.hr_seed_time = 0;
             form.brush.seed_ratio = 0;
+            form.brush.seed_volume_gb = 0;
             form.brush.slow_up_delete_enabled = false;
             form.brush.slow_up_delete_minutes = 0;
             // 黑车/慢车/添加超时一起关掉，别留半开的规则
@@ -778,6 +782,21 @@ export default defineComponent({
                                     下载完成的种子分享率达到这个值就删除。未下完的种子不看分享率。填 1.0 时，实测做种 12 小时内只到 0.1~0.4，填 3.0 基本永不触发；这条只当暴涨种的兜底。填 0 表示不按分享率删。
                                 </div>
                             </el-form-item>
+                            <el-form-item label="保种总量达到就删最早的">
+                                <div class="cfg-inline">
+                                    <el-input-number
+                                        v-model="form.brush.seed_volume_gb"
+                                        :min="0" :max="1000000" :step="100"
+                                        controls-position="right" class="cfg-num" />
+                                    <span class="cfg-unit">GB</span>
+                                </div>
+                                <div class="field-help">
+                                    盘上<b>正在做种</b>的种子（已下完、没被你暂停）合计体积达到这个数，就按做种时长从长到短把最早的种子删掉，删到回到这个数以下为止——盘上保种量恒定，新的进、旧的出。填 0 表示不限制。
+                                    只算正在做种的种子：<b>保护名单</b>里的、手动暂停的、H&amp;R 还没做满的都既不计入、也不会被这条删掉，所以它们再多也不会逼着去删别的种。
+                                    和上面的「做种时长」不冲突：那条是「做够了就走」，这条是「盘上堆太多就回收」；同时打开时，到期该走的先走，剩下的存量再按这条回收。
+                                    和「站点体积配额」是两回事：配额超了是<b>不再加种</b>，这里超了是<b>删掉已经在保种的</b>；本项达成时加种也会暂停，避免刚加进来又马上按最早的删掉。
+                                </div>
+                            </el-form-item>
                             <el-form-item label="每轮最多删几颗">
                                 <div class="cfg-inline">
                                     <el-input-number
@@ -787,7 +806,7 @@ export default defineComponent({
                                     <span class="cfg-unit">颗</span>
                                 </div>
                                 <div class="field-help">
-                                    只约束「做种时长」和「分享率」这两条：把保种时间改小以后，到期种子会按做种时长从长到短排队，每轮删这么多，剩下的下一轮继续，不会在同一秒把几百颗种子连文件一起删掉。填 0 表示不限制（老行为，改小阈值会整批立即删）。免费到期、促销失效、黑车慢车、低速、添加超时这些止损规则不受影响。
+                                    约束「做种时长」「分享率」「保种总量」这三条：把保种时间改小、或保种总量超限以后，种子会按做种时长从长到短排队，每轮删这么多，剩下的下一轮继续，不会在同一秒把几百颗种子连文件一起删掉。填 0 表示不限制（老行为，改小阈值会整批立即删）。免费到期、促销失效、黑车慢车、低速、添加超时这些止损规则不受影响。
                                 </div>
                             </el-form-item>
                             <el-form-item label="分享率口径">

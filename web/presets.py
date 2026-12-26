@@ -47,6 +47,8 @@ PRESETS: List[Dict[str, Any]] = [
             "seed_time": 12,
             "hr_seed_time": 72,
             "seed_ratio": 1.0,
+            # 保种总量上限默认关闭：家宽盘小但值因人而异，交给用户自己填
+            "seed_volume_gb": 0,
             # 黑车：下载够快、上传几乎不动，占满下行占着位子；十分钟不动手就删
             "black_car_enabled": True,
             "black_car_dl_speed": 5.0,
@@ -101,6 +103,8 @@ PRESETS: List[Dict[str, Any]] = [
             "seed_time": 36,
             "hr_seed_time": 72,
             "seed_ratio": 2.0,
+            # 保种优先：总量上限默认关闭，需要锁死盘上保种体量时自己填
+            "seed_volume_gb": 0,
             # 保种优先也怕黑车：下行被占死、一个字节传不出去，宽容到 20 分钟再删
             "black_car_enabled": True,
             "black_car_dl_speed": 8.0,
@@ -157,6 +161,8 @@ PRESETS: List[Dict[str, Any]] = [
             "seed_time": 6,
             "hr_seed_time": 72,
             "seed_ratio": 0.8,
+            # 盒子盘大但也不是无限：需要控制总保种量时填（0 = 关闭）
+            "seed_volume_gb": 0,
             # 盒子下行快，单种 8 MiB/s 以上、上传不到 0.5 就是白占带宽，5 分钟就腾位
             "black_car_enabled": True,
             "black_car_dl_speed": 8.0,
@@ -247,11 +253,13 @@ def _num(value: Any) -> str:
 def _custom_highlights(brush: Dict[str, Any]) -> List[str]:
     size = str(brush.get("size") or "").strip()
     seed_time = float(brush.get("seed_time") or 0)
+    seed_volume = float(brush.get("seed_volume_gb") or 0)
     slow_up = bool(brush.get("slow_up_delete_enabled"))
     return [
         f"并发 {_num(brush.get('max_downloading_torrents'))}",
         f"体积 {size} GiB" if size else "体积不限",
         f"做种 {_num(seed_time)} 小时" if seed_time > 0 else "不按做种删除",
+        f"保种总量 {_num(seed_volume)} GB" if seed_volume > 0 else "保种总量不限",
         f"盒子低速上传：{'开' if slow_up else '关'}",
     ]
 
