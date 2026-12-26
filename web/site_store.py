@@ -37,28 +37,22 @@ def _domain_of(site: Dict[str, Any]) -> str:
 
 
 def _library_site_name(domain: str) -> str:
-    """站点库里这个站的中文名（取不到返回空串）。仅用于判断新站名是不是用户自己起的。"""
+    """站点库里这个站的中文名（取不到返回空串）。仅用于判断新站名是不是用户自己起的。
+
+    走 library_lookup：这里传进来的是归一后的站点键（luckpt.de），
+    库里按子域名入口（pt.luckpt.de）收录的站也要查得到，否则加站时会把
+    「恰好等于库名」的名字判成用户自定义，name_source 被冻成 user，库改名后不再跟随。
+    """
     raw = str(domain or "").strip().lower()
     if not raw:
         return ""
     try:
-        from config.config import site_domain_of
+        from tasks.predessert import library_lookup
 
-        host = site_domain_of(raw) or raw
-    except Exception:  # noqa: BLE001
-        host = raw
-    host = host.split("/")[0]
-    if "://" in host:
-        host = host.split("://", 1)[1]
-    try:
-        from tasks.predessert import library_groups
-
-        for group in library_groups():
-            if host == group.get("domain") or host in (group.get("aliases") or []):
-                return str(group.get("name") or "")
+        entry = library_lookup(raw)
+        return str((entry or {}).get("name") or "")
     except Exception:  # noqa: BLE001
         return ""
-    return ""
 
 
 def build_site(payload: Dict[str, Any], base: Optional[Dict[str, Any]] = None) -> SiteModel:

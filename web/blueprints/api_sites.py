@@ -220,15 +220,16 @@ def _site_payload(site, snapshot=None, statistic=None) -> dict:
 
 
 def _library_name(domain: str) -> str:
-    """站点库里这个站的中文名（取不到返回空串）。"""
-    try:
-        from tasks.predessert import library_groups
+    """站点库里这个站的中文名（取不到返回空串）。
 
-        host_map = {}
-        for group in library_groups():
-            for host in [group["domain"]] + list(group.get("aliases") or []):
-                host_map.setdefault(host, group["name"])
-        return str(host_map.get(str(domain or "").lower()) or "")
+    走 library_lookup：库里按子域名入口收录的站（pt.luckpt.de），
+    配置侧的站点键（luckpt.de）也能查到库名，编辑弹窗才给得出「用库名」。
+    """
+    try:
+        from tasks.predessert import library_lookup
+
+        entry = library_lookup(domain)
+        return str((entry or {}).get("name") or "")
     except Exception:  # noqa: BLE001
         return ""
 

@@ -28,7 +28,7 @@ from typing import Any, Dict, List, Optional
 import requests
 from flask import Blueprint, jsonify, request
 
-from config.config import BrushConfig, PTBrushConfig, site_domain_of
+from config.config import BrushConfig, PTBrushConfig, bare_host, site_domain_of
 from web.auth import login_required
 from web.preset_config import GROUPS, MERGED_KEYS, SHARE_KEYS, apply_preset, preview_preset
 from web.presets import (
@@ -305,8 +305,14 @@ def _site_catalog() -> List[Dict[str, Any]]:
 
     站点库里同一个站常有多个域名（如彩虹岛 ptchdbits.co / bj.chddiy.xyz / js.* / hn.*），
     这里合并成一条，只保留一个主域名；本机配置里用的那个域名优先当主域名。
+
+    配置侧的身份是站点键（luckpt.de），而库里的域名常写子域名入口（pt.luckpt.de）：
+    只按字面比会把同一个站列成「库里那条未配置 + 配置那条已配置」两条，
+    所以按 ①配置里出现过的原始主机名 ②原样域名 ③归一后的站点键（主域名只对应库里一个站时）
+    三级依次对。
     """
     configured: Dict[str, str] = {}
+    hosts_of: Dict[str, set] = {}
     try:
         for site in PTBrushConfig().sites or []:
             if isinstance(site, dict):
@@ -326,25 +332,54 @@ def _site_catalog() -> List[Dict[str, Any]]:
             # 也只填 base_url）：这里必须和站点页、刷流、tracker 归属同一口径推域名，
             # 否则这些站在参数广场永远显示「未配置」，点进去也没有「本站已配置」标记。
             domain = (raw_domain or site_domain_of(raw_url)).strip().lower()
-            if domain and domain not in configured:
-                configured[domain] = name or domain
+            if not domain:
+                continue
+            configured.setdefault(domain, name or domain)
+            # 记下这个站在配置里出现过的原始主机名（含子域名），用来和库里的域名直接对
+            for raw_host in (raw_domain, bare_host(raw_url)):
+                host = str(raw_host or "").strip().lower()
+                if host:
+                    hosts_of.setdefault(domain, set()).add(host)
     except Exception:
         pass
+
+    by_raw_host: Dict[str, str] = {}
+    for site_key_, raws in hosts_of.items():
+        for host in raws:
+            if host not in ("", site_key_):
+                by_raw_host.setdefault(host, site_key_)
 
     catalog: Dict[str, Dict[str, Any]] = {}
     alias_index: Dict[str, str] = {}
     try:
         from tasks.predessert import library_groups
 
-        for group in library_groups():
+        groups = library_groups()
+        # 一个主域名在库里对应几个站：多于一个就不许按站点键归一（dmhy.org 这种）
+        canon_owner: Dict[str, int] = {}
+        for group in groups:
+            for host in [group["domain"]] + list(group.get("aliases") or []):
+                canon = site_domain_of(host)
+                if canon and canon != host:
+                    canon_owner[canon] = canon_owner.get(canon, 0) + 1
+
+        for group in groups:
             hosts = [group["domain"]] + list(group.get("aliases") or [])
-            hit = next((h for h in hosts if h in configured), None)
-            primary = hit or group["domain"]
+            key = next((by_raw_host[h] for h in hosts if h in by_raw_host), None)
+            if not key:
+                key = next((h for h in hosts if h in configured), None)
+            if not key:
+                for host in hosts:
+                    canon = site_domain_of(host)
+                    if canon and canon in configured and canon_owner.get(canon) == 1:
+                        key = canon
+                        break
+            primary = key or group["domain"]
             name = configured.get(primary) or group.get("name") or primary
             catalog[primary] = {
                 "domain": primary,
                 "name": name,
-                "configured": "1" if hit else "0",
+                "configured": "1" if key else "0",
                 "aliases": [h for h in hosts if h != primary],
             }
             for host in hosts:

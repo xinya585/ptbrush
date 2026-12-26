@@ -24,7 +24,7 @@ from pathlib import Path
 import requests
 from loguru import logger
 
-from config.config import PTBrushConfig, site_key
+from config.config import PTBrushConfig, site_domain_of, site_key
 from paths import data_dir
 from ptsite import store as site_store
 
@@ -51,6 +51,34 @@ def _norm_domain(value) -> str:
     if d.startswith("www."):
         d = d[4:]
     return ALIAS.get(d, d)
+
+
+def _canon_index(groups: list) -> dict:
+    """主域名（站点键口径）→ 库里的那个站，只收「一个主域名只对应库里一个站」的。
+
+    库里的域名常写子域名入口（pt.luckpt.de、p.t-baozi.cc），而配置侧一律按站点键
+    （luckpt.de、t-baozi.cc）查库：没有这张表，这类站拿不到库名、库图标，适配变化
+    也永远不比对，参数广场还会把同一个站列成「未配置 + 已配置」两条。
+
+    共用主域名的不能收：动漫花园（share.dmhy.org）和幼儿园（u2.dmhy.org）归一后
+    都是 dmhy.org，按主域名并起来会把两个站当成一个。
+    """
+    owners: dict = {}
+    for group in groups:
+        hosts = [group["domain"]] + list(group.get("aliases") or [])
+        for host in hosts:
+            canon = site_domain_of(host)
+            if canon and canon != host:
+                owners.setdefault(canon, set()).add(group["domain"])
+    out: dict = {}
+    for canon, primaries in owners.items():
+        if len(primaries) != 1:
+            continue
+        primary = next(iter(primaries))
+        entry = next((g for g in groups if g["domain"] == primary), None)
+        if entry:
+            out[canon] = entry
+    return out
 
 
 ETAG_FILE = DATA_DIR / "etag.txt"
@@ -177,6 +205,18 @@ def _site_map(repo: Path) -> dict:
                 host = _norm_domain(item)
                 if host:
                     by_domain.setdefault(host, (sid, name))
+    # 配置侧是按站点键（luckpt.de）来查的，库里的域名却常是子域名入口（pt.luckpt.de）。
+    # 同一个主域名只对应库里一个站时补一条站点键别名，这类站才有库名、库图标和适配对比。
+    owners: dict = {}
+    for host, val in by_domain.items():
+        canon = site_domain_of(host)
+        if canon and canon != host:
+            owners.setdefault(canon, set()).add(val[0])
+    for canon, sids in owners.items():
+        if canon in by_domain or len(sids) != 1:
+            continue
+        sid = next(iter(sids))
+        by_domain[canon] = next(v for v in by_domain.values() if v[0] == sid)
     return by_domain
 
 
@@ -208,6 +248,11 @@ def _sync_names(site_map: dict) -> list:
                     continue
                 domain = _norm_domain(item.get("domain") or item.get("base_url") or "")
                 hit = site_map.get(domain)
+                if not hit:
+                    # 配置里写的是子域名入口、库里的主域名也不同时，按站点键（去掉子域名）
+                    # 再查一次，别让这类站的站名永远跟不上库
+                    canon = site_domain_of(domain)
+                    hit = site_map.get(canon) if canon and canon != domain else None
                 if not hit:
                     continue
                 lib_name = str(hit[1] or "").strip()
@@ -290,7 +335,7 @@ def _diff_summary(paths, limit: int = 6) -> list:
     return sections[:limit]
 
 
-_LIB_CACHE = {"key": None, "map": {}, "groups": []}
+_LIB_CACHE = {"key": None, "map": {}, "groups": [], "canon": {}}
 
 
 def _lib_stamp():
@@ -334,6 +379,7 @@ def _load_library():
     _LIB_CACHE["key"] = key
     _LIB_CACHE["groups"] = groups
     _LIB_CACHE["map"] = alias_map
+    _LIB_CACHE["canon"] = _canon_index(groups)
     return groups, alias_map
 
 
@@ -347,18 +393,36 @@ def library_map() -> dict:
     return _load_library()[1]
 
 
+def library_lookup(host: str):
+    """按主机名在站点库里找一个站，返回 groups 里那条 {sid,name,domain,aliases} 或 None。
+
+    先按原样主机名（含备用域名、ALIAS 表）找；找不到再按站点键口径找一次——
+    配置里写 pt.luckpt.de、库里也是 pt.luckpt.de 但配置侧存的键是 luckpt.de 时，
+    全靠这一步对上。主域名被两个站共用的（dmhy.org）不参与第二步，不会并错站。
+    """
+    key = str(host or "").strip().lower()
+    if not key:
+        return None
+    groups, alias_map = _load_library()
+    primary = alias_map.get(key) or alias_map.get(_norm_domain(key))
+    if primary:
+        entry = next((g for g in groups if g["domain"] == primary), None)
+        if entry:
+            return entry
+    return _LIB_CACHE.get("canon", {}).get(site_domain_of(key))
+
+
 def library_icon_ex(domain: str):
     """从站点库文件里取图标：返回 (bytes, mime, sid) 或 None。
 
     带上 sid 是为了让所有写入方用同一个来源标记 `repo:pre-dessert-sites/<sid>.png`：
     profile 侧以前自己拼 `repo:pre-dessert-sites/<域名>`，和这里写法不同，
     同一张图会被判成「变了」反复重写，图标版本号跟着跳。
+
+    查找走 library_lookup：站点键（luckpt.de）也能对上库里按子域名入口
+    （pt.luckpt.de）收录的站，这类站以前在图标同步里一律查不到库图。
     """
-    alias_map, groups = _load_library()[1], _load_library()[0]
-    host = alias_map.get(str(domain or "").lower())
-    if not host:
-        return None
-    entry = next((g for g in groups if g["domain"] == host), None)
+    entry = library_lookup(domain)
     if not entry:
         return None
     png = REPO_DIR / "site_favicon" / f"{entry['sid']}.png"
