@@ -178,6 +178,34 @@ def _urls_in(text: str) -> List[str]:
     return URL_RE.findall(str(text or ""))
 
 
+def _resolve_site(comment: str, announce_hosts: List[str], index: List[Dict[str, Any]]):
+    """从 comment（优先）和 tracker 域名里认出站点，返回 (站点行, 种子ID, 来源说明)。
+
+    comment 里常有多个 URL（详情页 + 发布组主页 + 别的站），所以要记住「第一个命中
+    配置站点」的那条：后面再遇到不认识的链接不能把已认出的站点冲掉，否则轻则误报
+    unknown_site，重则拿别的站的站点去搜 ID、把站点写错（种子关联到错误的站）。
+    """
+    comment_row = None
+    for url in _urls_in(comment):
+        if not url.lower().startswith("http"):
+            continue
+        matched = _match_site(_host_of(url), index)
+        if not matched:
+            continue
+        if comment_row is None:
+            comment_row = matched
+        tid = _tid_of(url)
+        if tid:
+            return matched, tid, "comment"
+    if comment_row is not None:
+        return comment_row, "", "comment+搜索"
+    for host in [h for h in announce_hosts if h]:
+        matched = _match_site(host, index)
+        if matched:
+            return matched, "", "tracker+搜索"
+    return None, "", ""
+
+
 # --------------------------------------------------------------- 详情核对
 def _detail_of(fetcher, torrent_id: str, name: str) -> Optional[Dict[str, Any]]:
     """复用站点适配器的详情页解析；不支持详情页的适配器返回 None。"""
@@ -553,29 +581,7 @@ def sync_unknown_torrents(apply: bool = True, limit: int = MAX_ITEMS,
                     items.append(item)
                     continue
 
-                row = None
-                torrent_id = ""
-                source = ""
-                for url in _urls_in(comment):
-                    if not url.lower().startswith("http"):
-                        continue
-                    row = _match_site(_host_of(url), index)
-                    if not row:
-                        continue
-                    torrent_id = _tid_of(url)
-                    source = "comment"
-                    if torrent_id:
-                        break
-
-                # ---- 2. tracker 兜底：只认站点，ID 再按名字搜 ----
-                if row is None or not torrent_id:
-                    for host in [h for h in announce_hosts if h]:
-                        matched = _match_site(host, index)
-                        if matched:
-                            row = row or matched
-                            break
-                    if row is not None and not torrent_id:
-                        source = "tracker+搜索"
+                row, torrent_id, source = _resolve_site(comment, announce_hosts, index)
 
                 if row is None:
                     hosts = sorted({h for h in announce_hosts if h})
@@ -606,11 +612,6 @@ def sync_unknown_torrents(apply: bool = True, limit: int = MAX_ITEMS,
                         items.append(item)
                         continue
                     source = "搜索+体积"
-                if not torrent_id:
-                    item["status"] = "no_tid"
-                    item["message"] = "匹配到站点，但没找到种子 ID（comment 无链接、站内也没搜到同名）"
-                    items.append(item)
-                    continue
 
                 item["torrent_id"] = str(torrent_id)
                 item["source"] = source or "comment"
