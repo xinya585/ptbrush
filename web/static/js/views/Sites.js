@@ -109,7 +109,9 @@ export default defineComponent({
         // 站点配置库（pre-dessert-sites）每周一 04:10 自动同步一次：图标 + 适配变化
         const libReport = ref(null);
         const libLoading = ref(false);
-        const refreshingKey = ref('');
+        // 单站刷新按域名列出「正在刷的站」：以前只存一个 key，同时刷两站时
+        // 先回来的那个会把 key 清空，另一个站的按钮提前解禁、还能再点一次
+        const refreshingKeys = ref([]);
         const saving = ref(false);
         const testing = ref(false);
 
@@ -353,7 +355,9 @@ export default defineComponent({
 
         // 单站刷新：只打这一个站，不影响其它站
         async function refreshOne(site) {
-            refreshingKey.value = site.domain;
+            const key = site.domain || site.name;
+            if (!key || refreshingKeys.value.includes(key)) return;
+            refreshingKeys.value = refreshingKeys.value.concat([key]);
             try {
                 const res = await api.post(`${apiPath(site.domain)}/refresh`, {});
                 if (res && res.site) {
@@ -365,7 +369,7 @@ export default defineComponent({
             } catch (e) {
                 ElMessage.error(e.message || '刷新失败');
             } finally {
-                refreshingKey.value = '';
+                refreshingKeys.value = refreshingKeys.value.filter(k => k !== key);
             }
         }
 
@@ -771,12 +775,18 @@ export default defineComponent({
             }
         }
 
+        // 点页面其它地方收起卡片「更多」菜单；命名函数，卸载时能摘掉监听
+        // （以前用匿名箭头函数，每次进页面都挂一个新的、离开也不摘，切几次页就越积越多）
+        function closeMenuOnOutside() {
+            menuKey.value = '';
+        }
+
         onMounted(() => {
             load();
             loadSupport();
             loadDownloaders();
             loadLib();
-            document.addEventListener('click', () => { menuKey.value = ''; });
+            document.addEventListener('click', closeMenuOnOutside);
             scheduleHourlyRefresh();
             document.addEventListener('visibilitychange', onVisibility);
             // 页面挂在整点之外打开时，只要本小时还没刷过就先强制刷一遍
@@ -786,6 +796,7 @@ export default defineComponent({
         onUnmounted(() => {
             if (hourTimer) clearTimeout(hourTimer);
             document.removeEventListener('visibilitychange', onVisibility);
+            document.removeEventListener('click', closeMenuOnOutside);
         });
 
         // ---- 上传限速风险提醒 / 免责说明 ----
@@ -885,6 +896,7 @@ export default defineComponent({
         }
 
         function openProbe(site) {
+            // 换站点就作废上一次还没回来的结果，避免 A 站的结果落到 B 站的抽屉里
             probeSite.value = site;
             probeResult.value = null;
             probeError.value = '';
@@ -892,25 +904,36 @@ export default defineComponent({
             runProbe();
         }
 
+        // 模拟抓取的请求序号 + 待跑标记：
+        // 在一个站还在抓的时候点了另一个站，等前一个回来再按新站点补跑一次
+        let probeSeq = 0;
+        let probePending = false;
+
         async function runProbe() {
-            if (!probeSite.value || probeBusy.value) return;
+            if (!probeSite.value) return;
+            if (probeBusy.value) { probePending = true; return; }
+            const seq = ++probeSeq;
+            const site = probeSite.value;
             probeBusy.value = true;
             probeError.value = '';
             const started = Date.now();
             try {
-                const body = payloadOf(probeSite.value);
+                const body = payloadOf(site);
                 body.limit = probeLimit.value;
                 const res = await api.post('/api/sites/probe', body);
+                if (seq !== probeSeq) return;
                 probeResult.value = res;
                 if (!res.ok) probeError.value = res.error || '抓取失败';
             } catch (e) {
+                if (seq !== probeSeq) return;
                 probeError.value = e.message || '请求失败';
                 probeResult.value = null;
             } finally {
                 // 少于 400ms 的返回会让 loading 一闪而过，看起来像没执行
                 const wait = 400 - (Date.now() - started);
                 if (wait > 0) await new Promise(r => setTimeout(r, wait));
-                probeBusy.value = false;
+                if (seq === probeSeq) probeBusy.value = false;
+                if (probePending) { probePending = false; if (probeOpen.value) runProbe(); }
             }
         }
 
@@ -1036,7 +1059,7 @@ export default defineComponent({
         }
 
         return {
-            sites, siteTypes, isApiKeySite, typeLabel, loading, refreshing, refreshingKey, saving, testing,
+            sites, siteTypes, isApiKeySite, typeLabel, loading, refreshing, refreshingKeys, saving, testing,
             modal, draft, oldDomain, apiTab, limitPanel, pmIconFail,
             helpOpen, toggleHelp, rssNoteOpen,
             keyword, statusFilter, sortKey, menuKey, proxyBusy,
@@ -1206,8 +1229,8 @@ export default defineComponent({
                         </button>
                         <button
                             class="ptc-op"
-                            :class="{ 'is-busy': refreshingKey === site.domain }"
-                            :disabled="refreshingKey === site.domain"
+                            :class="{ 'is-busy': refreshingKeys.includes(site.domain) }"
+                            :disabled="refreshingKeys.includes(site.domain)"
                             title="刷新这个站点的账号数据"
                             @click="refreshOne(site)">
                             <svg class="ptc-op-icon" viewBox="0 0 24 24" aria-hidden="true">
