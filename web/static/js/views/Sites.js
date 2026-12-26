@@ -793,9 +793,12 @@ export default defineComponent({
                 return;
             }
             try {
-                await api.delete(apiPath(site.domain));
+                const res = await api.delete(apiPath(site.domain));
                 sites.value = sites.value.filter(s => s.domain !== site.domain);
-                ElMessage.success(`已删除站点「${site.name}」`);
+                // 删掉的正好是「参与刷流」名单里最后一个站时，后端会把名单改成
+                // 「一个都不参与」（否则空名单等于全站参与），这里必须把原因说出来
+                if (res && res.note) ElMessage.warning(res.note);
+                else ElMessage.success(`已删除站点「${site.name}」`);
             } catch (e) {
                 ElMessage.error(e.message || '删除失败');
             }

@@ -678,18 +678,48 @@ def _migrate_site_domain(old_domain: str, new_domain: str) -> None:
         logger.warning(f"站点换域名迁移「快照/统计/图标」失败（跳过）: {e}")
 
 
-def _sync_references(domain: str, name: str) -> None:
-    """删站点后清掉引用：刷流选择项里如果有它，一并剔除（引用清理）。"""
+def _sync_references(domain: str, name: str) -> str:
+    """删站点后清掉引用：刷流选择项里如果有它，一并剔除（引用清理）。
+
+    返回一句给界面看的说明，空串表示没有额外影响。
+    """
+    note = ""
     with config_lock():
         raw = read_raw()
         brush = dict(raw.get("brush") or {})
         targets = list(brush.get("target_sites") or [])
         cleaned = [t for t in targets if str(t) not in (domain, name)]
-        if cleaned != targets:
+        changed = cleaned != targets
+        if changed:
             brush["target_sites"] = cleaned
+            logger.info(f"已从「参与刷流的站点」里移除 {domain or name}（剩 {len(cleaned)} 个）")
+        # 空列表的语义是「全部站点参与」。删掉的正好是名单里最后一个站、而配置里还剩别的站时，
+        # 留成空列表会把「只刷这几个」直接翻成「全都刷」：那些用户根本没勾的站会从下一轮起
+        # 开始被抓种、加种，悄悄占下载位和流量。这种收窄改成「一个都不参与」，让用户自己回去勾。
+        # 配置里一个站都不剩时不改：那时空列表本来就等于不刷任何站，留着空还能让后加的站直接参与。
+        # 剩下的站点：把被删的这个自己排除掉。调用方（sites_delete）先删配置再清引用，
+        # 正常不会读到它；这里再排一次，函数单独被调用时结论也一致。
+        remaining = [
+            s for s in (raw.get("sites") or [])
+            if isinstance(s, dict)
+            and _raw_domain(s) != domain
+            and str(s.get("name") or "") != name
+        ]
+        if (not cleaned and targets and remaining
+                and not bool(brush.get("target_none"))):
+            brush["target_none"] = True
+            changed = True
+            note = (
+                "参与刷流的名单里没有别的站点了，已改成「没有站点参与刷流」"
+                "（否则会翻成「全部站点都刷」）。要刷别的站，请到站点页把它们勾上。"
+            )
+            logger.warning(
+                f"删除 {domain or name} 后参与刷流名单会变空，已改成「没有站点参与」，避免变成全站参与"
+            )
+        if changed:
             raw["brush"] = brush
             atomic_write(raw)
-            logger.info(f"已从「参与刷流的站点」里移除 {domain or name}（剩 {len(cleaned)} 个）")
+    return note
 
 
 @api_sites_bp.route("/api/sites/<path:key>", methods=["DELETE"])
@@ -709,9 +739,9 @@ def sites_delete(key: str):
     # 删掉后，它在「参与刷流的站点」里的旧键不会被清掉，留一条对不上任何站点的悬空项，
     # 接口回的 removed.domain 也和前端卡片上的键不一致。
     domain = _raw_domain(removed) or str(removed.get("name") or "")
-    _sync_references(domain, str(removed.get("name") or ""))
+    note = _sync_references(domain, str(removed.get("name") or ""))
     logger.info(f"已删除站点：{removed.get('name')}（{domain or key}）")
-    return jsonify({"ok": True, "removed": {"name": removed.get("name"), "domain": domain}})
+    return jsonify({"ok": True, "removed": {"name": removed.get("name"), "domain": domain}, "note": note})
 
 
 def _refresh_one(key: str) -> dict:
