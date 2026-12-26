@@ -7264,3 +7264,47 @@ body {
     border-color: #e6eefb !important;
     box-shadow: inset 3px 0 0 #5a9bff;
 }
+
+/* ===== 全站视觉统一 v4.4：主菜单回归平齐（2026-12-26） ===== */
+/* 去掉胶囊底、统一成一整排等高标签：文字一条基线，选中态只用底部 2px 线 */
+.app-header .el-menu { align-items: stretch; }
+.app-header-inner .el-menu-item,
+.app-header-inner .el-sub-menu {
+    height: auto;
+    align-self: stretch;
+    display: flex;
+}
+.app-header-inner .el-menu-item,
+.app-header-inner .el-sub-menu__title {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    height: 100%;
+    line-height: normal;
+    margin: 0;
+    padding: 0 16px;
+    border-radius: 0;
+    background: transparent !important;
+    box-shadow: inset 0 -2px 0 transparent;
+    color: #c3d0e2 !important;
+    font-size: 13.5px;
+    font-weight: 500;
+    letter-spacing: .2px;
+    transition: color .16s ease, box-shadow .16s ease, background .16s ease;
+}
+.app-header-inner .el-menu-item:last-child { padding: 0 16px; }
+.app-header-inner .el-sub-menu__title { padding: 0 10px 0 16px; }
+.app-header-inner .el-menu-item:hover,
+.app-header-inner .el-sub-menu__title:hover {
+    background: transparent !important;
+    color: #ffffff !important;
+    box-shadow: inset 0 -2px 0 rgba(255, 255, 255, .22);
+}
+.app-header-inner .el-menu-item.is-active,
+.app-header-inner .el-sub-menu.is-active > .el-sub-menu__title,
+.app-header-inner .el-sub-menu.is-opened > .el-sub-menu__title {
+    background: transparent !important;
+    color: #a8f0c4 !important;
+    box-shadow: inset 0 -2px 0 #67c23a;
+    border-radius: 0;
+}
