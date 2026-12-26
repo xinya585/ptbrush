@@ -678,6 +678,72 @@ def _guess_mime(content: bytes, ctype: str = "") -> str:
     return "image/x-icon"
 
 
+_LINK_TAG_RE = re.compile(r"<link\b[^>]*>", re.IGNORECASE)
+_REL_RE = re.compile(r"""\brel\s*=\s*["']?([^"'>]+)""", re.IGNORECASE)
+_HREF_RE = re.compile(r"""\bhref\s*=\s*["']?([^"'\s>]+)""", re.IGNORECASE)
+_SIZES_RE = re.compile(r"""\bsizes\s*=\s*["']?([0-9]+)x[0-9]+""", re.IGNORECASE)
+
+
+def _abs_url(base: str, href: str) -> str:
+    """把页面里的图标地址补成绝对地址。"""
+    base = str(base or "").rstrip("/")
+    href = str(href or "").strip()
+    if not base or not href:
+        return ""
+    if href.startswith("//"):
+        return "https:" + href
+    if href.startswith("http://") or href.startswith("https://"):
+        return href
+    if href.startswith("/"):
+        return base + href
+    return base + "/" + href
+
+
+def _icon_candidates(html: str, base: str) -> List[str]:
+    """从页面 <link> 里排图标候选：apple-touch-icon（大图优先）→ rel=icon → 默认路径。
+
+    只试 /favicon.ico 的做法在很多站上只能拿到 16×16，放大后明显糊；页面里声明的
+    apple-touch-icon 通常是 180×180，比 favicon 清晰一个量级。
+    """
+    apple: List[tuple] = []
+    icons: List[str] = []
+    for tag in _LINK_TAG_RE.findall(html or ""):
+        rel_m = _REL_RE.search(tag)
+        href_m = _HREF_RE.search(tag)
+        if not rel_m or not href_m:
+            continue
+        rel = rel_m.group(1).strip().lower()
+        if "icon" not in rel:
+            continue
+        href = href_m.group(1).strip()
+        if not href or href.startswith("data:"):
+            continue
+        url = _abs_url(base, href)
+        if not url:
+            continue
+        if "apple-touch-icon" in rel:
+            size_m = _SIZES_RE.search(tag)
+            px = int(size_m.group(1)) if size_m else 180
+            apple.append((px, url))
+        else:
+            icons.append(url)
+    apple.sort(key=lambda item: item[0], reverse=True)
+    out = [u for _px, u in apple] + icons
+    for tail in ("/favicon.ico", "/favicon.png", "/favicon.svg"):
+        url = _abs_url(base, tail)
+        if url:
+            out.append(url)
+    # 去重但保序，最多试 5 个：别让一个站把整轮同步拖住
+    seen = set()
+    unique: List[str] = []
+    for url in out:
+        if url in seen:
+            continue
+        seen.add(url)
+        unique.append(url)
+    return unique[:5]
+
+
 def fetch_site_icon(site: SiteModel, timeout: int = 10) -> bool:
     """
     给站点补齐图标，只在「还没有图标」或「有更好的库图标可换」时动手。
@@ -692,11 +758,14 @@ def fetch_site_icon(site: SiteModel, timeout: int = 10) -> bool:
     domain = _domain(site)
     # 先试站点库：库里的图标是 128×128，比 favicon.ico 的 16×16 清晰得多
     try:
-        from tasks.predessert import library_icon
+        from tasks.predessert import library_icon_ex
 
-        hit = library_icon(domain)
+        hit = library_icon_ex(domain)
         if hit and site_store.save_icon(
-                domain, site.name, f"repo:pre-dessert-sites/{domain}", hit[0], hit[1]):
+                domain, site.name,
+                f"repo:pre-dessert-sites/{hit[2]}.png" if hit[2] else f"repo:pre-dessert-sites/{domain}",
+                hit[0], hit[1]):
+            site_store.icon_clear_retry(domain)
             return True
     except Exception:  # noqa: BLE001
         pass
@@ -711,11 +780,37 @@ def fetch_site_icon(site: SiteModel, timeout: int = 10) -> bool:
             return True
     except Exception:
         pass
-    for path in ("/favicon.ico", "/favicon.png"):
+    # 失败退避：上一次没抓到的站按 1/3/7 天再来，避免每轮同步都被同一个站拖十几秒
+    try:
+        wait_until = site_store.icon_retry_after(domain)
+        if wait_until and time.time() < wait_until:
+            logger.debug(
+                f"[{site.name}] 图标上次没抓到，退避到 "
+                f"{time.strftime('%m-%d %H:%M', time.localtime(wait_until))} 再试"
+            )
+            return False
+    except Exception:  # noqa: BLE001
+        pass
+
+    # 候选顺序：页面自己声明的 apple-touch-icon / rel=icon（通常比 favicon 清晰）→ 默认路径
+    candidates: List[str] = []
+    try:
+        page = _get(site, base, headers={"User-Agent": UA}, timeout=timeout)
+        if page.status_code < 400:
+            candidates = _icon_candidates(page.text or "", base)
+    except Exception as e:  # noqa: BLE001
+        logger.debug(f"[{site.name}] 读页面找图标失败：{e}")
+    if not candidates:
+        candidates = [u for u in (
+            _abs_url(base, "/favicon.ico"),
+            _abs_url(base, "/favicon.png"),
+            _abs_url(base, "/favicon.svg"),
+        ) if u]
+    for url in candidates:
         try:
-            resp = _get(site, f"{base}{path}", headers={"User-Agent": UA}, timeout=timeout)
+            resp = _get(site, url, headers={"User-Agent": UA}, timeout=timeout)
         except Exception as e:  # noqa: BLE001
-            logger.debug(f"[{site.name}] 抓图标失败 {path}：{e}")
+            logger.debug(f"[{site.name}] 抓图标失败 {url}：{e}")
             continue
         if resp.status_code >= 400:
             continue
@@ -727,12 +822,17 @@ def fetch_site_icon(site: SiteModel, timeout: int = 10) -> bool:
         if not mime:
             # 200 也可能是网页（未登录跳转 / 软 404 / 维护页）：当图标存进去只会显示破图
             logger.debug(
-                f"[{site.name}] {path} 返回的不是图片（content-type={ctype or '无'}），跳过"
+                f"[{site.name}] {url} 返回的不是图片（content-type={ctype or '无'}），跳过"
             )
             continue
-        if site_store.save_icon(domain, site.name, f"{base}{path}", content, mime):
+        if site_store.save_icon(domain, site.name, url, content, mime):
+            site_store.icon_clear_retry(domain)
             return True
     logger.debug(f"[{site.name}] 没有抓到可用图标")
+    try:
+        site_store.icon_mark_fail(domain)
+    except Exception:  # noqa: BLE001
+        pass
     return False
 
 

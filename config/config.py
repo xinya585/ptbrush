@@ -95,6 +95,11 @@ def normalize_promotions(values) -> List[str]:
 
 class SiteModel(BaseModel):
     name: str
+    # 站名来源："" / "library" / "user"
+    #   "library" 名字来自站点库（pre-dessert-sites 的中文名），库里改名时自动跟；
+    #   "user"    用户在站点编辑里自己改过，站点库更新永不覆盖；
+    #   ""        老配置没有这个键：站点库同步只补标记，名字不是空的就不动（见 predessert._sync_names）。
+    name_source: str = ""
     # 解析器类型：mteam / nexusphp / rss，留空时按站点名、base_url、rss_url 自动推断
     type: str = ""
     # 站点域名键：跨表关联（图标/统计/账号快照）和流控隔离都用它。
@@ -169,6 +174,11 @@ class SiteModel(BaseModel):
         for h in self.headers or []:
             h.key = (h.key or "").strip()
             h.value = clean_header_value(h.value)
+
+        # 站名来源归一：只认 library / user，其它写法（大小写、空格）一律按空处理
+        self.name_source = str(self.name_source or "").strip().lower()
+        if self.name_source not in ("library", "user"):
+            self.name_source = ""
 
         # 站点地址没写协议时补 https://：requests 不做协议推断，裸域名会直接报
         # Invalid URL 'xxx/index.php': No scheme supplied，抓账号、抓种、下载全挂

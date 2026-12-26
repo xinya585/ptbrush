@@ -53,13 +53,35 @@ def _norm_domain(value) -> str:
     return ALIAS.get(d, d)
 
 
+ETAG_FILE = DATA_DIR / "etag.txt"
+TRY_FILE = DATA_DIR / "last_try.txt"
+
+
+class _NotModified(Exception):
+    """上游站点库没有变化（ETag / Last-Modified 命中 304）。"""
+
+
 def _download(dest: Path, timeout: int = 60) -> int:
-    """下载库压缩包；返回字节数（失败抛异常，由调用方兜底）。"""
+    """下载库压缩包；返回字节数（失败抛异常，由调用方兜底）。
+
+    带条件请求：上次拿到的 ETag / Last-Modified 原样带回去，上游没变就是 304，
+    连 26 MiB 的包都不用下、更不用解压。以前每次（周一 / 手动 / 启动）都整包重来。
+    """
     dest.parent.mkdir(parents=True, exist_ok=True)
+    headers = {}
+    try:
+        etag = ETAG_FILE.read_text(encoding="utf-8").strip()
+    except OSError:
+        etag = ""
+    if etag:
+        headers["If-None-Match"] = etag
     # 下载中的临时文件带上线程/随机后缀：两个下载同时写同一个 .part 会互相截断
     tmp = dest.with_name(f"{dest.name}.part.{uuid.uuid4().hex[:8]}")
     try:
-        with requests.get(LIB_URL, timeout=timeout, stream=True, allow_redirects=True) as resp:
+        with requests.get(LIB_URL, headers=headers, timeout=timeout, stream=True,
+                          allow_redirects=True) as resp:
+            if resp.status_code == 304:
+                raise _NotModified()
             resp.raise_for_status()
             with open(tmp, "wb") as fh:
                 for chunk in resp.iter_content(chunk_size=256 * 1024):
@@ -69,6 +91,12 @@ def _download(dest: Path, timeout: int = 60) -> int:
         if size < 2 * 1024 * 1024:
             raise ValueError(f"下载内容过小（{size} 字节），可能不是有效的压缩包")
         tmp.replace(dest)
+        new_etag = resp.headers.get("ETag") or resp.headers.get("Last-Modified") or ""
+        if new_etag:
+            try:
+                ETAG_FILE.write_text(new_etag, encoding="utf-8")
+            except OSError:
+                pass
         return size
     finally:
         if tmp.exists():
@@ -150,6 +178,88 @@ def _site_map(repo: Path) -> dict:
                 if host:
                     by_domain.setdefault(host, (sid, name))
     return by_domain
+
+
+def _sync_names(site_map: dict) -> list:
+    """把站点库里的中文名回写到 config.toml，返回改名清单。
+
+    为什么要有 name_source：
+    - "user"    用户自己改过名字 → 永不覆盖（库里的叫法不一定比用户的好）；
+    - "library" 名字来自站点库 → 库里改名了就跟；
+    - ""（老配置，没有这个键）→ 首次同步只做一次判定：名字是空的、或者干脆就是域名，
+      说明没人给它起过名字，用库名并标 library；名字是用户自己起过的（既不是域名也不是库名），
+      直接标 user 冻结，绝不在升级后的第一轮把界面上的站名悄悄换掉。
+    """
+    try:
+        from web.config_io import atomic_write, config_lock, read_raw
+    except Exception as e:  # noqa: BLE001
+        logger.debug(f"[pre-dessert-sites] 读配置模块失败，跳过改名同步：{e}")
+        return []
+
+    renamed = []
+    marked_user = []
+    try:
+        with config_lock():
+            raw = read_raw()
+            sites = list(raw.get("sites") or [])
+            changed = False
+            for item in sites:
+                if not isinstance(item, dict):
+                    continue
+                domain = _norm_domain(item.get("domain") or item.get("base_url") or "")
+                hit = site_map.get(domain)
+                if not hit:
+                    continue
+                lib_name = str(hit[1] or "").strip()
+                cur = str(item.get("name") or "").strip()
+                src = str(item.get("name_source") or "").strip().lower()
+                if src == "user":
+                    continue
+                if not lib_name:
+                    continue
+                if cur == lib_name:
+                    if src != "library":
+                        item["name_source"] = "library"
+                        changed = True
+                    continue
+                if src != "library":
+                    # 老配置首次判定
+                    if cur and cur != domain:
+                        item["name_source"] = "user"
+                        marked_user.append({"domain": domain, "name": cur})
+                        changed = True
+                        continue
+                item["name"] = lib_name
+                item["name_source"] = "library"
+                renamed.append({"domain": domain, "old": cur, "new": lib_name})
+                changed = True
+            if changed:
+                raw["sites"] = sites
+                atomic_write(raw)
+    except Exception as e:  # noqa: BLE001
+        logger.warning(f"[pre-dessert-sites] 站点名同步失败（跳过，不影响图标）：{e}")
+        return []
+
+    # 改名要连带把「参与刷流站点 / 统计 / 加种流水」里按站名存的引用一起迁走
+    if renamed:
+        try:
+            from web.blueprints.api_sites import _migrate_site_name
+
+            for row in renamed:
+                _migrate_site_name(row["old"], row["new"])
+                logger.info(
+                    f"[pre-dessert-sites] 站名跟随站点库：{row['old']} → {row['new']}"
+                    f"（{row['domain']}）"
+                )
+        except Exception as e:  # noqa: BLE001
+            logger.warning(f"[pre-dessert-sites] 站名迁移引用失败（名字已改）：{e}")
+    if marked_user:
+        logger.debug(
+            "[pre-dessert-sites] "
+            + str(len(marked_user))
+            + " 个站点已有自定义站名，标记为 user，后续库更新不再覆盖"
+        )
+    return renamed
 
 
 def _flatten_diff(old, new, path="", out=None) -> list:
@@ -237,8 +347,13 @@ def library_map() -> dict:
     return _load_library()[1]
 
 
-def library_icon(domain: str):
-    """从站点库文件里取图标：返回 (bytes, mime) 或 None。"""
+def library_icon_ex(domain: str):
+    """从站点库文件里取图标：返回 (bytes, mime, sid) 或 None。
+
+    带上 sid 是为了让所有写入方用同一个来源标记 `repo:pre-dessert-sites/<sid>.png`：
+    profile 侧以前自己拼 `repo:pre-dessert-sites/<域名>`，和这里写法不同，
+    同一张图会被判成「变了」反复重写，图标版本号跟着跳。
+    """
     alias_map, groups = _load_library()[1], _load_library()[0]
     host = alias_map.get(str(domain or "").lower())
     if not host:
@@ -253,7 +368,13 @@ def library_icon(domain: str):
         return None
     if not content or len(content) > MAX_ICON_BYTES:
         return None
-    return content, "image/png"
+    return content, "image/png", str(entry["sid"])
+
+
+def library_icon(domain: str):
+    """从站点库文件里取图标：返回 (bytes, mime) 或 None。"""
+    hit = library_icon_ex(domain)
+    return (hit[0], hit[1]) if hit else None
 
 
 def _used_sites() -> dict:
@@ -313,8 +434,9 @@ def _sync_icons(repo: Path, site_map: dict, used: dict) -> dict:
                 continue
         changed = bool(cur)
         url = f"repo:pre-dessert-sites/{sid}.png"
-        if site_store.save_icon(domain, hit[1], url, content, "image/png"):
-            (updated if changed else filled).append(f"{domain}←{sid}")
+        # 图标记录里的站名用当前配置里的名字：用户自定义过名字时显示他自己的叫法
+        site_store.save_icon(domain, getattr(site, "name", "") or hit[1], url, content, "image/png")
+        (updated if changed else filled).append(f"{domain}←{sid}")
     return {
         "filled": filled,
         "updated": updated,
@@ -375,6 +497,39 @@ def read_report() -> dict:
 _UPDATE_LOCK = threading.Lock()
 
 
+def maybe_update_async(min_hours: float = 72, retry_hours: float = 6) -> bool:
+    """打开站点页时顺带检查：距上次同步超过 min_hours 就后台跑一次。
+
+    定时任务仍然兜底（长期不开页面的机器），这里是为了「库更新了、人也正好在看」时
+    不用等下一周。retry_hours 防抖动：上次尝试失败也会留下时间戳，
+    连续刷新页面不会反复触发下载。
+    """
+    now = datetime.now()
+    try:
+        last = datetime.strptime(str(read_report().get("time") or ""), "%Y-%m-%d %H:%M:%S")
+    except Exception:  # noqa: BLE001
+        last = None
+    if last and (now - last).total_seconds() < min_hours * 3600:
+        return False
+    try:
+        tried = datetime.strptime(TRY_FILE.read_text(encoding="utf-8").strip(), "%Y-%m-%d %H:%M:%S")
+    except Exception:  # noqa: BLE001
+        tried = None
+    if tried and (now - tried).total_seconds() < retry_hours * 3600:
+        return False
+    if _UPDATE_LOCK.locked():
+        return False
+    try:
+        TRY_FILE.parent.mkdir(parents=True, exist_ok=True)
+        TRY_FILE.write_text(now.strftime("%Y-%m-%d %H:%M:%S"), encoding="utf-8")
+    except OSError:
+        pass
+    threading.Thread(
+        target=update_library, kwargs={"reason": "打开站点页触发"}, daemon=True
+    ).start()
+    return True
+
+
 def update_library(reason: str = "计划任务") -> dict:
     """站点库更新的唯一入口：计划任务 / 启动首次同步 / 手动「立即更新」都走这里。
 
@@ -412,7 +567,16 @@ def _do_update(reason: str) -> dict:
     }
     try:
         zip_path = DATA_DIR / "main.zip"
-        size = _download(zip_path)
+        try:
+            size = _download(zip_path)
+        except _NotModified:
+            report["ok"] = True
+            report["skipped"] = True
+            report["message"] = "上游站点库没有变化（ETag 命中），本次跳过下载与解压"
+            logger.info(f"[pre-dessert-sites] {report['message']}")
+            report["seconds"] = round(time.time() - started, 1)
+            _write_report(report)
+            return report
         report["zip_bytes"] = size
 
         # 解压后立刻删包：不再让 26 MiB 的 main.zip 常驻，需要时会自动重下
@@ -430,8 +594,18 @@ def _do_update(reason: str) -> dict:
         report["repo_sites"] = len(list((REPO_DIR / "site_config" / "sites").glob("*.json")))
         report["matched_sites"] = len([d for d in used if d in site_map])
 
+        # 站名先同步（紧跟库里的中文名），再同步图标：图标写入要用站点当前的名字
+        try:
+            report["names_updated"] = _sync_names(site_map)
+        except Exception as e:  # noqa: BLE001
+            logger.warning(f"[pre-dessert-sites] 站名同步异常（跳过）：{e}")
+            report["names_updated"] = []
         icons = _sync_icons(REPO_DIR, site_map, used)
         report["icons"] = icons
+        try:
+            report["icon_retry"] = site_store.icon_retry_report()
+        except Exception:  # noqa: BLE001
+            report["icon_retry"] = {}
         adapters = _sync_adapters(REPO_DIR, site_map, used)
         report["adapters_changed"] = adapters
 
@@ -445,6 +619,9 @@ def _do_update(reason: str) -> dict:
             extra += f"、库里没有而在线补抓 {online_n}"
         if missing_n:
             extra += f"、仍缺 {missing_n}"
+        names_n = len(report.get("names_updated") or [])
+        if names_n:
+            extra += f"、站名跟随库更新 {names_n} 个"
         msg = (
             f"库内站点 {report['repo_sites']} 个，命中我们用到的 {report['matched_sites']} 个；"
             f"图标新增 {len(icons['filled'])}、更新 {len(icons['updated'])}、未变 {icons['same']}{extra}；"

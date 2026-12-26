@@ -6399,6 +6399,17 @@ body {
     font-size: 12px; font-weight: 600; color: #5b6b82;
 }
 .sm-l .el-button { font-size: 11px; }
+/* 站名来源小标记：跟随站点库 / 自定义 */
+.sm-src {
+    align-self: center;
+    padding: 1px 6px;
+    border-radius: 999px;
+    font-size: 10.5px; font-weight: 500; letter-spacing: .2px;
+    line-height: 16px;
+    white-space: nowrap;
+}
+.sm-src.lib { color: #1f6feb; background: rgba(31, 111, 235, .1); border: 1px solid rgba(31, 111, 235, .22); }
+.sm-src.own { color: #8a94a6; background: rgba(138, 148, 166, .1); border: 1px solid rgba(138, 148, 166, .22); }
 
 /* 说明文字：默认折两行，点「展开说明」看全 */
 .sm-help {

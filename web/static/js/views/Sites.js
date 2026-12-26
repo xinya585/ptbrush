@@ -45,6 +45,10 @@ function humanBytes(n) {
 function emptySite() {
     return {
         name: '',
+        // 名字来源：'' 未标记 / 'library' 跟随站点库 / 'user' 用户自定义
+        name_source: '',
+        // 站点库里这个站的中文名（取不到为空），编辑弹窗「用库名」用
+        library_name: '',
         type: '',
         base_url: '',
         rss_url: '',
@@ -163,8 +167,15 @@ export default defineComponent({
             const icons = r.icons || {};
             const total = (icons.filled || []).length + (icons.updated || []).length + (icons.same || 0);
             const stamp = String(r.time || '').slice(5, 16);
-            let text = `站点库已同步 ${stamp} ｜ 图标 ${total} 张`;
             if (!r.ok) return `站点库同步失败（${stamp}）：${String(r.message || '').slice(0, 40)}`;
+            // 上游没变：这次根本没下载解压，别显示「图标 0 张」误导成丢图了
+            if (r.skipped) return `站点库无变化 ${stamp} ｜ 已跳过下载`;
+            let text = `站点库已同步 ${stamp} ｜ 图标 ${total} 张`;
+            // 上次没抓到图的站按 1/3/7 天退避，这里给个明确的「还在等」
+            const retryN = Object.keys(r.icon_retry || {}).length;
+            if (retryN) text += ` ｜ 待重试 ${retryN} 个`;
+            const renamed = (r.names_updated || []).length;
+            if (renamed) text += ` ｜ 站名跟随库 ${renamed} 个`;
             if (libChanged.value) text += ` ｜ 适配变化 ${libChanged.value} 个，去日志看`;
             return text;
         });
@@ -566,6 +577,8 @@ export default defineComponent({
             return {
                 old_domain: oldDomain.value,
                 name: (d.name || '').trim(),
+                // 名字来源：手动改过名字 → user（库更新不覆盖）；点「用库名」→ library（跟着库走）
+                name_source: d.name_source || '',
                 type: resolveType(d),
                 base_url: (d.base_url || '').trim(),
                 enabled: d.enabled !== false,
@@ -612,6 +625,15 @@ export default defineComponent({
                     timeout: Number(d.timeout) || 0,
                 },
             };
+        }
+
+        // 「用库名」：把名字换回站点库里的中文名，并把来源标成 library，
+        // 之后库里改名会自动跟着变（手动改过名字则来源是 user，库更新不覆盖）
+        function useLibName() {
+            const d = draft.value;
+            if (!d || !d.library_name) return;
+            d.name = d.library_name;
+            d.name_source = 'library';
         }
 
         function validate() {
@@ -1073,7 +1095,7 @@ export default defineComponent({
             browse, statusMeta, statusTitle, upText, downText, ratioText, seedingText,
             initialOf, iconBroken, barStyle, domainOf, humanBytes,
             headerValue, setHeaderValue, secretPlaceholder, secretBusy, secretError, loadSecret,
-            saveDraft, testDraft, removeSite,
+            saveDraft, testDraft, removeSite, useLibName,
             downloaders, shortHost, savePathPlaceholder,
             bulkDeleting, removeInvalid, removeAll, onMore,
             noticeOpen, noticeAck, openNotice, ackNotice, limitText,
@@ -1353,9 +1375,18 @@ export default defineComponent({
                             <div class="sm-card-b">
                                 <div class="sm-grid">
                                     <div class="sm-f">
-                                        <div class="sm-l">站点名称</div>
-                                        <el-input v-model="draft.name" placeholder="例如 家园 / 天空 / 馒头" />
-                                        <div class="sm-help">会写进种子名，建好后尽量别再改；改成中文不影响已存数据。</div>
+                                        <div class="sm-l">
+                                            站点名称
+                                            <span class="sm-src" :class="draft.name_source === 'library' ? 'lib' : 'own'">{{ draft.name_source === 'library' ? '跟随站点库' : (draft.name_source === 'user' ? '自定义' : '未标记') }}</span>
+                                        </div>
+                                        <el-input v-model="draft.name" placeholder="例如 家园 / 天空 / 馒头" @input="draft.name_source = 'user'" />
+                                        <div class="sm-help">
+                                            <template v-if="draft.library_name && draft.library_name !== draft.name">
+                                                站点库里的名字是「{{ draft.library_name }}」，
+                                                <a class="sm-link" href="#" @click.prevent="useLibName">用库名</a>
+                                            </template>
+                                            跟随站点库时库里改名会自动同步；手动改过就只认你起的名字，库更新不再覆盖。会写进种子名，建好后尽量别再改。
+                                        </div>
                                     </div>
                                     <div class="sm-f">
                                         <div class="sm-l">解析方式</div>

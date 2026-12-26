@@ -211,9 +211,26 @@ def _site_payload(site, snapshot=None, statistic=None) -> dict:
         "message": snap.get("message", ""),
         "updated_at": snap.get("updated_at", ""),
         "icon": _icon_url(domain),
+        # 站名来源与库里叫法：编辑弹窗据此显示「名字跟随站点库」并提供「用库名」
+        "name_source": str(getattr(site, "name_source", "") or ""),
+        "library_name": _library_name(domain),
         "statistic": statistic or {},
         "cooldown": int(throttle.cooldown_left(domain)),
     }
+
+
+def _library_name(domain: str) -> str:
+    """站点库里这个站的中文名（取不到返回空串）。"""
+    try:
+        from tasks.predessert import library_groups
+
+        host_map = {}
+        for group in library_groups():
+            for host in [group["domain"]] + list(group.get("aliases") or []):
+                host_map.setdefault(host, group["name"])
+        return str(host_map.get(str(domain or "").lower()) or "")
+    except Exception:  # noqa: BLE001
+        return ""
 
 
 _QB_SEED_CACHE: dict = {"ts": 0.0, "data": {}}
@@ -405,12 +422,14 @@ def sites_icon():
 def predessert_status():
     """GET /api/sites/predessert —— 上一次「站点配置库」更新结果（含适配规则变化）。"""
     try:
-        from tasks.predessert import read_report
+        from tasks.predessert import maybe_update_async, read_report
 
+        # 打开站点页顺带检查：距上次同步超过 3 天就后台跑一次（定时任务仍兜底）
+        triggered = maybe_update_async()
         report = read_report()
     except Exception as e:  # noqa: BLE001
         return jsonify({"available": False, "error": str(e)}), 500
-    return jsonify({"available": bool(report), "report": report})
+    return jsonify({"available": bool(report), "report": report, "background": triggered})
 
 
 @api_sites_bp.route("/api/sites/predessert/sync", methods=["POST"])

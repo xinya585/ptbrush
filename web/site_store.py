@@ -36,6 +36,31 @@ def _domain_of(site: Dict[str, Any]) -> str:
     return site_domain_of(url) or ""
 
 
+def _library_site_name(domain: str) -> str:
+    """站点库里这个站的中文名（取不到返回空串）。仅用于判断新站名是不是用户自己起的。"""
+    raw = str(domain or "").strip().lower()
+    if not raw:
+        return ""
+    try:
+        from config.config import site_domain_of
+
+        host = site_domain_of(raw) or raw
+    except Exception:  # noqa: BLE001
+        host = raw
+    host = host.split("/")[0]
+    if "://" in host:
+        host = host.split("://", 1)[1]
+    try:
+        from tasks.predessert import library_groups
+
+        for group in library_groups():
+            if host == group.get("domain") or host in (group.get("aliases") or []):
+                return str(group.get("name") or "")
+    except Exception:  # noqa: BLE001
+        return ""
+    return ""
+
+
 def build_site(payload: Dict[str, Any], base: Optional[Dict[str, Any]] = None) -> SiteModel:
     """
     把前端提交的字段合成 SiteModel 并跑一遍校验。
@@ -69,6 +94,25 @@ def build_site(payload: Dict[str, Any], base: Optional[Dict[str, Any]] = None) -
     incoming_mode = str(incoming.get("site_quota_mode") or "").strip().lower()
     if "site_quota_mode" in incoming and incoming_mode in ("", "default"):
         merged["site_quota"] = 0
+
+    # 站名来源：用户改了名字就记 user（此后站点库更新不再覆盖）；
+    # 明确声明「跟库」（name_source=library，站点页「用库名」按钮走这条）时保留 library；
+    # 其余沿用原值，新站默认 library（库里改名时能跟上，用户一改就自动转 user）。
+    src = str(incoming.get("name_source") or "").strip().lower()
+    base_src = str((base or {}).get("name_source") or "").strip().lower()
+    old_name = str((base or {}).get("name") or "")
+    new_name = str(merged.get("name") or "")
+    if src not in ("library", "user"):
+        src = base_src if base_src in ("library", "user") else ""
+        if base and old_name and new_name and new_name != old_name and src != "library":
+            src = "user"
+        if not src:
+            # 新建站：名字就是库里的中文名（或库没收录这个站）→ 标 library，以后跟库走；
+            # 自己起了个和库不一样的名字 → 标 user，库更新不覆盖
+            if not base and new_name:
+                lib = _library_site_name(merged.get("domain") or merged.get("base_url") or "")
+                src = "library" if (not lib or new_name == lib) else "user"
+    merged["name_source"] = src
 
     # 掩码 / 空值的敏感字段沿用原值
     for field in ("cookie", "api_key", "token"):
@@ -122,6 +166,9 @@ def _dump(site: SiteModel) -> Dict[str, Any]:
             data.pop(field, None)
     if not data.get("domain"):
         data.pop("domain", None)
+    # 没有来源标记（老站/未知）就不写这个键，配置里不多一行噪音
+    if not data.get("name_source"):
+        data.pop("name_source", None)
     # 站点没单独填保存路径就不写这个键
     if data.get("save_path") == "":
         data.pop("save_path", None)

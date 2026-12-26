@@ -13,7 +13,10 @@
 - SiteIcon       favicon 的 base64 缓存，站点挂了也能正常显示图标
 """
 import base64
+import hashlib
+import json
 import re
+import threading
 from datetime import datetime
 from typing import Any, Dict, Optional
 
@@ -187,8 +190,25 @@ def statistic_of(domain: str) -> Dict:
     }
 
 
+def _icon_src(url: str) -> str:
+    """图标来源：库图（repo: 前缀）/ 站点 favicon（http 前缀）/ 其它手工来源。"""
+    text = str(url or "")
+    if text.startswith("repo:"):
+        return "library"
+    if text.startswith("http"):
+        return "favicon"
+    return "manual" if text else ""
+
+
 def save_icon(domain: str, name: str, url: str, content: bytes, mime: str = "image/x-icon") -> bool:
-    """把 favicon 的二进制存成 base64；同样的内容已存在就不重复写。"""
+    """把图标二进制存成 base64。
+
+    两条不写规则（都是为了「同一张图不被反复判成变了」）：
+    - 内容相同：直接返回 True，**连 url 都不改**。以前比的是「内容 + url」，两种来源写法
+      （repo:xxx.png / repo:xxx 域名）会轮流把对方判成变了，版本号跟着跳一次，浏览器白下一遍。
+    - 已有的是库图、新来的是站点 favicon 且内容不同：不覆盖。库图是 128×128，
+      favicon.ico 只有 16×16，谁后写谁生效的话图标会时清时糊。
+    """
     if not content or not domain:
         return False
     try:
@@ -199,7 +219,10 @@ def save_icon(domain: str, name: str, url: str, content: bytes, mime: str = "ima
     try:
         row = SiteIcon.get_or_none(SiteIcon.domain == domain)
         if row:
-            if row.base64 == encoded and row.url == url:
+            if row.base64 == encoded:
+                return True
+            if _icon_src(row.url) == "library" and _icon_src(url) != "library":
+                logger.debug(f"站点 {domain} 已有库图标，跳过 favicon 覆盖（{url}）")
                 return True
             row.base64 = encoded
             row.url = url
@@ -238,14 +261,24 @@ def icon_record(domain: str) -> Dict[str, str]:
 
 
 def icon_version(domain: str) -> str:
-    """图标版本号（按更新时间）：拼进 /api/sites/icon?domain=&v=，换图标后前端立即拿到新的。"""
+    """图标版本号：**内容指纹**（sha1 前 10 位），拼进 /api/sites/icon?domain=&v=。
+
+    以前用 updated_time（分钟级）：同一张图被别的来源路径重写一次，版本号就跳一格，
+    浏览器把一模一样的图再下一遍。改成内容指纹后，内容不变版本号永远不变。
+    """
     try:
         row = SiteIcon.get_or_none(SiteIcon.domain == domain)
     except Exception:
         row = None
-    if not row or not row.base64 or not row.updated_time:
+    if not row or not row.base64:
         return ""
-    return row.updated_time.strftime("%y%m%d%H%M")
+    try:
+        raw = base64.b64decode(row.base64)
+    except Exception:
+        return ""
+    if not raw:
+        return ""
+    return hashlib.sha1(raw).hexdigest()[:10]
 
 
 def has_icon(domain: str) -> bool:
@@ -286,6 +319,82 @@ def icon_broken(domain: str) -> bool:
     if mime == "image/svg+xml" and b"<svg" not in body[:2048].lower():
         return True
     return False
+
+
+_RETRY_LOCK = threading.Lock()
+_RETRY_FILE = "icon_retry.json"
+_RETRY_STEPS = (1 * 86400, 3 * 86400, 7 * 86400)
+
+
+def _retry_path():
+    from paths import data_dir
+
+    return data_dir() / _RETRY_FILE
+
+
+def _retry_load() -> Dict[str, Dict[str, float]]:
+    try:
+        raw = json.loads(_retry_path().read_text(encoding="utf-8"))
+        return raw if isinstance(raw, dict) else {}
+    except Exception:
+        return {}
+
+
+def _retry_save(data: Dict[str, Dict[str, float]]) -> None:
+    try:
+        path = _retry_path()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_suffix(".json.tmp")
+        tmp.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+        tmp.replace(path)
+    except Exception as e:  # noqa: BLE001
+        logger.debug(f"图标重试记录写入失败（忽略）：{e}")
+
+
+def icon_retry_after(domain: str) -> float:
+    """该站图标抓取的下次可尝试时间戳；0 表示没有退避限制。
+
+    失败的站以前每次同步都重抓一遍，两个 10 秒超时的站就能让整轮同步多等二十秒。
+    """
+    if not domain:
+        return 0.0
+    with _RETRY_LOCK:
+        row = _retry_load().get(domain) or {}
+    try:
+        return float(row.get("next") or 0)
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def icon_mark_fail(domain: str) -> float:
+    """记一次抓取失败并返回下次可尝试时间戳（1/3/7 天递进，封顶 7 天）。"""
+    if not domain:
+        return 0.0
+    with _RETRY_LOCK:
+        data = _retry_load()
+        row = dict(data.get(domain) or {})
+        fails = int(row.get("fails") or 0) + 1
+        delay = _RETRY_STEPS[min(fails, len(_RETRY_STEPS)) - 1]
+        next_at = datetime.now().timestamp() + delay
+        data[domain] = {"fails": fails, "next": next_at}
+        _retry_save(data)
+    return next_at
+
+
+def icon_clear_retry(domain: str) -> None:
+    """抓到图标就清掉退避记录。"""
+    if not domain:
+        return
+    with _RETRY_LOCK:
+        data = _retry_load()
+        if data.pop(domain, None) is not None:
+            _retry_save(data)
+
+
+def icon_retry_report() -> Dict[str, Dict[str, float]]:
+    """给报告/页面用的退避快照：{domain: {fails, next}}。"""
+    with _RETRY_LOCK:
+        return dict(_retry_load())
 
 
 def rename_domain(old: str, new: str) -> None:
