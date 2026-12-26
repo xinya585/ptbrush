@@ -1137,6 +1137,7 @@ def sites_bulk_delete():
         targets = [item for item in sites if status_of(item) == "error"]
         remaining = [item for item in sites if status_of(item) != "error"]
 
+    flip_note = ""
     skipped_unknown = 0
     if mode == "invalid":
         skipped_unknown = sum(1 for item in sites if status_of(item) == "unknown")
@@ -1166,10 +1167,27 @@ def sites_bulk_delete():
         brush = dict(raw.get("brush") or {})
         old_targets = list(brush.get("target_sites") or [])
         new_targets = [t for t in old_targets if str(t) not in keys and str(t) not in names]
+        brush_changed = False
         if new_targets != old_targets:
             brush["target_sites"] = new_targets
-            raw["brush"] = brush
+            brush_changed = True
             logger.info(f"批量删除时顺带从「参与刷流的站点」移除 {len(old_targets) - len(new_targets)} 个")
+        # 空列表的语义是「全部站点参与」：批量删掉的正好是名单里最后几个站、而配置里还剩别的站时，
+        # 留成空列表会把「只刷这几个」直接翻成「全都刷」，那些没勾过的站会从下一轮起被抓种、加种。
+        # 和单个删除的 _sync_references() 同一口径：这种收窄改成「一个都不参与」，让用户自己回去勾。
+        # 配置里一个站都不剩时不动（那时空列表本来就等于不刷任何站），名单本来就空的也不动。
+        if not new_targets and old_targets and remaining and not bool(brush.get("target_none")):
+            brush["target_none"] = True
+            brush_changed = True
+            flip_note = (
+                "参与刷流的名单里没有别的站点了，已改成「没有站点参与刷流」"
+                "（否则会翻成「全部站点都刷」）。要刷别的站，请到站点页把它们勾上。"
+            )
+            logger.warning(
+                f"批量删除（{mode}）后参与刷流名单会变空，已改成「没有站点参与」，避免变成全站参与"
+            )
+        if brush_changed:
+            raw["brush"] = brush
         atomic_write(raw)
 
     from ptsite.profile import clear_cache
@@ -1195,6 +1213,7 @@ def sites_bulk_delete():
             "remaining": len(remaining),
             "skipped_unknown": skipped_unknown,
             "message": f"已删除 {len(removed)} 个站点",
+            "note": flip_note,
         }
     )
 

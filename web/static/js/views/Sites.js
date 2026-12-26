@@ -751,6 +751,10 @@ export default defineComponent({
                 const res = await api.post('/api/sites/bulk-delete', { mode });
                 if (!res || res.ok === false) {
                     ElMessage.warning((res && res.message) || '没有删除任何站点');
+                } else if (res.note) {
+                    // 删掉的正好是「参与刷流」名单里最后几个站时，后端会把名单改成
+                    // 「一个都不参与」（否则空名单等于全站参与），原因必须说出来
+                    ElMessage.warning(res.note);
                 } else {
                     ElMessage.success(res.message || `已删除 ${list.length} 个站点`);
                 }
