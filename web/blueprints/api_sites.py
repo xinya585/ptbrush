@@ -330,9 +330,8 @@ def _qb_seed_stats() -> dict:
 
 
 def _icon_url(domain: str) -> str:
-    """图标地址带版本号，换图标后不会命中浏览器旧缓存。"""
-    ver = site_store_db.icon_version(domain)
-    return f"/api/sites/icon?domain={domain}&v={ver}" if ver else f"/api/sites/icon?domain={domain}"
+    """图标地址带版本号，换图标后不会命中浏览器旧缓存（拼法统一在 ptsite.store.icon_url）。"""
+    return site_store_db.icon_url(domain)
 
 
 def _all_site_payloads() -> list:
@@ -413,8 +412,12 @@ def sites_icon():
         bad.headers["Cache-Control"] = "public, max-age=600"
         return bad
     resp = Response(content, mimetype=record.get("mime") or "image/x-icon")
-    # 带版本号后不需要长缓存：1 小时够用，站点换图标时 URL 也会变
-    resp.headers["Cache-Control"] = "public, max-age=3600"
+    # 地址里的 v 是图标内容指纹：对得上就长缓存；没带 v（老页面、参数广场这类自己拼的
+    # 地址）或 v 已过期（刚换过 logo）时必须回源校验，否则换完图标还能看到旧图一小时。
+    if (request.args.get("v") or "").strip() == site_store_db.icon_version(domain):
+        resp.headers["Cache-Control"] = "public, max-age=3600"
+    else:
+        resp.headers["Cache-Control"] = "no-cache"
     return resp
 
 

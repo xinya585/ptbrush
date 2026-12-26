@@ -19,6 +19,7 @@ import re
 import threading
 from datetime import datetime
 from typing import Any, Dict, Optional
+from urllib.parse import quote
 
 from loguru import logger
 
@@ -299,6 +300,22 @@ def icon_version(domain: str) -> str:
     if not raw:
         return ""
     return hashlib.sha1(raw).hexdigest()[:10]
+
+
+def icon_url(domain: str) -> str:
+    """站点图标的接口地址（带内容指纹版本号）。
+
+    图标响应是 `Cache-Control: public, max-age=3600`。地址里不带版本号时，换完 logo
+    浏览器还会拿缓存显示旧图最多一小时——站点页早就带上 `&v=` 了，仪表盘的刷流站点
+    表、参数广场的站点格子各自又拼了一遍不带版本号的地址，于是「站点页已经是新图、
+    别处还是旧图」。这里统一拼一处：所有调用方都走它，换图标时全站同时变。
+    """
+    text = str(domain or "").strip()
+    if not text:
+        return ""
+    base = f"/api/sites/icon?domain={quote(text, safe='')}"
+    ver = icon_version(text)
+    return f"{base}&v={ver}" if ver else base
 
 
 def has_icon(domain: str) -> bool:

@@ -244,6 +244,9 @@ def get_brush_sites():
             pass
 
         today = datetime.now().strftime("%Y-%m-%d")
+        # 图标地址统一走 ptsite.store.icon_url：带内容指纹版本号，换 logo 后仪表盘立刻跟着变
+        from ptsite.store import icon_url
+
         rows = []
         for site in picked:
             domain = site_key(site)
@@ -291,7 +294,7 @@ def get_brush_sites():
                 {
                     "domain": domain,
                     "name": site.name,
-                    "icon": "/api/sites/icon?domain={}".format(domain),
+                    "icon": icon_url(domain),
                     "ok": bool(snap and snap.ok and has_account),
                     "ratio": float(snap.ratio or 0) if snap else 0.0,
                     "upload": up,

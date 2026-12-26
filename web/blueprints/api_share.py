@@ -462,6 +462,10 @@ def api_share_sites():
         merged[key] = merged.get(key, 0) + int(count)
 
     sites = []
+    # 图标地址统一由后端给（带内容指纹版本号）：参数广场自己拼不带版本号的地址，
+    # 换完 logo 浏览器会拿缓存显示旧图一小时
+    from ptsite.store import icon_url
+
     for site in catalog:
         domain = site["domain"]
         sites.append(
@@ -471,12 +475,20 @@ def api_share_sites():
                 "configured": site.get("configured") == "1",
                 "count": merged.get(domain, 0),
                 "aliases": site.get("aliases") or [],
+                "icon": icon_url(domain),
             }
         )
     known = {s["domain"] for s in sites}
     for domain, count in merged.items():  # 目录里没有、但别人分享过的站也放进来
         if domain and domain not in known:
-            sites.append({"domain": domain, "name": domain, "configured": False, "count": count, "aliases": []})
+            sites.append({
+                "domain": domain,
+                "name": domain,
+                "configured": False,
+                "count": count,
+                "aliases": [],
+                "icon": icon_url(domain),
+            })
     sites.sort(key=lambda s: (0 if s["configured"] else 1, str(s["name"])))
     return jsonify(
         {

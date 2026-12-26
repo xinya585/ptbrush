@@ -21,6 +21,12 @@ function siteIconUrl(domain) {
     return `/api/sites/icon?domain=${encodeURIComponent(domain)}`;
 }
 
+// 后端 /api/share/sites 会带 icon（地址里带图标内容指纹版本号）：优先用它，
+// 换完 logo 不用等浏览器缓存过期。只有老接口/没有该字段时才退回自己拼。
+function siteIconOf(site) {
+    return (site && site.icon) || siteIconUrl(site && site.domain);
+}
+
 export default defineComponent({
     name: 'Share',
     setup() {
@@ -417,7 +423,7 @@ export default defineComponent({
         });
 
         return {
-            isSites, domain, siteName, siteIconUrl,
+            isSites, domain, siteName, siteIconUrl, siteIconOf,
             sites, general, sitesLoading, sitesError, siteKeyword, onlyConfigured, iconMiss, onIconError,
             visibleSites, siteTotal, shareTotal, loadSites, openSite,
             items, total, loading, sort, keyword, failed, loadList,
@@ -482,7 +488,7 @@ export default defineComponent({
                     </div>
 
                     <div class="sh-site-card" v-for="s in visibleSites" :key="s.domain" @click="openSite(s)">
-                        <img v-if="!iconMiss(s)" class="sh-site-logo" :src="siteIconUrl(s.domain)" :alt="s.name" loading="lazy" decoding="async"
+                        <img v-if="!iconMiss(s)" class="sh-site-logo" :src="siteIconOf(s)" :alt="s.name" loading="lazy" decoding="async"
                             @error="onIconError(s)" />
                         <div v-else class="sh-site-logo sh-site-logo-text">{{ String(s.name || s.domain).slice(0, 1) }}</div>
                         <div class="sh-site-main">
