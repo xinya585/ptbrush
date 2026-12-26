@@ -2630,20 +2630,32 @@ class QBTorrentService():
 
         picked: List[tuple] = []
         freed = 0
+        capped = False
         for t, qb, size in seeding:
             if total - freed <= limit_bytes:
                 break
             if cap > 0 and len(picked) >= cap:
+                capped = True
                 break
             picked.append((t, qb, size))
             freed += size
         if not picked:
             return 0
-        deferred = max(0, len(seeding) - len(picked))
+        # 「还有几颗要删」只在被每轮上限截住时才存在：正常删到上限以下就是收工，
+        # 剩下那些种子本来就该留着（以前把整池剩余都算成「留到下一轮」，日志会
+        # 出现「删 1 颗，另有 199 颗留到下一轮」，看着像被限流，其实已经够了）。
+        deferred = 0
+        if capped:
+            still = total - freed
+            for _t, _qb, size in seeding[len(picked):]:
+                if still <= limit_bytes:
+                    break
+                still -= size
+                deferred += 1
         logger.info(
             f"保种总量 {total / 1024 ** 3:.2f} GiB 超过上限 {limit_gb:g} GiB，"
             f"本轮按做种时长从长到短删 {len(picked)} 颗（约 {freed / 1024 ** 3:.2f} GiB）"
-            + (f"，另有 {deferred} 颗留到下一轮" if deferred else "")
+            + (f"，撞到每轮上限，下一轮预计再删 {deferred} 颗" if capped else "，删后已回到上限以下")
         )
 
         # 按下载器分组批量删：同一台只汇报一次、只发一次删除请求
@@ -2678,8 +2690,10 @@ class QBTorrentService():
                 )
 
         summary = f"保种总量删种完成，本次共删除 {deleted} 个种子"
-        if deferred or deferred_fail:
-            summary += f"（顺延到下一轮 {deferred + deferred_fail} 颗）"
+        if deferred:
+            summary += f"（受每轮上限限制，下一轮预计再删 {deferred} 颗）"
+        if deferred_fail:
+            summary += f"（{deferred_fail} 颗删除失败，下一轮重试）"
         logger.info(summary)
         return deleted
 
