@@ -24,8 +24,23 @@ from notify import clear_history, history, send_sample, send_test, status as not
 from notify.core import invalidate_config_cache
 from web.auth import login_required
 from web.config_io import atomic_write, read_raw, with_config_lock
+from web.validation import friendly_error
 
 api_notify_bp = Blueprint("api_notify", __name__)
+
+# 校验报错里的字段名换成页面上的说法：pydantic 的 loc 是英文键，直接抛给用户看不懂
+_FIELD_LABELS = {
+    "enabled": "启用通知",
+    "channels": "推送渠道",
+    "type": "渠道类型",
+    "name": "渠道名称",
+    "events": "接收事件",
+    "params": "渠道参数",
+    "merge_window_minutes": "合并窗口（分钟）",
+    "max_per_hour": "每小时最多发几条",
+    "quiet_hours": "静默时段",
+    "notify": "通知配置",
+}
 
 
 def _serialize_channel(channel) -> dict:
@@ -82,7 +97,8 @@ def update_notify():
         try:
             channel = NotifyChannelConfig.model_validate(item or {})
         except Exception as e:  # noqa: BLE001
-            return jsonify({"error": f"第 {idx} 个渠道配置有误：{e}"}), 400
+            detail = friendly_error(e, _FIELD_LABELS, "配置不合法")
+            return jsonify({"error": f"第 {idx} 个渠道配置有误：{detail}"}), 400
         if not channel.type:
             return jsonify({"error": f"第 {idx} 个渠道没选类型"}), 400
         # id 只用于前端定位渠道；没给就按位置补一个，重复则追加序号
@@ -107,14 +123,14 @@ def update_notify():
     try:
         notify_cfg = NotifyConfig.model_validate(payload)
     except Exception as e:  # noqa: BLE001
-        return jsonify({"error": f"通知配置校验失败：{e}"}), 400
+        return jsonify({"error": f"通知配置没保存：{friendly_error(e, _FIELD_LABELS)}"}), 400
 
     raw = read_raw()
     raw["notify"] = notify_cfg.model_dump()
     try:
         validate_config_dict(raw)
     except Exception as e:  # noqa: BLE001
-        return jsonify({"error": f"配置校验失败：{e}"}), 400
+        return jsonify({"error": f"配置没保存：{friendly_error(e, _FIELD_LABELS)}"}), 400
     try:
         atomic_write(raw)
     except Exception as e:  # noqa: BLE001
