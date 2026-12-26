@@ -3320,6 +3320,36 @@ class BrushService():
             return self._qb_of[alias]
         return self._qb
 
+    def _drop_sites_with_dead_downloader(self, names: List[str]):
+        """去掉「绑定的下载器在配置里、但本轮建不出客户端」的站点。
+
+        返回 (保留下来的站点名列表, 一句说明跳过原因的提示)。别名压根不在配置里
+        （下载器被删过、配置被手改）不算在这里：那种情况仍按老行为退回主下载器，
+        否则这类机器会整站静默停刷。
+        """
+        failed = {str(a) for a, _u, _r in (self._qb_failures or []) if str(a).strip()}
+        if not failed:
+            return names, ""
+        by_name = {
+            str(getattr(s, "name", "") or ""): s for s in (self._config.sites or [])
+        }
+        kept: List[str] = []
+        skipped: List[Tuple[str, str]] = []
+        for name in names:
+            alias = (getattr(by_name.get(name), "downloader", "") or "").strip() if by_name.get(name) else ""
+            if alias and alias in failed:
+                skipped.append((name, alias))
+            else:
+                kept.append(name)
+        if not skipped:
+            return kept, ""
+        note = (
+            "这些站点绑定的下载器本轮连不上，整轮跳过（不退回主下载器，避免种子落到另一块盘）: "
+            + "、".join(f"{n}→{a}" for n, a in skipped)
+        )
+        logger.warning(note)
+        return kept, note
+
     def _free_space_by_downloader(self) -> Dict[int, int]:
         """{id(下载器): 剩余字节}，一轮只查一次。
 
@@ -3501,6 +3531,16 @@ class BrushService():
         names = target_site_names(target, all_sites)
         if not names:
             logger.warning("「参与刷流的站点」没匹配到任何已启用站点，本次不挑种")
+            return []
+
+        # 站点绑了下载器、但那台下载器本轮连不上时，这个站整轮跳过：
+        # 退回到主下载器加种，种子会落到另一块盘（保存目录、体积配额、剩余空间也全按主盘算），
+        # 比这一轮少刷更要紧。别名压根不在配置里（下载器被删过）仍按老行为退回主下载器，
+        # 否则手改过配置的机器会整站静默停刷。
+        names, _dl_skip_note = self._drop_sites_with_dead_downloader(names)
+        if not names:
+            if _dl_skip_note:
+                logger.warning(f"{_dl_skip_note}；本轮没有可刷的站点")
             return []
 
         # 下载位轮值：按站点分别取候选池，再轮流取种。
