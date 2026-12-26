@@ -956,7 +956,7 @@ def sites_probe():
             "exclude_hr": exclude_hr,
             "min_free_hours": min_free_hours,
             "global_promotions": list(brush.promotions or []),
-            "global_min_free_hours": float(getattr(brush, "min_free_hours", 0) or 0),
+            "global_min_free_hours": float(getattr(brush, "min_free_hours", 5) or 0),
         },
         "items": items,
     })

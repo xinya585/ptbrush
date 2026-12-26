@@ -479,13 +479,13 @@ def site_filter_policy(site, brush_cfg):
         bool(getattr(brush_cfg, "exclude_hr", True)),
     )
 
-    min_free = opts.get("min_free_hours", getattr(brush_cfg, "min_free_hours", 0))
+    min_free = opts.get("min_free_hours", getattr(brush_cfg, "min_free_hours", 5))
     if min_free is None:
-        min_free = getattr(brush_cfg, "min_free_hours", 0)
+        min_free = getattr(brush_cfg, "min_free_hours", 5)
     try:
         min_free = float(min_free or 0)
     except (TypeError, ValueError):
-        min_free = float(getattr(brush_cfg, "min_free_hours", 0) or 0)
+        min_free = float(getattr(brush_cfg, "min_free_hours", 5) or 0)
     return promotions, bool(exclude_hr), min_free
 
 
@@ -1579,11 +1579,11 @@ class QBTorrentService():
         填 0 分钟或阈值填 0 都表示关闭。H&R 种子跳过（删了要挨站点处罚）。
         """
         try:
-            minutes = int(getattr(self._config.brush, "slow_delete_minutes", 0) or 0)
+            minutes = int(getattr(self._config.brush, "slow_delete_minutes", 15) or 0)
         except Exception:
             minutes = 0
         try:
-            threshold_mbps = float(getattr(self._config.brush, "slow_delete_speed", 0) or 0)
+            threshold_mbps = float(getattr(self._config.brush, "slow_delete_speed", 1.0) or 0)
         except Exception:
             threshold_mbps = 0.0
         if minutes <= 0 or threshold_mbps <= 0:
@@ -1703,7 +1703,7 @@ class QBTorrentService():
         except Exception:
             minutes = 0
         try:
-            threshold_mbps = float(getattr(self._config.brush, "slow_up_delete_speed", 0) or 0)
+            threshold_mbps = float(getattr(self._config.brush, "slow_up_delete_speed", 0.1) or 0)
         except Exception:
             threshold_mbps = 0.0
         if minutes <= 0 or threshold_mbps <= 0:
@@ -2478,7 +2478,7 @@ class QBTorrentService():
         # 以前这里绑的是 hr_seed_time，于是把「H&R 保种时长」填 0（界面上写着「不做时长回收，最稳妥」）
         # 会顺手把「这颗到底是不是 H&R」的核对也关掉——本地没标记的 H&R 种会被当成普通种删掉，
         # 站点那边照样记 H&R 处罚。两件事必须解耦。
-        need_check = bool(getattr(cfg, "seed_time", 0)) or bool(getattr(cfg, "seed_ratio", 0))
+        need_check = bool(getattr(cfg, "seed_time", 12)) or bool(getattr(cfg, "seed_ratio", 1))
         to_delete: Dict[int, List[str]] = {}
         keep_hashes: Set[str] = set()
         for t, reason, _qb in picked:
@@ -2738,12 +2738,12 @@ class QBTorrentService():
         H&R 种子和保护名单跳过；不在删种时间窗时整轮不动。
         """
         cfg = self._config.brush
-        black_dl = float(getattr(cfg, "black_car_dl_speed", 0) or 0)
-        black_up = float(getattr(cfg, "black_car_up_speed", 0) or 0)
-        black_min = int(getattr(cfg, "black_car_minutes", 0) or 0)
-        slow_dl = float(getattr(cfg, "slow_car_dl_speed", 0) or 0)
-        slow_up = float(getattr(cfg, "slow_car_up_speed", 0) or 0)
-        slow_min = int(getattr(cfg, "slow_car_minutes", 0) or 0)
+        black_dl = float(getattr(cfg, "black_car_dl_speed", 5.0) or 0)
+        black_up = float(getattr(cfg, "black_car_up_speed", 0.5) or 0)
+        black_min = int(getattr(cfg, "black_car_minutes", 10) or 0)
+        slow_dl = float(getattr(cfg, "slow_car_dl_speed", 0.5) or 0)
+        slow_up = float(getattr(cfg, "slow_car_up_speed", 0.2) or 0)
+        slow_min = int(getattr(cfg, "slow_car_minutes", 5) or 0)
         black_on = bool(getattr(cfg, "black_car_enabled", False)) and black_min > 0
         slow_on = bool(getattr(cfg, "slow_car_enabled", False)) and slow_min > 0
         # 四个阈值里任何一个填 0，这条规则都不会按用户以为的方式工作，和「低速下载 /
@@ -3604,11 +3604,11 @@ class BrushService():
             return 0, 0, 0
         cfg = self._config.brush
         try:
-            threshold = float(getattr(cfg, "download_speed_min", 0) or 0) * 1024 * 1024
+            threshold = float(getattr(cfg, "download_speed_min", 2.0) or 0) * 1024 * 1024
         except Exception:
             threshold = 0.0
         try:
-            window = max(60, int(getattr(cfg, "download_cycle", 600) or 600))
+            window = max(60, int(getattr(cfg, "download_cycle", 1200) or 1200))
         except Exception:
             window = 600
         active = waiting = slow = 0
@@ -3771,7 +3771,7 @@ class BrushService():
         except Exception as e:  # noqa: BLE001
             logger.debug(f"读取主下载器剩余空间失败（按未知处理）: {e}")
             free_bytes = 0
-        min_free_bytes = int(getattr(cfg, "min_disk_space", 0) or 0)
+        min_free_bytes = int(getattr(cfg, "min_disk_space", 100 * 1024 ** 3) or 0)
         # 站点绑定的下载器自己已经跑满：只跳过这个站，不整轮停
         speed_blocked = self._speed_blocked_sites()
 
@@ -4173,7 +4173,7 @@ class BrushService():
                 # 加种时已带 upLimit；对忽略该参数的老 qB 再补写一次，幂等
                 if new_hash:
                     qb.set_upload_limit(new_hash, site_limit)
-                    if bool(getattr(self._config.brush, "auto_reannounce", False)):
+                    if bool(getattr(self._config.brush, "auto_reannounce", True)):
                         new_by_qb.append((qb, new_hash))
                 self.last_stats["added"] = int(self.last_stats.get("added") or 0) + 1
                 # 配额就地累加：同一轮里后续候选按「已经加进去的」重新算。
@@ -4204,7 +4204,7 @@ class BrushService():
 
         if new_by_qb:
             try:
-                minutes = int(getattr(self._config.brush, "reannounce_minutes", 0) or 0)
+                minutes = int(getattr(self._config.brush, "reannounce_minutes", 5) or 0)
             except (TypeError, ValueError):
                 minutes = 0
             grouped: Dict[int, tuple] = {}
@@ -4286,7 +4286,7 @@ class BrushService():
 
     def _in_backoff(self, site: str, torrent_id) -> bool:
         """这个候选是否还在失败退避窗口内。"""
-        minutes = int(getattr(self._config.brush, "fail_backoff_minutes", 0) or 0)
+        minutes = int(getattr(self._config.brush, "fail_backoff_minutes", 1440) or 0)
         if minutes <= 0:
             return False
         cutoff = datetime.now() - timedelta(minutes=minutes)

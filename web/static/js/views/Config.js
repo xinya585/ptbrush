@@ -390,7 +390,9 @@ export default defineComponent({
                 const res = await api.post('/api/brush/run', {});
                 const added = Number((res && res.added) || 0);
                 const chk = (res && res.check) || {};
-                const deleted = Number(chk.conditions || 0) + Number(chk.volume || 0) + Number(chk.slow_up || 0);
+                // 手点这一轮会把「免费到期 / 无上传超时」和下面六条规则一起跑掉，
+                // 只加其中三条会让提示里的数字比实际少（删了好几颗却显示删 0 个）。
+                const deleted = Object.values(chk).reduce((sum, v) => sum + (Number(v) || 0), 0);
                 if (added > 0) {
                     ElMessage.success(`已运行一轮：新增 ${added} 个种子，删种检查完成（删 ${deleted} 个）`);
                 } else {
@@ -1000,7 +1002,7 @@ export default defineComponent({
                             <el-form-item label="删种时间窗">
                                 <el-input v-model="form.brush.delete_window" placeholder="留空=全天；例如 8-22" />
                                 <div class="field-help">
-                                    只在窗内执行条件类删种（做种时长、分享率、黑车慢车、低速、添加超时、无上传）。格式同工作时间：<code>8-22</code> 或 <code>20-23,0-6</code>。免费到期、促销失效两条止损规则<b>不受</b>它约束，否则会白烧下载量。
+                                    只在窗内执行条件类删种（做种时长、分享率、保种总量、黑车慢车、低速、添加超时、无上传）。格式同工作时间：<code>8-22</code> 或 <code>20-23,0-6</code>。免费到期、促销失效、站点已删种清理这几条止损规则<b>不受</b>它约束，否则会白烧下载量。
                                 </div>
                             </el-form-item>
                             <el-form-item label="qBittorrent 分类名">

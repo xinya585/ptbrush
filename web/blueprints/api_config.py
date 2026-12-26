@@ -48,12 +48,12 @@ def _serialize_brush(brush, sites=None) -> dict:
     return {
         "min_disk_space": humanize_size(brush.min_disk_space),
         "max_downloading_torrents": brush.max_downloading_torrents,
-        "download_speed_min": getattr(brush, "download_speed_min", 0) or 0,
-        "slow_delete_minutes": getattr(brush, "slow_delete_minutes", 0) or 0,
-        "slow_delete_speed": getattr(brush, "slow_delete_speed", 0) or 0,
+        "download_speed_min": getattr(brush, "download_speed_min", 2.0) or 0,
+        "slow_delete_minutes": getattr(brush, "slow_delete_minutes", 15) or 0,
+        "slow_delete_speed": getattr(brush, "slow_delete_speed", 1.0) or 0,
         "slow_up_delete_enabled": bool(getattr(brush, "slow_up_delete_enabled", False)),
         "slow_up_delete_minutes": getattr(brush, "slow_up_delete_minutes", 0) or 0,
-        "slow_up_delete_speed": getattr(brush, "slow_up_delete_speed", 0) or 0,
+        "slow_up_delete_speed": getattr(brush, "slow_up_delete_speed", 0.1) or 0,
         "max_no_activate_time": brush.max_no_activate_time,
         "free_end_delete_minutes": getattr(brush, "free_end_delete_minutes", 20),
         "work_time": brush.work_time or "",
@@ -70,17 +70,17 @@ def _serialize_brush(brush, sites=None) -> dict:
         "site_rotate_fetch": bool(getattr(brush, "site_rotate_fetch", False)),
         "site_rotate_download": bool(getattr(brush, "site_rotate_download", False)),
         # ---- 刷流新增项 ----
-        "seed_time": getattr(brush, "seed_time", 0),
-        "hr_seed_time": getattr(brush, "hr_seed_time", 0),
-        "seed_ratio": getattr(brush, "seed_ratio", 0),
+        "seed_time": getattr(brush, "seed_time", 12),
+        "hr_seed_time": getattr(brush, "hr_seed_time", 72),
+        "seed_ratio": getattr(brush, "seed_ratio", 1),
         # 保种总量上限（GB，0 = 关闭）：达到后按做种时长从长到短删最早的
         "seed_volume_gb": float(getattr(brush, "seed_volume_gb", 0) or 0),
         "condition_delete_max_per_round": int(getattr(brush, "condition_delete_max_per_round", 20) or 0),
         "include": getattr(brush, "include", "") or "",
         "exclude": getattr(brush, "exclude", "") or "",
-        "size": getattr(brush, "size", "") or "",
-        "seeder": getattr(brush, "seeder", "") or "",
-        "pubtime": getattr(brush, "pubtime", "") or "",
+        "size": getattr(brush, "size", "1-100") or "",
+        "seeder": getattr(brush, "seeder", "20") or "",
+        "pubtime": getattr(brush, "pubtime", "60") or "",
         "fail_backoff_minutes": getattr(brush, "fail_backoff_minutes", 1440),
         "qb_category": getattr(brush, "qb_category", "ptbrush") or "ptbrush",
         "check_interval": getattr(brush, "check_interval", 5),
@@ -88,19 +88,19 @@ def _serialize_brush(brush, sites=None) -> dict:
         "keep_tags": getattr(brush, "keep_tags", "") or "",
         "delete_window": getattr(brush, "delete_window", "") or "",
         "black_car_enabled": bool(getattr(brush, "black_car_enabled", False)),
-        "black_car_dl_speed": float(getattr(brush, "black_car_dl_speed", 0) or 0),
-        "black_car_up_speed": float(getattr(brush, "black_car_up_speed", 0) or 0),
-        "black_car_minutes": int(getattr(brush, "black_car_minutes", 0) or 0),
+        "black_car_dl_speed": float(getattr(brush, "black_car_dl_speed", 5.0) or 0),
+        "black_car_up_speed": float(getattr(brush, "black_car_up_speed", 0.5) or 0),
+        "black_car_minutes": int(getattr(brush, "black_car_minutes", 10) or 0),
         "slow_car_enabled": bool(getattr(brush, "slow_car_enabled", False)),
-        "slow_car_dl_speed": float(getattr(brush, "slow_car_dl_speed", 0) or 0),
-        "slow_car_up_speed": float(getattr(brush, "slow_car_up_speed", 0) or 0),
-        "slow_car_minutes": int(getattr(brush, "slow_car_minutes", 0) or 0),
+        "slow_car_dl_speed": float(getattr(brush, "slow_car_dl_speed", 0.5) or 0),
+        "slow_car_up_speed": float(getattr(brush, "slow_car_up_speed", 0.2) or 0),
+        "slow_car_minutes": int(getattr(brush, "slow_car_minutes", 5) or 0),
         "add_timeout_hours": float(getattr(brush, "add_timeout_hours", 0) or 0),
         "ratio_mode": getattr(brush, "ratio_mode", "download") or "download",
         "fetch_max_sleep_minutes": int(getattr(brush, "fetch_max_sleep_minutes", 0) or 0),
         "max_add_per_hour": int(getattr(brush, "max_add_per_hour", 0) or 0),
         "auto_reannounce": bool(getattr(brush, "auto_reannounce", True)),
-        "reannounce_minutes": int(getattr(brush, "reannounce_minutes", 0) or 0),
+        "reannounce_minutes": int(getattr(brush, "reannounce_minutes", 5) or 0),
         "max_global_dl_speed": float(getattr(brush, "max_global_dl_speed", 0) or 0),
         "max_global_up_speed": float(getattr(brush, "max_global_up_speed", 0) or 0),
         # 默认站点体积配额（GiB）：站点自己没设上限时用这个值，0 = 不限制
@@ -217,12 +217,12 @@ def _payload_to_toml_dict(payload: ConfigPayload) -> dict:
         "min_disk_space": to_unit_string(b.min_disk_space.value, b.min_disk_space.unit),
         "site_quota": float(getattr(b, "site_quota", 0) or 0),
         "max_downloading_torrents": b.max_downloading_torrents,
-        "download_speed_min": float(getattr(b, "download_speed_min", 0) or 0),
-        "slow_delete_minutes": int(getattr(b, "slow_delete_minutes", 0) or 0),
-        "slow_delete_speed": float(getattr(b, "slow_delete_speed", 0) or 0),
+        "download_speed_min": float(getattr(b, "download_speed_min", 2.0) or 0),
+        "slow_delete_minutes": int(getattr(b, "slow_delete_minutes", 15) or 0),
+        "slow_delete_speed": float(getattr(b, "slow_delete_speed", 1.0) or 0),
         "slow_up_delete_enabled": bool(getattr(b, "slow_up_delete_enabled", False)),
         "slow_up_delete_minutes": int(getattr(b, "slow_up_delete_minutes", 0) or 0),
-        "slow_up_delete_speed": float(getattr(b, "slow_up_delete_speed", 0) or 0),
+        "slow_up_delete_speed": float(getattr(b, "slow_up_delete_speed", 0.1) or 0),
         "max_no_activate_time": b.max_no_activate_time,
         "free_end_delete_minutes": int(getattr(b, "free_end_delete_minutes", 20) or 0),
         "work_time": b.work_time,
@@ -1001,9 +1001,14 @@ def brush_run():
     result = {"added": int(added or 0)}
     try:
         checker = QBTorrentService()
-        checker.clean_will_expired()
-        checker.clean_long_time_no_activate()
-        result["check"] = checker.check_all()
+        # 这两条不在 check_all() 里（定时任务分开调度），手点这一轮也会跑，
+        # 它们的删种数必须一起回给前端，否则提示里的「删 N 个」比实际少。
+        expired = int(checker.clean_will_expired() or 0)
+        no_activate = int(checker.clean_long_time_no_activate() or 0)
+        check = dict(checker.check_all())
+        check["expired"] = expired
+        check["no_activate"] = no_activate
+        result["check"] = check
     except Exception as e:
         logger.exception(f"手动删种检查失败: {e}")
         result["check_error"] = str(e)
