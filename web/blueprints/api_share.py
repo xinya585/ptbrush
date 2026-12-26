@@ -204,7 +204,7 @@ def _call(
     if not resp.ok or not data.get("ok"):
         raise ShareApiError(
             data.get("error") or ("参数广场返回 HTTP %s" % resp.status_code),
-            resp.status_code if resp.status_code in (400, 404, 410) else 502,
+            resp.status_code if resp.status_code in (400, 404, 410, 429) else 502,
         )
     return data
 
@@ -227,6 +227,17 @@ def _proxies() -> Optional[dict]:
 
 def _err(exc: Exception, status: int = 400):
     return jsonify({"ok": False, "error": str(exc)}), status
+
+
+def _err_up(exc: Exception, fallback: int = 502):
+    """上游报错按它自己的状态码回：404 是「这条没了」、429 是「今天次数用完」。
+
+    以前发布 / 导入计数 / 删除三条路径一律 `_err(exc, 502)`，把上游的 404、429
+    全压成 502，前端只能提示成「广场服务异常」，用户分不清是广场挂了还是这条
+    参数已下架、还是今天分享次数用完了。
+    """
+    status = exc.status if isinstance(exc, ShareApiError) else fallback
+    return _err(exc, status)
 
 
 class ShareApiError(RuntimeError):
@@ -591,7 +602,7 @@ def api_share_publish():
             },
         )
     except Exception as exc:
-        return _err(exc, 502)
+        return _err_up(exc)
 
     _remember_share(
         {
@@ -614,7 +625,8 @@ def api_share_count(share_id: str):
     try:
         data = _call("POST", "/api/share/%s/import" % share_id)
     except Exception as exc:
-        return _err(exc, 502)
+        # 这条已下架要按 404 回、次数用完按 429，别压成 502
+        return _err_up(exc)
     return jsonify(data)
 
 
@@ -636,7 +648,7 @@ def api_share_delete(share_id: str):
             _forget_share(share_id)
             _SITES_CACHE["ts"] = 0.0
             return jsonify({"ok": True, "gone": True})
-        return _err(exc, 502)
+        return _err_up(exc)
     _forget_share(share_id)
     _SITES_CACHE["ts"] = 0.0  # 删完首页立刻少一套，不等 60 秒缓存过期
     return jsonify({"ok": True})
