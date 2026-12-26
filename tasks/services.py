@@ -4230,9 +4230,45 @@ class BrushService():
             for qb, hashes in grouped.values():
                 self._start_reannounce(qb, hashes, minutes)
 
+    @staticmethod
+    def _put_seed_meta(hash_value, torrent: Torrent, end_time) -> str:
+        """把 hash → 站点/ID/免费期 写进 seedmeta，成功返回写入的 hash，失败返回空串。"""
+        if not hash_value:
+            return ""
+        try:
+            SeedMeta.insert(
+                hash=str(hash_value),
+                site=torrent.site,
+                torrent_id=str(torrent.id),
+                name=torrent.name,
+                free_end_time=end_time,
+            ).on_conflict_replace().execute()
+            return str(hash_value)
+        except Exception as e:  # noqa: BLE001
+            logger.warning(f"写入种子 hash 映射失败: {e}")
+            return ""
+
+    @staticmethod
+    def _drop_seed_meta(hash_value) -> None:
+        """删掉一条 seedmeta 映射（校验没过时把抢写的脏行清掉）。"""
+        if not hash_value:
+            return
+        try:
+            SeedMeta.delete().where(SeedMeta.hash == str(hash_value)).execute()
+        except Exception as e:  # noqa: BLE001
+            logger.warning(f"清理种子 hash 映射失败: {e}")
+
     def _remember_hash(self, qb, torrent: Torrent, torrent_content: bytes, end_time, before_hashes=None):
-        """加种成功后把 infohash 与该种子的站点、免费截止时间记进 seedmeta，读取时不再依赖种子名。"""
+        """加种成功后把 infohash 与该种子的站点、免费截止时间记进 seedmeta，读取时不再依赖种子名。
+
+        infohash 是从种子内容算出来的、不依赖下载器确认，所以**先落盘再校验**：
+        加种成功到写映射之间只有几十毫秒，但升级/重启容器正好落在这段里时，
+        这颗种子就再没有 hash 映射；而 qB 里的名字往往是种子内部名（带站点头、点号分隔），
+        和站点标题对不上，名字兜底也认不出来 —— 于是它既不计入做种体积、也不会被自动删种，
+        只能人工去 qB 里翻。校验没过（v2-only 等）时再把抢写的错映射删掉，不留脏行。
+        """
         target_hash = infohash_v1(torrent_content)
+        seeded_hash = self._put_seed_meta(target_hash, torrent, end_time)
         if target_hash:
             # 大种子（几十上百 GiB）qB 解析慢，0.9 秒内常常还查不到，这里给到约 5 秒
             for _ in range(10):
@@ -4267,18 +4303,19 @@ class BrushService():
             except Exception as e:  # noqa: BLE001
                 logger.warning(f"按名字反查 infohash 失败: {e}")
         if not target_hash:
+            if seeded_hash:
+                # 算出来的 v1 hash 校验不过（v2-only 等）又没兜住真正的 hash：
+                # 把抢先写的错映射删掉，别留一条永远对不上 qB 的脏行
+                self._drop_seed_meta(seeded_hash)
             logger.warning(f"没能拿到种子的 infohash，这颗种子暂时按名字兜底识别: {torrent.name}")
             return ""
-        try:
-            SeedMeta.insert(
-                hash=target_hash,
-                site=torrent.site,
-                torrent_id=str(torrent.id),
-                name=torrent.name,
-                free_end_time=end_time,
-            ).on_conflict_replace().execute()
-        except Exception as e:  # noqa: BLE001
-            logger.warning(f"写入种子 hash 映射失败: {e}")
+        if seeded_hash and seeded_hash != target_hash:
+            # 真正的 hash 跟先写的那个不一样：删掉旧行，下面重写正确的一条
+            self._drop_seed_meta(seeded_hash)
+            seeded_hash = ""
+        if not seeded_hash:
+            # 算不出 v1 hash（走差集/名字兜底拿到 hash）时这里才需要补写
+            self._put_seed_meta(target_hash, torrent, end_time)
         return target_hash
 
     # ------------------------------------------------------------ 选种辅助
