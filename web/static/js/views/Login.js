@@ -1,6 +1,15 @@
 import { defineComponent, ref, onMounted } from 'vue';
 import { api } from '../api.js';
 
+// 登录后回跳地址只认站内绝对路径：/login?from=https://evil.com 这类外链一律丢掉，
+// 避免登录页被当成跳板（开放重定向）。
+function safeFrom() {
+    const raw = new URLSearchParams(location.search).get('from') || '';
+    if (!raw.startsWith('/') || raw.startsWith('//') || raw.startsWith('/\\')) return '/dashboard';
+    if (raw.startsWith('/login')) return '/dashboard';
+    return raw;
+}
+
 export default defineComponent({
     name: 'Login',
     setup() {
@@ -12,8 +21,7 @@ export default defineComponent({
             try {
                 const s = await api.get('/api/auth/state');
                 if (!s.login_required || s.authenticated) {
-                    const from = new URLSearchParams(location.search).get('from') || '/dashboard';
-                    window.location.replace(from);
+                    window.location.replace(safeFrom());
                 }
             } catch (e) {
                 // 状态接口失败时让用户照常输入
@@ -33,8 +41,7 @@ export default defineComponent({
                 if (s.login_required && !s.authenticated) {
                     throw new Error('浏览器没有保存登录状态，请允许本站 Cookie 后重试');
                 }
-                const from = new URLSearchParams(location.search).get('from') || '/dashboard';
-                window.location.replace(from);
+                window.location.replace(safeFrom());
             } catch (e) {
                 errMsg.value = e.message || '登录失败';
             } finally {

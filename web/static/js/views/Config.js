@@ -1,4 +1,4 @@
-import { defineComponent, reactive, ref, computed, onMounted, watch } from 'vue';
+import { defineComponent, reactive, ref, computed, onMounted, onBeforeUnmount, watch } from 'vue';
 import { ElMessage } from 'element-plus';
 import { api } from '../api.js';
 import SizeInput from '../components/SizeInput.js';
@@ -229,14 +229,25 @@ export default defineComponent({
         }
 
         let targetSaveTimer = null;
+        // 保存进行中又点了开关：不能直接丢掉，记下来等本次保存结束后立刻补一次
+        let targetSaveQueued = false;
+
         function scheduleTargetSave() {
             if (targetSaveTimer) clearTimeout(targetSaveTimer);
-            targetSaveTimer = setTimeout(persistTargets, 350);
+            targetSaveTimer = setTimeout(() => {
+                targetSaveTimer = null;
+                persistTargets();
+            }, 350);
         }
 
         async function persistTargets() {
-            if (saving.value || !loaded.value) return;
+            if (!loaded.value) return;
+            if (saving.value) {
+                targetSaveQueued = true;
+                return;
+            }
             saving.value = true;
+            let ok = false;
             try {
                 const payload = stripPayload(form);
                 payload.rev = rev.value;
@@ -244,14 +255,30 @@ export default defineComponent({
                 const res = await api.put('/api/config', payload);
                 if (res?.rev) rev.value = res.rev;
                 targetsTouched.value = false;
+                ok = true;
                 ElMessage.success(`已保存：${targetSummary.value}`);
             } catch (e) {
                 ElMessage.error(e.message || '保存参与站点失败');
                 await load();
             } finally {
                 saving.value = false;
+                if (targetSaveQueued) {
+                    targetSaveQueued = false;
+                    // 只有这次存成功了才补下一次：失败时 load() 已经把表单拉回服务器上的真实值，
+                    // 再重试只会拿旧目标值反复打接口
+                    if (ok) persistTargets();
+                }
             }
         }
+
+        // 350ms 防抖窗口内直接切走页面时，别把刚点的开关丢在本地
+        onBeforeUnmount(() => {
+            if (targetSaveTimer) {
+                clearTimeout(targetSaveTimer);
+                targetSaveTimer = null;
+                persistTargets();
+            }
+        });
 
         const targetSummary = computed(() => {
             const total = (form.sites || []).length;
