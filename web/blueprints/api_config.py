@@ -138,12 +138,24 @@ def _serialize_downloaders(cfg: PTBrushConfig) -> list:
 
 
 def _serialize_cookiecloud(cc) -> dict:
+    """整段回给页面：凭据 + 自动同步三项。
+
+    三项必须一起回，否则「原样保存」会把它们抹成默认值（auto_sync 默认关闭），
+    用户什么都没改，自动同步就被静默关掉了。
+    """
     if cc is None:
-        return {"server": "", "uuid": "", "password": ""}
+        return {
+            "server": "", "uuid": "", "password": "",
+            "auto_sync": False, "sync_interval": 60,
+            "sync_triggers": ["changed", "failed"],
+        }
     return {
         "server": cc.server or "",
         "uuid": cc.uuid or "",
         "password": mask(cc.password),
+        "auto_sync": bool(cc.auto_sync),
+        "sync_interval": int(cc.sync_interval or 60),
+        "sync_triggers": list(cc.sync_triggers or []),
     }
 
 
@@ -282,11 +294,20 @@ def _payload_to_toml_dict(payload: ConfigPayload) -> dict:
     }
     # CookieCloud 凭据归「安全设置」页管；刷流配置页不提交这段，不能顺手写空值把它抹掉
     if payload.cookiecloud is not None:
-        result["cookiecloud"] = {
+        cc_out = {
             "server": payload.cookiecloud.server,
             "uuid": payload.cookiecloud.uuid,
             "password": payload.cookiecloud.password,
         }
+        # 自动同步三项：只有请求里带了才写。刷流配置页不提交这段，
+        # 传了也只当「没动」，不能拿默认值把用户开的自动同步改成关闭。
+        if payload.cookiecloud.auto_sync is not None:
+            cc_out["auto_sync"] = bool(payload.cookiecloud.auto_sync)
+        if payload.cookiecloud.sync_interval is not None:
+            cc_out["sync_interval"] = int(payload.cookiecloud.sync_interval)
+        if payload.cookiecloud.sync_triggers is not None:
+            cc_out["sync_triggers"] = list(payload.cookiecloud.sync_triggers)
+        result["cookiecloud"] = cc_out
     # 下载器现在由独立的「下载器配置」页维护；刷流配置页不传这段时保留原值
     if payload.downloader is not None:
         result["downloader"] = {

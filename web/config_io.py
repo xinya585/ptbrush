@@ -231,10 +231,17 @@ def merge_with_mask(old: Dict[str, Any], new: Dict[str, Any]) -> Dict[str, Any]:
         web["password"] = (old.get("web") or {}).get("password", "")
     merged["web"] = web
 
-    # cookiecloud.password 同属敏感字段，回传 *** 时保留旧值
-    cc = dict(merged.get("cookiecloud") or {})
+    # [cookiecloud] 段逐键合并：调用方经常只提交凭据三个键（刷流配置页 / 老页面），
+    # auto_sync、sync_interval、sync_triggers 不能因为「没出现在请求里」就被抹成默认值
+    # ——auto_sync 默认是 False，一次原样保存就会把用户开着的自动同步悄悄关掉。
+    old_cc = old.get("cookiecloud") or {}
+    cc = dict(old_cc)
+    for k, v in (new.get("cookiecloud") or {}).items():
+        if v is None:
+            continue
+        cc[k] = v
     if is_masked(cc.get("password", "")):
-        cc["password"] = (old.get("cookiecloud") or {}).get("password", "")
+        cc["password"] = old_cc.get("password", "")
     merged["cookiecloud"] = cc
 
     return merged

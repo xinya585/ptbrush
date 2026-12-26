@@ -316,6 +316,7 @@ def backup_import():
         return jsonify({"error": "请选择备份文件（.zip）"}), 400
 
     tmp = Path(tempfile.mkdtemp(prefix="ptbrush-import-"))
+    zf = None
     # 上传先流式落到临时文件再读：原来 upload.read() 会把整个包（上限 300 MiB）
     # 一次性读进内存，小内存机器上导入一次就可能被 OOM 杀掉。
     upload_path = tmp / "upload.zip"
@@ -332,6 +333,8 @@ def backup_import():
             zf = zipfile.ZipFile(str(upload_path))
         except Exception:  # noqa: BLE001
             return jsonify({"error": "不是有效的 zip 备份包"}), 400
+        # 注意：zf 要在 finally 里关。Windows 上一个开着的文件句柄会让下面的
+        # rmtree(tmp) 删不掉临时目录（ignore_errors 把错误吞掉），反复导入会攒下磁盘垃圾。
 
         infos = zf.infolist()
         unpack_total = sum(max(0, i.file_size) for i in infos)
@@ -497,6 +500,11 @@ def backup_import():
             except Exception:  # noqa: BLE001
                 pass
     finally:
+        if zf is not None:
+            try:
+                zf.close()
+            except Exception:  # noqa: BLE001
+                pass
         shutil.rmtree(tmp, ignore_errors=True)
 
     logger.info(f"已导入备份：替换 {len(replaced)} 个文件（{', '.join(replaced)}）")

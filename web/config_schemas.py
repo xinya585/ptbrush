@@ -211,6 +211,12 @@ class CookieCloudInput(BaseModel):
     uuid: str = ""
     # 敏感字段：回传 *** 时后端保留旧值
     password: str = ""
+    # 自动同步三项：None 表示「本次不改」。以前这里没有它们，GET 回来的
+    # cookiecloud 段再 PUT 回去时，config.toml 里的这三行会被整段替换抹掉，
+    # 用户什么都没改却把自动同步悄悄关了（auto_sync 默认 False）。
+    auto_sync: Optional[bool] = None
+    sync_interval: Optional[int] = Field(default=None, ge=5, le=1440)
+    sync_triggers: Optional[List[Literal["always", "changed", "failed", "missing"]]] = None
 
 
 class ConfigPayload(BaseModel):
