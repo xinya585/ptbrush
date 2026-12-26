@@ -5,7 +5,14 @@ from flask import Blueprint, jsonify, request
 
 from loguru import logger as log
 
-from db import BrushDelRecord, BrushTorrent, QBStatus, SiteUserData, Torrent, TorrentDayDl
+from db import (
+    BrushDelRecord,
+    BrushTorrent,
+    QBStatus,
+    Torrent,
+    TorrentDayDl,
+    site_snapshot_baseline,
+)
 from model import Torrent as TorrentModel
 from web.auth import login_required
 
@@ -13,27 +20,6 @@ api_stats_bp = Blueprint("api_stats", __name__)
 
 # 状态采样每 10 分钟一次；超过 15 分钟没新样本就当作已过期，不再把旧数字当成实时状态
 STATUS_STALE_AFTER = timedelta(minutes=15)
-
-
-def _choose_baseline(today_rows, prev_row, snap):
-    """挑「今日增量」的基线：必须是**有流量**的快照，且不能是拿来当现状的那条。
-
-    站点账号页的快照每次刷新都存一条，刷新失败时也会存一条 upload=0 的空快照。
-    以前直接取「今天最早一条」，当天第一条正好是失败快照时（容器刚重启、站点短时
-    不可达都很常见），基线 upload 恒为 0，这一整天的今日上传/下载都会显示 0，
-    直到第二天才恢复正常。现在按「今天最早一条有流量的 → 今天之前最后一条」退。
-
-    参数都是带 id / upload 的对象（SiteUserData 行），snap 是当前展示的那条。
-    """
-    snap_id = getattr(snap, "id", None)
-    for row in today_rows or []:
-        if row is None or getattr(row, "id", None) == snap_id:
-            continue
-        if int(getattr(row, "upload", 0) or 0) > 0:
-            return row
-    if prev_row is not None and getattr(prev_row, "id", None) != snap_id:
-        return prev_row
-    return None
 
 
 def _empty_status():
@@ -229,65 +215,19 @@ def get_brush_sites():
         rows = []
         for site in picked:
             domain = site_key(site)
-            snap = (
-                SiteUserData.select()
-                .where(SiteUserData.domain == domain)
-                .order_by(SiteUserData.created_time.desc())
-                .first()
-            )
+            # 现状快照 + 今日增量基线：与「每日汇总」通知共用 db.site_snapshot_baseline，
+            # 两边各算一套时同一站点会给出两个数（仪表盘 10.1 GiB、汇总 12.3 GiB）。
+            snap, base, fell_back = site_snapshot_baseline(domain, today)
             # 最新一条是「刷新失败」或没拿到流量时的空快照（刚重启容器很常见），
-            # 直接显示会变成一排「—」。这时退回最近一次成功且有流量的快照，
-            # 卡片照常显示旧数，并提示这是哪一次的数据。
+            # 直接显示会变成一排「—」。上面已经退回到最近一次成功且有流量的快照，
+            # 卡片照常显示旧数，这里补一句这是哪一次的数据。
             stale_note = ""
-            latest = snap
-            if latest is not None and (
-                not latest.ok
-                or not (int(latest.upload or 0) or int(latest.download or 0) or float(latest.ratio or 0))
-            ):
-                good = (
-                    SiteUserData.select()
-                    .where(
-                        (SiteUserData.domain == domain)
-                        & (SiteUserData.ok == True)  # noqa: E712
-                        & (SiteUserData.upload > 0)
-                    )
-                    .order_by(SiteUserData.created_time.desc())
-                    .first()
-                )
-                if good is not None:
-                    snap = good
-                    if good.updated_day == today:
-                        stamp = good.updated_time
-                    else:
-                        stamp = good.updated_day[5:] + " " + good.updated_time
-                    stale_note = "刷新失败，显示 {} 的数据".format(stamp)
-            # 今日增量的基线：今天最早一条有流量的快照，其次今天之前最后一条。
-            # 取当天第一条会被「当天第一次刷新失败」的空快照卡住，见 _choose_baseline 的说明。
-            today_rows = list(
-                SiteUserData.select()
-                .where((SiteUserData.domain == domain) & (SiteUserData.updated_day == today))
-                .order_by(SiteUserData.created_time.asc())
-            )
-            # 昨天最后一条也可能是「刷新失败」的空快照（upload=0）：直接拿它当基线，
-            # 下面的 `int(base.upload or 0)` 守卫会让今日增量整天从 0 起算，
-            # 卡片在跨零点后的第一个刷新周期里显示「今日 0 / 0」。和今天那侧同理，
-            # 先在今天之前找「最后一条有流量的」，实在没有才退回「最后一条」。
-            prev_row = (
-                SiteUserData.select()
-                .where(
-                    (SiteUserData.domain == domain)
-                    & (SiteUserData.updated_day < today)
-                    & (SiteUserData.upload > 0)
-                )
-                .order_by(SiteUserData.created_time.desc())
-                .first()
-            ) or (
-                SiteUserData.select()
-                .where((SiteUserData.domain == domain) & (SiteUserData.updated_day < today))
-                .order_by(SiteUserData.created_time.desc())
-                .first()
-            )
-            base = _choose_baseline(today_rows, prev_row, snap)
+            if fell_back and snap is not None:
+                if snap.updated_day == today:
+                    stamp = snap.updated_time
+                else:
+                    stamp = snap.updated_day[5:] + " " + snap.updated_time
+                stale_note = "刷新失败，显示 {} 的数据".format(stamp)
             up = int(snap.upload or 0) if snap else 0
             dl = int(snap.download or 0) if snap else 0
             today_up = today_dl = 0

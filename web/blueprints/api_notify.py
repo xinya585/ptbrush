@@ -188,11 +188,14 @@ def run_daily_summary():
     except Exception as e:  # noqa: BLE001
         return jsonify({"ok": False, "message": f"生成汇总失败：{e}"}), 200
     sites = result.get("sites") or []
-    msg = (
-        f"已按站点生成 {len(sites)} 条当日汇总，正在发送"
-        if sites
-        else "今天各站点都没有刷流动作，已生成一条空汇总"
-    )
+    if sites:
+        msg = f"已按站点生成 {len(sites)} 条当日汇总，正在发送"
+    elif result.get("sent"):
+        msg = "今天各站点都没有刷流动作，已发送一条空汇总"
+    elif result.get("reason"):
+        msg = f"没有生成汇总：{result.get('reason')}"
+    else:
+        msg = "汇总没有入队（通知总开关关闭，或没有渠道订阅「每日汇总」）"
     return jsonify({"ok": bool(result.get("sent")), "message": msg, "result": result}), 200
 
 

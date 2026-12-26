@@ -87,7 +87,7 @@ def purge_logs(keep_days: int = LOG_KEEP_DAYS) -> Dict[str, float]:
             if size:
                 freed += size
                 count += 1
-    return {"files": count, "mb": _mib(freed)}
+    return {"files": count, "mib": _mib(freed)}
 
 
 def purge_poster_cache(keep_days: int = POSTER_KEEP_DAYS, max_mib: int = POSTER_MAX_MIB) -> Dict[str, float]:
@@ -129,7 +129,7 @@ def purge_poster_cache(keep_days: int = POSTER_KEEP_DAYS, max_mib: int = POSTER_
             total -= size
             freed += size
             count += 1
-    return {"files": count, "mb": _mib(freed)}
+    return {"files": count, "mib": _mib(freed)}
 
 
 def purge_backups(keep_days: int = BACKUP_KEEP_DAYS, min_keep: int = BACKUP_MIN_KEEP) -> Dict[str, float]:
@@ -146,7 +146,7 @@ def purge_backups(keep_days: int = BACKUP_KEEP_DAYS, min_keep: int = BACKUP_MIN_
             if size:
                 freed += size
                 count += 1
-    return {"files": count, "mb": _mib(freed)}
+    return {"files": count, "mib": _mib(freed)}
 
 
 def purge_snapshots() -> Dict[str, float]:
@@ -178,7 +178,7 @@ def purge_snapshots() -> Dict[str, float]:
         if size:
             freed += size
             count += 1
-    return {"files": count, "mb": _mib(freed)}
+    return {"files": count, "mib": _mib(freed)}
 
 
 def checkpoint_wal(trigger_mib: int = WAL_TRIGGER_MIB) -> bool:

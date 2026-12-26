@@ -12,7 +12,7 @@
 不因为统计失败而把通知本身搞挂。
 """
 
-from datetime import datetime, timedelta
+from datetime import datetime
 
 from loguru import logger
 
@@ -105,79 +105,23 @@ def _reasons_today(site: str, day_start: datetime, limit: int = REASON_TOP_N) ->
 
 # ---------------------------------------------------------------- 上传快照
 
-def _latest_snapshot(domain: str):
-    """最近一条账号页快照；若那条是刷新失败/无流量的空快照，退回最近一次成功的。"""
-    from db import SiteUserData
-
-    snap = (
-        SiteUserData.select()
-        .where(SiteUserData.domain == domain)
-        .order_by(SiteUserData.created_time.desc())
-        .first()
-    )
-    if snap is not None and (not snap.ok or not int(snap.upload or 0)):
-        good = (
-            SiteUserData.select()
-            .where(
-                (SiteUserData.domain == domain)
-                & (SiteUserData.ok == True)  # noqa: E712
-                & (SiteUserData.upload > 0)
-            )
-            .order_by(SiteUserData.created_time.desc())
-            .first()
-        )
-        if good is not None:
-            snap = good
-    return snap
-
-
-def _prev_day_snapshot(domain: str, today: str, exclude_id=None):
-    """今天之前最后一条有流量的快照（≈ 0 点那个点），只往回找 2 天。"""
-    from db import SiteUserData
-
-    return (
-        SiteUserData.select()
-        .where(
-            (SiteUserData.domain == domain)
-            & (SiteUserData.updated_day < today)
-            & (SiteUserData.upload > 0)
-            & (SiteUserData.created_time >= _day_start() - timedelta(days=2))
-        )
-        .order_by(SiteUserData.created_time.desc())
-        .first()
-    )
-
-
-def _first_today_snapshot(domain: str, today: str, exclude_id=None):
-    """今天最早一条有流量的快照：没有昨天基线时的退路。"""
-    from db import SiteUserData
-
-    rows = (
-        SiteUserData.select()
-        .where((SiteUserData.domain == domain) & (SiteUserData.updated_day == today))
-        .order_by(SiteUserData.created_time.asc())
-    )
-    for row in rows:
-        if exclude_id is not None and row.id == exclude_id:
-            continue
-        if int(row.upload or 0) > 0:
-            return row
-    return None
-
-
 def _site_today_upload(domain: str) -> int:
     """站点账号页口径的「当日上传」字节数，拿不到时返回 UNKNOWN。
 
-    今日最新快照 − 基线。基线优先取「今天之前最后一条有流量的快照」（覆盖 0 点起
-    整段），没有才退到「今天最早一条有流量的」；站点自己不给流量（馒头这类）或者
-    现状还停在昨天时返回 UNKNOWN，别显示成 0，免得看成「今天一点没传」。
+    今日最新快照 − 基线。快照挑选与基线优先级直接复用 db.site_snapshot_baseline，
+    和仪表盘「站点」卡片是同一段代码——两边各写一套时，同一站点会给出两个数
+    （仪表盘先取「今天最早一条有流量的」，汇总先取「昨天最后一条」，差一个刷新周期）。
+    站点自己不给流量（馒头这类）或者现状还停在昨天时返回 UNKNOWN，别显示成 0，
+    免得看成「今天一点没传」。
     """
     if not domain:
         return UNKNOWN
 
     try:
+        from db import site_snapshot_baseline
+
         today = datetime.now().strftime("%Y-%m-%d")
-        snap = _latest_snapshot(domain)
+        snap, base, _fell_back = site_snapshot_baseline(domain, today)
         if snap is None:
             return UNKNOWN
         # 现状还停在昨天（今天全是失败快照）：今天的增量无从谈起
@@ -186,11 +130,7 @@ def _site_today_upload(domain: str) -> int:
         up = int(snap.upload or 0)
         if up <= 0:
             return UNKNOWN
-
-        base = _prev_day_snapshot(domain, today, exclude_id=snap.id)
         if base is None or base.id == snap.id:
-            base = _first_today_snapshot(domain, today, exclude_id=snap.id)
-        if base is None:
             # 只有一条快照、或找不到可用基线：这一天的增量算不出来
             return UNKNOWN
         return max(0, up - int(base.upload or 0))
@@ -263,7 +203,7 @@ def _send_idle_notice(day: str) -> dict:
     """参与刷流的站点今天全都没动作：仍留一条，避免「没收到」被当成通知坏了。"""
     from notify import notify_event
 
-    notify_event(
+    ok = notify_event(
         "daily",
         "PTBrush 每日汇总",
         fields={"当日情况": "没有加种、删种与上传"},
@@ -272,7 +212,10 @@ def _send_idle_notice(day: str) -> dict:
         dedup_seconds=DEDUP_SECONDS,
         single=True,
     )
-    return {"sent": True, "sites": [], "date": day}
+    # 这里以前无条件回 sent=True：通知总开关关着、没有渠道订阅「每日汇总」、
+    # 或者当天已经报过（去重命中）时，事件根本没入队，接口却回「已生成一条空汇总」。
+    return {"sent": bool(ok), "sites": [], "date": day,
+            "reason": "" if ok else "空汇总没有入队（通知总开关关闭、没有渠道订阅每日汇总，或今天已经报过）"}
 
 
 def daily_summary() -> dict:

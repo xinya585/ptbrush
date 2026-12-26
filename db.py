@@ -138,6 +138,83 @@ class SiteUserData(peewee.Model):
         )
 
 
+def site_snapshot_baseline(domain: str, today: str):
+    """取「现状快照 + 今日增量基线」，返回 (snap, base, fell_back)。
+
+    仪表盘的站点卡片和「每日汇总」通知都用这一套，别再各写一份：
+    两边算法曾经不一样（仪表盘先取「今天最早一条有流量的」，汇总先取「昨天最后一条」），
+    同一站点在仪表盘显示 10.1 GiB、汇总里报 12.3 GiB，用户会以为哪边算错了。
+
+    规则：
+    - 现状：最近一条；若这条是失败或无流量的空快照，退回最近一次成功的（fell_back=True）
+    - 基线：今天之前最后一条有流量的（≈ 0 点那个点，能把 0 点起的上传全算上）→
+      今天最早一条有流量的（昨天没有任何快照时的退路）→ 今天之前最后一条
+    """
+    snap = (
+        SiteUserData.select()
+        .where(SiteUserData.domain == domain)
+        .order_by(SiteUserData.created_time.desc())
+        .first()
+    )
+    fell_back = False
+    if snap is not None and (
+        not snap.ok
+        or not (int(snap.upload or 0) or int(snap.download or 0) or float(snap.ratio or 0))
+    ):
+        good = (
+            SiteUserData.select()
+            .where(
+                (SiteUserData.domain == domain)
+                & (SiteUserData.ok == True)  # noqa: E712
+                & (SiteUserData.upload > 0)
+            )
+            .order_by(SiteUserData.created_time.desc())
+            .first()
+        )
+        if good is not None:
+            snap = good
+            fell_back = True
+
+    base = None
+    snap_id = getattr(snap, "id", None)
+    if snap_id is not None:
+        base = (
+            SiteUserData.select()
+            .where(
+                (SiteUserData.domain == domain)
+                & (SiteUserData.updated_day < today)
+                & (SiteUserData.upload > 0)
+            )
+            .order_by(SiteUserData.created_time.desc())
+            .first()
+        )
+        if base is not None and base.id == snap_id:
+            base = None
+        if base is None:
+            for row in (
+                SiteUserData.select()
+                .where((SiteUserData.domain == domain) & (SiteUserData.updated_day == today))
+                .order_by(SiteUserData.created_time.asc())
+            ):
+                if row.id == snap_id:
+                    continue
+                if int(row.upload or 0) > 0:
+                    base = row
+                    break
+        if base is None:
+            # 最后一档：昨天最后一条（哪怕它是失败的空快照）。它的 upload=0 会被调用方
+            # 的守卫判成「算不出来」，比硬凑一个数好
+            base = (
+                SiteUserData.select()
+                .where((SiteUserData.domain == domain) & (SiteUserData.updated_day < today))
+                .order_by(SiteUserData.created_time.desc())
+                .first()
+            )
+            if base is not None and base.id == snap_id:
+                base = None
+    return snap, base, fell_back
+
+
 class SiteStatistic(peewee.Model):
     """站点健康统计：每站一行累加成功/失败次数与平均耗时。"""
 
