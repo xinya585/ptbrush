@@ -423,8 +423,6 @@ export default defineComponent({
                         {{ showAllHelp ? '收起说明' : '展开说明' }}
                     </el-button>
                     <el-button :loading="running" :disabled="!loaded" plain @click="runOnce" title="手动跑一轮：选种加种 + 删种检查">运行一次</el-button>
-                    <el-button :loading="loading" plain @click="load">重新加载</el-button>
-                    <el-button type="primary" :loading="saving" :disabled="!loaded" @click="save">保存</el-button>
                 </div>
             </div>
 

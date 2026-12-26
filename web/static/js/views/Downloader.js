@@ -194,7 +194,7 @@ export default defineComponent({
                     <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;">
                         <div style="display:flex;align-items:center;gap:8px;">
                             <strong>{{ item.alias || ('下载器' + (index + 1)) }}</strong>
-                            <span v-if="index === 0" style="font-size:12px;color:#909399;">主下载器</span>
+                            <span v-if="index === 0" class="dl-primary-chip">主下载器</span>
                         </div>
                         <div style="display:flex;gap:8px;">
                             <el-button size="small" :loading="item.testing" @click="test(index)">测试连接</el-button>

@@ -45,17 +45,19 @@ export default defineComponent({
 
         const toolbarStyle = {
             background: '#fff',
-            border: '1px solid #e4e7ed',
-            borderRadius: '8px',
-            padding: '12px 14px',
-            marginBottom: '12px',
+            border: '1px solid #e8eefb',
+            borderRadius: '14px',
+            boxShadow: '0 8px 22px rgba(31, 71, 140, .05)',
+            padding: '12px 16px',
+            marginBottom: '14px',
         };
 
         const logBoxStyle = {
-            background: '#0b1020',
-            border: '1px solid #1f2937',
-            borderRadius: '8px',
-            padding: '10px 0',
+            background: 'linear-gradient(180deg, #0b1120, #0a0f1c)',
+            border: '1px solid #1b2740',
+            borderRadius: '14px',
+            boxShadow: 'inset 0 1px 0 rgba(148, 190, 255, .06), 0 10px 26px rgba(11, 17, 32, .18)',
+            padding: '12px 0',
             maxHeight: 'calc(100vh - 300px)',
             minHeight: '260px',
             overflow: 'auto',
