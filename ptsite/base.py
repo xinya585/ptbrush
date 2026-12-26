@@ -294,7 +294,13 @@ class BaseSiteSpider(ABC):
             )
             if delay <= 0:
                 return
-            if delay > MAX_WAIT:
+            # 自己配的「相邻两次请求最小间隔」不是限流信号，等够就该放行。
+            # 以前这里不分来源，延迟只要超过 MAX_WAIT 就抛「请求过于频繁」：
+            # 慢站把间隔填到 120 秒以上（比如 180）之后，该站每一次抓种、下载种子、
+            # 刷新账号都会在第二次请求起直接失败，报错还是「请求过于频繁」——
+            # 参数看着生效了，实际把站变成完全不可用，也查不到原因。
+            own_gap = float(self.limit_seconds or 0) + 0.05
+            if delay > own_gap and delay > MAX_WAIT:
                 raise SiteRateLimited(
                     f"站点 {self.site_name} 请求过于频繁，需要再等 {int(delay)} 秒"
                 )

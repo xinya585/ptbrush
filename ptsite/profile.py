@@ -308,6 +308,7 @@ def _new_session(site: SiteModel) -> requests.Session:
 def _acquire(site: SiteModel) -> None:
     """按站点三元组申请一次请求许可；冷却太长就放弃这一轮。"""
     key = _domain(site)
+    own_gap = float(getattr(site, "limit_seconds", 0) or 0) + 0.05
     while True:
         delay = acquire_slot(
             key,
@@ -317,7 +318,9 @@ def _acquire(site: SiteModel) -> None:
         )
         if delay <= 0:
             return
-        if delay > MAX_WAIT:
+        # 自己配的最小间隔（慢站填得比 MAX_WAIT 还大）不是限流，等够就行：
+        # 不然这类站的账号刷新每次都在第二回请求上失败，报「处于限流冷却中」。
+        if delay > own_gap and delay > MAX_WAIT:
             raise SiteRateLimited(f"站点处于限流冷却中，剩余 {int(delay)} 秒")
         time.sleep(delay + 0.03)
 
