@@ -33,8 +33,10 @@ from paths import data_dir
 
 HISTORY_LIMIT = 200
 _SENT_WINDOW = 3600  # 限流窗口：1 小时
-# 额度满了也不压的事件：故障类本身有去重，丢了就是「出问题没人知道」
-RATE_LIMIT_BYPASS = {"site_error", "system"}
+# 额度满了也不压的事件：故障类本身有去重，丢了就是「出问题没人知道」；
+# 每日汇总是一天一次、一个站点一条的固定条数（按站点按天去重），
+# 被上限压掉就是「站点多的用户后几站每天都没有汇总」，而且第二天仍按同样顺序丢同一批。
+RATE_LIMIT_BYPASS = {"site_error", "system", "daily"}
 
 _LOCK = threading.Lock()
 # 队列/历史的落盘串行锁：临时文件是固定名字，两个线程同时写会写出半个 JSON
@@ -672,7 +674,8 @@ def _dispatch(cfg: NotifyConfig, proxy: Optional[dict], msg: NotifyMessage) -> T
     if _rate_limited(cfg):
         # 每小时上限是防「刷流加种 / 删种」这类高频事件刷屏的。
         # 站点故障与后台任务异常本身有去重（6 小时 / 1 小时），量很有限，
-        # 不该被商用量挤掉——真出问题时反而最需要它。
+        # 每日汇总又是一天一次、一个站点一条的固定条数，都不该被商用量挤掉——
+        # 真出问题时反而最需要它，而汇总被压掉就是「有的站每天都没有」。
         if msg.event not in RATE_LIMIT_BYPASS:
             logger.warning(
                 f"通知已达每小时上限 {cfg.max_per_hour} 条，本条丢弃：{msg.title}"
@@ -680,7 +683,9 @@ def _dispatch(cfg: NotifyConfig, proxy: Optional[dict], msg: NotifyMessage) -> T
             )
             _record(msg, [], skipped=f"超过每小时上限 {cfg.max_per_hour} 条，未发送")
             return False, False
-        logger.warning(f"通知已达每小时上限 {cfg.max_per_hour} 条，但属于故障提醒，照发：{msg.title}")
+        logger.warning(
+            f"通知已达每小时上限 {cfg.max_per_hour} 条，但属于必送提醒（故障 / 每日汇总），照发：{msg.title}")
+
     results: List[dict] = []
     for channel in targets:
         ok, detail = _send_with_retry(channel, proxy, msg)
