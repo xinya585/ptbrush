@@ -561,6 +561,8 @@ export default defineComponent({
         function buildPayload() {
             const d = draft.value || {};
             const rssUrl = (d.rss_url || '').trim();
+            // 优先级留空才回默认 5；填 0 是合法值（最高优先级），不能被当成「没填」
+            const priorityRaw = d.priority === '' || d.priority === null || d.priority === undefined ? 5 : Number(d.priority);
             return {
                 old_domain: oldDomain.value,
                 name: (d.name || '').trim(),
@@ -571,8 +573,10 @@ export default defineComponent({
                 save_path: (d.save_path || '').trim(),
                 // 上传限速：单位 MiB/s，0 = 不限速，留空按默认 100
                 upload_limit: (d.upload_limit === '' || d.upload_limit === null || d.upload_limit === undefined) ? 100 : Number(d.upload_limit),
-                // 站点优先级：0-999，数字小的先挑
-                priority: Math.max(0, Math.min(999, Math.round(Number(d.priority) || 5))),
+                // 站点优先级：0-999，数字小的先挑。
+                // 注意别写成 Number(d.priority) || 5：0 是合法值（最高优先级），
+                // 会被 || 当成假值悄悄改成 5，用户设了 P0 保存后变 P5。
+                priority: Math.max(0, Math.min(999, Math.round(Number.isFinite(priorityRaw) ? priorityRaw : 5))),
                 cookie: d.cookie || '',
                 api_key: d.api_key || '',
                 // proxy 是站点开关：打开后走系统设置里的全局代理
