@@ -355,13 +355,17 @@ def _site_catalog() -> List[Dict[str, Any]]:
         from tasks.predessert import library_groups
 
         groups = library_groups()
-        # 一个主域名在库里对应几个站：多于一个就不许按站点键归一（dmhy.org 这种）
-        canon_owner: Dict[str, int] = {}
+        # 一个主域名在库里对应「几个站」：多于一个就不许按站点键归一（dmhy.org 这种）。
+        # 这里必须收站集合，不能按命中主机计数——彩虹岛（ptchdbits.co）自己在库里就带
+        # bj/js/hn.chddiy.xyz 三个入口，全归一到 chddiy.xyz，按主机数会记成 3，
+        # 于是「按站点键归一」整条路被自己的备用域名关掉：配置里写 chddiy.xyz 的用户
+        # 会在广场里看到彩虹岛两条（一条未配置、一条已配置）。同 predessert._canon_index 口径。
+        canon_owner: Dict[str, set] = {}
         for group in groups:
             for host in [group["domain"]] + list(group.get("aliases") or []):
                 canon = site_domain_of(host)
                 if canon and canon != host:
-                    canon_owner[canon] = canon_owner.get(canon, 0) + 1
+                    canon_owner.setdefault(canon, set()).add(group["domain"])
 
         for group in groups:
             hosts = [group["domain"]] + list(group.get("aliases") or [])
@@ -371,7 +375,7 @@ def _site_catalog() -> List[Dict[str, Any]]:
             if not key:
                 for host in hosts:
                     canon = site_domain_of(host)
-                    if canon and canon in configured and canon_owner.get(canon) == 1:
+                    if canon and canon in configured and len(canon_owner.get(canon) or ()) == 1:
                         key = canon
                         break
             primary = key or group["domain"]
