@@ -133,7 +133,14 @@ def _site_today_upload(domain: str) -> int:
         if base is None or base.id == snap.id:
             # 只有一条快照、或找不到可用基线：这一天的增量算不出来
             return UNKNOWN
-        return max(0, up - int(base.upload or 0))
+        base_up = int(base.upload or 0)
+        if base_up <= 0:
+            # 基线是「失败 / 没拿到流量」的空快照（容器或站点断了一整天，昨天最后一条
+            # 是登录失效那种）。它的 upload 是 0，直接相减会把站点**累计**上传（几十 TiB）
+            # 当成「当日上传」发出去；仪表盘那边有 base.upload>0 的守卫，同一站显示 0，
+            # 两边又对不上。这里按「算不出来」处理，和仪表盘同口径。
+            return UNKNOWN
+        return max(0, up - base_up)
     except Exception as e:  # noqa: BLE001
         logger.debug(f"算站点当日上传失败 {domain}: {e}")
         return UNKNOWN
