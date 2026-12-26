@@ -13,6 +13,7 @@
 """
 from __future__ import annotations
 
+import re
 from typing import Any, Dict, List, Tuple
 
 from loguru import logger
@@ -122,12 +123,25 @@ _NUMBER_KEYS = {
     "hr_seed_time", "seed_ratio", "brush_interval", "check_interval",
     "add_timeout_hours", "fetch_max_sleep_minutes", "max_add_per_hour",
     "site_quota", "seed_volume_gb",
+    # 黑车 / 慢车 / 低速上传 / 自动汇报这几个组合项的「分钟数」成员：
+    # 漏在这里就会退回按字符串比（5 与 5.0 判成不同），预览里出现
+    # 「左右文字一模一样却说改了」，套用后「我的套餐」也永远认不出是同一套。
+    "black_car_minutes", "slow_car_minutes", "slow_up_delete_minutes",
+    "reannounce_minutes",
     # 只在「我的套餐」里出现的数值项
     "condition_delete_max_per_round", "fail_backoff_minutes",
     "download_cycle",
 }
-_SPEED_KEYS = {"download_speed_min", "slow_delete_speed", "slow_up_delete_speed"}
-_BOOL_KEYS = {"exclude_hr", "slow_up_delete_enabled", "site_rotate_fetch", "site_rotate_download"}
+_SPEED_KEYS = {
+    "download_speed_min", "slow_delete_speed", "slow_up_delete_speed",
+    "black_car_dl_speed", "black_car_up_speed",
+    "slow_car_dl_speed", "slow_car_up_speed",
+    "max_global_dl_speed", "max_global_up_speed",
+}
+_BOOL_KEYS = {
+    "exclude_hr", "slow_up_delete_enabled", "site_rotate_fetch", "site_rotate_download",
+    "auto_reannounce", "black_car_enabled", "slow_car_enabled",
+}
 
 
 def _num(value: Any) -> str:
@@ -253,10 +267,14 @@ def _fmt_value(key: str, value: Any) -> str:
     return str(value)
 
 
+def _as_int(value: Any, default: int = 0) -> int:
+    return int(_as_float(value, float(default)))
+
+
 def _slow_up_summary(data: Dict[str, Any]) -> str:
     enabled = bool(data.get("slow_up_delete_enabled"))
-    minutes = int(data.get("slow_up_delete_minutes") or 0)
-    speed = float(data.get("slow_up_delete_speed") or 0)
+    minutes = _as_int(data.get("slow_up_delete_minutes"))
+    speed = _as_float(data.get("slow_up_delete_speed"))
     if not enabled or minutes <= 0 or speed <= 0:
         return "关闭"
     return f"开启（{_fmt_speed(speed)} / {minutes} 分钟）"
@@ -264,9 +282,9 @@ def _slow_up_summary(data: Dict[str, Any]) -> str:
 
 def _black_car_summary(data: Dict[str, Any]) -> str:
     enabled = bool(data.get("black_car_enabled"))
-    dl = float(data.get("black_car_dl_speed") or 0)
-    up = float(data.get("black_car_up_speed") or 0)
-    minutes = int(data.get("black_car_minutes") or 0)
+    dl = _as_float(data.get("black_car_dl_speed"))
+    up = _as_float(data.get("black_car_up_speed"))
+    minutes = _as_int(data.get("black_car_minutes"))
     if not enabled or minutes <= 0 or dl <= 0 or up <= 0:
         return "关闭"
     return f"开启（下载 ≥{_num(dl)} 且上传 <{_num(up)} MiB/s，{minutes} 分钟）"
@@ -274,17 +292,17 @@ def _black_car_summary(data: Dict[str, Any]) -> str:
 
 def _slow_car_summary(data: Dict[str, Any]) -> str:
     enabled = bool(data.get("slow_car_enabled"))
-    dl = float(data.get("slow_car_dl_speed") or 0)
-    up = float(data.get("slow_car_up_speed") or 0)
-    minutes = int(data.get("slow_car_minutes") or 0)
+    dl = _as_float(data.get("slow_car_dl_speed"))
+    up = _as_float(data.get("slow_car_up_speed"))
+    minutes = _as_int(data.get("slow_car_minutes"))
     if not enabled or minutes <= 0 or dl <= 0 or up <= 0:
         return "关闭"
     return f"开启（下载 <{_num(dl)} 且上传 <{_num(up)} MiB/s，{minutes} 分钟）"
 
 
 def _speed_gate_summary(data: Dict[str, Any]) -> str:
-    dl = float(data.get("max_global_dl_speed") or 0)
-    up = float(data.get("max_global_up_speed") or 0)
+    dl = _as_float(data.get("max_global_dl_speed"))
+    up = _as_float(data.get("max_global_up_speed"))
     if dl <= 0 and up <= 0:
         return "关闭"
     parts = []
@@ -297,7 +315,7 @@ def _speed_gate_summary(data: Dict[str, Any]) -> str:
 
 def _auto_reannounce_summary(data: Dict[str, Any]) -> str:
     enabled = bool(data.get("auto_reannounce"))
-    minutes = int(data.get("reannounce_minutes") or 0)
+    minutes = _as_int(data.get("reannounce_minutes"))
     if not enabled or minutes <= 0:
         return "关闭"
     return f"开启（加种后 {minutes} 分钟）"
@@ -376,26 +394,78 @@ def snapshot_current_brush() -> Dict[str, Any]:
     return _current_raw(PTBrushConfig())
 
 
+def _as_float(value: Any, default: float = 0.0) -> float:
+    """数值比较用：认不出的值按 default，绝不抛错（预览不能因为一个脏值整页 500）。"""
+    if isinstance(value, bool):
+        return 1.0 if value else 0.0
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return default
+
+
+_RANGE_KEYS = {"size", "seeder", "pubtime"}  # 「10」或「10-80」这类区间文本
+_TIME_KEYS = {"delete_window", "work_time"}  # 「1-4,12-18」这类时间段文本
+
+
+def _range_norm(value: Any) -> tuple:
+    """体积 / 人数 / 时间区间的比较口径：只比数字本身。
+
+    这几个参数界面存的是文本（「300」或「10-80」）。套餐文件里可能写成数字 300，
+    也可能写成 300.0；直接按字符串比就成了「300 != 300.0」，预览说改了、套用后
+    还是认不出是同一套。这里统一抽出数字比较，空值一律是空元组。
+    """
+    text = str(value if value is not None else "").strip()
+    if not text:
+        return ()
+    nums = re.findall(r"\d+(?:\.\d+)?", text)
+    return tuple(float(n) for n in nums)
+
+
+def _time_norm(value: Any) -> tuple:
+    """时间段文本的比较口径：按真正生效的解析结果比（全角逗号、空格不影响）。"""
+    text = str(value or "").strip()
+    if not text:
+        return ()
+    try:
+        return tuple((start.hour, end.hour) for start, end in parse_time_ranges(text))
+    except ValueError:
+        return ("raw", text)
+
+
 def _normalize(key: str, value: Any) -> Any:
     if key in MERGED_KEYS:
         data = value if isinstance(value, dict) else {}
         return tuple(_normalize(sub, data.get(sub)) for sub in MERGED_KEYS[key])
     if key in _SIZE_KEYS:
         return _bytes(value)
-    if key in _SPEED_KEYS:
-        return float(value or 0)
+    if key in _RANGE_KEYS:
+        return _range_norm(value)
+    if key in _TIME_KEYS:
+        return _time_norm(value)
+    if key in _SPEED_KEYS or key in _NUMBER_KEYS:
+        return _as_float(value)
     if key in _BOOL_KEYS:
         return bool(value)
     if key in ("promotions",):
         return [str(v) for v in (value or [])]
-    if key in _NUMBER_KEYS:
-        return float(value or 0)
-    return str(value or "")
+    # 兜底：套餐文件里的数字可能写成 5 / 5.0 / "5"（手改过、别的版本导出过），
+    # 只要是数字就按数值比，别退回字符串比（"5" != "5.0" 会被当成「改了这一项」）。
+    if isinstance(value, bool):
+        return bool(value)
+    if isinstance(value, (int, float)):
+        return _as_float(value)
+    return str(value or "").strip()
 
 
 def _group_pair(key: str, current: Dict[str, Any], target: Dict[str, Any]) -> Tuple[str, str]:
     if key in _MERGED_SUMMARY:
-        return _MERGED_SUMMARY[key](current), _MERGED_SUMMARY[key](target)
+        # 组合项的摘要必须按「套餐没写的成员沿用当前值」算：套餐里只带
+        # black_car_enabled=true、不带三个阈值时，直接拿 target 算会得出「关闭」，
+        # 于是预览出现「关闭 → 关闭」却算作一项改动，用户看不懂到底改了什么。
+        merged = dict(current)
+        merged.update({k: v for k, v in target.items() if v is not None})
+        return _MERGED_SUMMARY[key](current), _MERGED_SUMMARY[key](merged)
     return _fmt_value(key, current.get(key)), _fmt_value(key, target.get(key))
 
 
