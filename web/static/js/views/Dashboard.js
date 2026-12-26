@@ -362,7 +362,7 @@ export default defineComponent({
             if (r.seed_volume_gb !== undefined) {
                 // 保种总量：有上限时显示「已用 / 上限」，没有上限时只显示已用
                 put('保种总量', r.seed_volume_limit_gb
-                    ? r.seed_volume_gb + ' / ' + r.seed_volume_limit_gb + ' GB'
+                    ? r.seed_volume_gb + ' / ' + r.seed_volume_limit_gb + ' GiB'
                     : r.seed_volume_gb + ' GiB');
             }
             if (r.size_range) {

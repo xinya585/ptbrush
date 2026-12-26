@@ -23,8 +23,8 @@ const LINE_OPTIONS = [100, 300, 500, 1000, 2000];
 function humanSize(n) {
     const v = Number(n) || 0;
     if (v < 1024) return `${v} B`;
-    if (v < 1024 * 1024) return `${(v / 1024).toFixed(1)} KB`;
-    return `${(v / 1024 / 1024).toFixed(2)} MB`;
+    if (v < 1024 * 1024) return `${(v / 1024).toFixed(1)} KiB`;
+    return `${(v / 1024 / 1024).toFixed(2)} MiB`;
 }
 
 export default defineComponent({

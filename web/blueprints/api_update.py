@@ -83,7 +83,7 @@ def update_check():
 def update_download():
     mode = update.deploy_mode()
     if mode == "docker":
-        # 容器里代码在镜像内，下载了也替换不了自己，白占 30MB，直接说清楚怎么升
+        # 容器里代码在镜像内，下载了也替换不了自己，白占 30 MiB，直接说清楚怎么升
         return jsonify({
             "error": "容器版不支持下载安装包升级，请更新镜像：docker pull xinya585/ptbrush:latest 后重建容器",
         }), 400

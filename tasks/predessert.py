@@ -415,11 +415,11 @@ def _do_update(reason: str) -> dict:
         size = _download(zip_path)
         report["zip_bytes"] = size
 
-        # 解压后立刻删包：不再让 26MB 的 main.zip 常驻，需要时会自动重下
+        # 解压后立刻删包：不再让 26 MiB 的 main.zip 常驻，需要时会自动重下
         try:
             _extract(zip_path, REPO_DIR)
         finally:
-            # 解压失败（包是坏的）也要把包删掉，否则 26MB 会一直躺到下次成功为止
+            # 解压失败（包是坏的）也要把包删掉，否则 26 MiB 会一直躺到下次成功为止
             try:
                 zip_path.unlink()
             except OSError:

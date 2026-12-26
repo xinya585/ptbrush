@@ -39,7 +39,7 @@ function emptyForm() {
             seed_time: 12,
             hr_seed_time: 72,
             seed_ratio: 1,
-            // 保种总量上限（GB）：正在做种的种子合计体积达到它就按做种最早删，0 = 关闭
+            // 保种总量上限（GiB）：正在做种的种子合计体积达到它就按做种最早删，0 = 关闭
             seed_volume_gb: 0,
             // 条件删种每轮上限：改小保种时间时把整批删除摊成多轮，0 = 不限制
             condition_delete_max_per_round: 20,
@@ -790,7 +790,7 @@ export default defineComponent({
                                         v-model="form.brush.seed_volume_gb"
                                         :min="0" :max="1000000" :step="100"
                                         controls-position="right" class="cfg-num" />
-                                    <span class="cfg-unit">GB</span>
+                                    <span class="cfg-unit">GiB</span>
                                 </div>
                                 <div class="field-help">
                                     盘上<b>正在做种</b>的种子（已下完、没被你暂停）合计体积达到这个数，就按做种时长从长到短把最早的种子删掉，删到回到这个数以下为止——盘上保种量恒定，新的进、旧的出。填 0 表示不限制。

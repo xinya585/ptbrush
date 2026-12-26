@@ -237,7 +237,7 @@ export default defineComponent({
             const pack = importTarget.value;
             if (!file || !pack) return;
             if (file.size > 1024 * 1024) {
-                ElMessage.error('文件太大，自定义套餐文件一般不到 10 KB');
+                ElMessage.error('文件太大，自定义套餐文件一般不到 10 KiB');
                 return;
             }
             let data;

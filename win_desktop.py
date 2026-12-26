@@ -283,7 +283,7 @@ def _run_update_flow(icon=None) -> None:
     size = snap.get("size")
     ver = str(latest)
     size_mb = (float(size) / 1048576.0) if size else None
-    sub = f"当前 {current}" + (f"，安装包 {size_mb:.1f} MB" if size_mb else "") + " —— 下载完成后再点「确定」才会安装"
+    sub = f"当前 {current}" + (f"，安装包 {size_mb:.1f} MiB" if size_mb else "") + " —— 下载完成后再点「确定」才会安装"
     try:
         from urllib.parse import urlparse
 
@@ -337,7 +337,7 @@ def _run_update_flow(icon=None) -> None:
             win.pct = 100.0
             win.state = "done"
             win.head = "更新包已就绪"
-            win.sub = (f"当前 {current}" + (f"，安装包 {size_mb:.1f} MB" if size_mb else "")
+            win.sub = (f"当前 {current}" + (f"，安装包 {size_mb:.1f} MiB" if size_mb else "")
                        + " —— 已下载并通过 SHA256 校验")
             win.meta_left = f"{got / 1048576:.1f} MB"
             win.meta_right = "校验通过"

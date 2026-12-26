@@ -259,7 +259,7 @@ def _custom_highlights(brush: Dict[str, Any]) -> List[str]:
         f"并发 {_num(brush.get('max_downloading_torrents'))}",
         f"体积 {size} GiB" if size else "体积不限",
         f"做种 {_num(seed_time)} 小时" if seed_time > 0 else "不按做种删除",
-        f"保种总量 {_num(seed_volume)} GB" if seed_volume > 0 else "保种总量不限",
+        f"保种总量 {_num(seed_volume)} GiB" if seed_volume > 0 else "保种总量不限",
         f"盒子低速上传：{'开' if slow_up else '关'}",
     ]
 

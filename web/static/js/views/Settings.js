@@ -146,7 +146,7 @@ export default defineComponent({
                 a.click();
                 a.remove();
                 setTimeout(() => URL.revokeObjectURL(url), 2000);
-                ElMessage.success(`备份已导出：${name}（${(blob.size / 1048576).toFixed(1)} MB）`);
+                ElMessage.success(`备份已导出：${name}（${(blob.size / 1048576).toFixed(1)} MiB）`);
                 await loadBackup();
             } catch (e) {
                 ElMessage.error(e.message || '导出失败');
@@ -486,7 +486,7 @@ export default defineComponent({
                         </div>
                         <div class="upd-item">
                             <span class="upd-label">安装包</span>
-                            <b>{{ upd.size ? (upd.size / 1048576).toFixed(1) + ' MB' : '—' }}</b>
+                            <b>{{ upd.size ? (upd.size / 1048576).toFixed(1) + ' MiB' : '—' }}</b>
                         </div>
                     </div>
                     <div class="node-save">

@@ -42,8 +42,8 @@ api_backup_bp = Blueprint("api_backup", __name__)
 BACKUP_PREFIX = "ptbrush-backup"
 MAX_IMPORT_BYTES = 300 * 1024 * 1024     # 上传包上限
 MAX_UNPACK_BYTES = 800 * 1024 * 1024     # 解压后总大小上限
-# data/backups 里最多留几份。体积跟库同量级（实测库 352MB 时单份约 100MB），
-# 5 份约 500MB；这是上限不是常态，housekeeping 还会把超过 14 天的清掉。
+# data/backups 里最多留几份。体积跟库同量级（实测库 352 MiB 时单份约 100 MiB），
+# 5 份约 500 MiB；这是上限不是常态，housekeeping 还会把超过 14 天的清掉。
 KEEP_BACKUPS = 5
 
 
@@ -93,7 +93,7 @@ def _backup_api_into(src: Path, dest: Path) -> None:
 
     以前这里直接 `zf.write(主库文件)`。WAL 模式下（本项目 `journal_mode=wal`、
     `wal_autocheckpoint=10000`）已提交的数据先落在 `-wal` 里，主库文件可能长时间还是旧的：
-    实测新建的库里插了行、`-wal` 有 386KB，裸拷主库拿出来连 `brushaddlog` 这张表都不存在。
+    实测新建的库里插了行、`-wal` 有 386 KiB，裸拷主库拿出来连 `brushaddlog` 这张表都不存在。
     于是「数据库快照失败 → 改用直接拷贝」这条路导出的备份看着成功，导入时却被判成
     「不像是 PTBrush 的数据库」，或者干脆是几天前的旧状态 —— 假成功比失败更糟。
     backup API 会自己处理 WAL，产出的文件同样能独立打开。
@@ -223,7 +223,7 @@ def backup_export():
         logger.exception("导出备份失败")
         return jsonify({"error": f"打包失败：{e}"}), 500
     _prune_backups()
-    logger.info(f"已导出备份 {name}（{meta['archive_size'] // 1024} KB，{len(meta['files'])} 个文件）")
+    logger.info(f"已导出备份 {name}（{meta['archive_size'] // 1024} KiB，{len(meta['files'])} 个文件）")
     return send_file(
         str(dest),
         mimetype="application/zip",
@@ -260,7 +260,7 @@ def _safe_extract(zf: zipfile.ZipFile, dest: Path, limit: int = MAX_UNPACK_BYTES
                     break
                 written += len(chunk)
                 if written > limit:
-                    raise ValueError(f"解压后超过 {limit // 1048576} MB，拒绝导入")
+                    raise ValueError(f"解压后超过 {limit // 1048576} MiB，拒绝导入")
                 out.write(chunk)
         names.append(name)
     return names
@@ -316,7 +316,7 @@ def backup_import():
         return jsonify({"error": "请选择备份文件（.zip）"}), 400
 
     tmp = Path(tempfile.mkdtemp(prefix="ptbrush-import-"))
-    # 上传先流式落到临时文件再读：原来 upload.read() 会把整个包（上限 300 MB）
+    # 上传先流式落到临时文件再读：原来 upload.read() 会把整个包（上限 300 MiB）
     # 一次性读进内存，小内存机器上导入一次就可能被 OOM 杀掉。
     upload_path = tmp / "upload.zip"
     unpack_dir = tmp / "unpack"
@@ -326,7 +326,7 @@ def backup_import():
         if not size:
             return jsonify({"error": "备份文件是空的"}), 400
         if size > MAX_IMPORT_BYTES:
-            return jsonify({"error": f"备份文件超过 {MAX_IMPORT_BYTES // 1048576} MB，拒绝导入"}), 400
+            return jsonify({"error": f"备份文件超过 {MAX_IMPORT_BYTES // 1048576} MiB，拒绝导入"}), 400
 
         try:
             zf = zipfile.ZipFile(str(upload_path))

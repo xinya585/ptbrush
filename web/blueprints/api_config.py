@@ -73,7 +73,7 @@ def _serialize_brush(brush, sites=None) -> dict:
         "seed_time": getattr(brush, "seed_time", 12),
         "hr_seed_time": getattr(brush, "hr_seed_time", 72),
         "seed_ratio": getattr(brush, "seed_ratio", 1),
-        # 保种总量上限（GB，0 = 关闭）：达到后按做种时长从长到短删最早的
+        # 保种总量上限（GiB，0 = 关闭）：达到后按做种时长从长到短删最早的
         "seed_volume_gb": float(getattr(brush, "seed_volume_gb", 0) or 0),
         "condition_delete_max_per_round": int(getattr(brush, "condition_delete_max_per_round", 20) or 0),
         "include": getattr(brush, "include", "") or "",
@@ -519,9 +519,9 @@ def update_config():
         # 提前判断 + 把剩余空间带进提示里，一眼能分清是磁盘满还是配置写错。
         free_mb = _free_mb_of(Path(str(CONFIG_FILE_PATH)).parent)
         if free_mb is not None and free_mb < 5:
-            logger.error(f"保存配置中止：配置目录剩余空间仅 {free_mb:.1f} MB")
+            logger.error(f"保存配置中止：配置目录剩余空间仅 {free_mb:.1f} MiB")
             return jsonify({
-                "error": f"保存失败：配置目录所在磁盘只剩 {free_mb:.1f} MB，写不下配置了。"
+                "error": f"保存失败：配置目录所在磁盘只剩 {free_mb:.1f} MiB，写不下配置了。"
                          f"请清理该分区（容器内是 /app/data，即宿主挂载给 ptbrush 的数据目录）后重试。",
                 "disk_free_mb": free_mb,
             }), 507
@@ -574,7 +574,7 @@ def update_config():
         logger.exception("保存配置失败（磁盘/文件系统）")
         if getattr(e, "errno", None) == 28:
             free_mb = _free_mb_of(Path(str(CONFIG_FILE_PATH)).parent)
-            where = f"（当前剩余 {free_mb:.1f} MB）" if free_mb is not None else ""
+            where = f"（当前剩余 {free_mb:.1f} MiB）" if free_mb is not None else ""
             return jsonify({
                 "error": f"保存失败：配置目录所在磁盘已满{where}，写不进 config.toml。"
                          f"请清理容器 /app/data 所在分区后重试。",
@@ -586,7 +586,7 @@ def update_config():
 
 
 def _free_mb_of(path: Path):
-    """目录所在分区的剩余空间（MB）；读不到返回 None（不挡保存）。"""
+    """目录所在分区的剩余空间（MiB）；读不到返回 None（不挡保存）。"""
     try:
         import shutil as _shutil
 

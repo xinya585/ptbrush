@@ -2219,7 +2219,7 @@ class QBTorrentService():
             if row is None:
                 # 这里新建行时必须把「当前已下载量」当基线（与 _track_day_download 一致）：
                 # 留 0 的话，下一分钟的采样会把这颗种子从加种至今的全部下载量都算成今天的增量，
-                # 仪表盘「今日免费下载」和日报就会凭空多出几十上百 GB。
+                # 仪表盘「今日免费下载」和日报就会凭空多出几十上百 GiB。
                 size = max(0, int(last_size or 0))
                 TorrentDayDl.create(
                     hash=hash_value, day=today, site=str(site_name or ""), is_free=bool(is_free),
@@ -2582,7 +2582,7 @@ class QBTorrentService():
     def clean_by_seed_volume(self) -> int:
         """动态删种：保种总量超过上限时，按「做种时长从长到短」删掉最早的种子。
 
-        触发条件只有一个数字：`brush.seed_volume_gb`（GB，0 = 关闭）。总量 = 正在做种的
+        触发条件只有一个数字：`brush.seed_volume_gb`（GiB，0 = 关闭）。总量 = 正在做种的
         已完成种子体积之和；超过上限就从头删，删到回到上限以下为止。
 
         与其它参数的分工（这几条是刻意的，别改成互相覆盖）：
@@ -2618,7 +2618,7 @@ class QBTorrentService():
         seeding, total = pool
         limit_bytes = int(limit_gb * 1024 ** 3)
         if total <= limit_bytes:
-            logger.info(f"保种总量 {total / 1024 ** 3:.2f} GiB，未超过上限 {limit_gb:g} GB，跳过")
+            logger.info(f"保种总量 {total / 1024 ** 3:.2f} GiB，未超过上限 {limit_gb:g} GiB，跳过")
             return 0
 
         # 最早的先走：seeding_time 越大 = 完成做种越早
@@ -2641,7 +2641,7 @@ class QBTorrentService():
             return 0
         deferred = max(0, len(seeding) - len(picked))
         logger.info(
-            f"保种总量 {total / 1024 ** 3:.2f} GiB 超过上限 {limit_gb:g} GB，"
+            f"保种总量 {total / 1024 ** 3:.2f} GiB 超过上限 {limit_gb:g} GiB，"
             f"本轮按做种时长从长到短删 {len(picked)} 颗（约 {freed / 1024 ** 3:.2f} GiB）"
             + (f"，另有 {deferred} 颗留到下一轮" if deferred else "")
         )
@@ -2673,7 +2673,7 @@ class QBTorrentService():
             for t in torrents:
                 self._record_deletion(
                     t,
-                    f"保种总量 {total / 1024 ** 3:.1f} GB 超过 {limit_gb:g} GB，删最早的",
+                    f"保种总量 {total / 1024 ** 3:.1f} GiB 超过 {limit_gb:g} GiB，删最早的",
                     rule="保种总量",
                 )
 
@@ -4894,7 +4894,7 @@ class BrushService():
                 }
                 if seeding_bytes >= volume_limit_gb * 1024 ** 3:
                     msg = (
-                        f"保种总量 {seeding_gb:.1f} GiB 已达到上限 {volume_limit_gb:g} GB，"
+                        f"保种总量 {seeding_gb:.1f} GiB 已达到上限 {volume_limit_gb:g} GiB，"
                         f"本轮没有加种（等删种把存量降回上限以下）"
                     )
                     logger.info(msg)
@@ -5022,10 +5022,10 @@ def vacuum_database():
 
 def purge_old_records(days_keep_samples: int = 7, days_keep_daydl: int = 30,
                       days_keep_stale: int = 3, days_keep_delrec: int = 30) -> Dict[str, int]:
-    """清理只增不减的历史表，别再让它攒到几百 MB。
+    """清理只增不减的历史表，别再让它攒到几百 MiB。
 
     这几条以前都挂在「无上传超时」那个开关下面，开关是 0（出厂默认）时整段被跳过，
-    于是 brushtorrent 采样表一路涨（实测 410 万行 / 库 397 MB），
+    于是 brushtorrent 采样表一路涨（实测 410 万行 / 库 397 MiB），
     连带每周 VACUUM 都要整库重写一遍。这里改成独立调度，跟删种开关无关；
     调度在 main.py 里固定为每天 03:20 / 15:20 各跑一次，不再跟着 5 分钟检查任务跑。
 

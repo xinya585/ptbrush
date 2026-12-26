@@ -557,7 +557,7 @@ def parse_size(size: Union[str, int]) -> int:
     - 1024 (assumed bytes)
     - "1024B"
     - "1KiB", "1MiB", "1GiB", "1TiB"
-    - "1KB", "1MB", "1GB", "1TB"
+    - "1KB", "1MB", "1GB", "1TB"（与 KiB/MiB/GiB/TiB 同义，同样按 1024 进制）
     - "5G", "100M", "1T"（单字母按二进制算，见下面的说明）
     """
     if isinstance(size, (int, float)):
@@ -581,10 +581,12 @@ def parse_size(size: Union[str, int]) -> int:
         'MIB': 1024 ** 2, 
         'GIB': 1024 ** 3,
         'TIB': 1024 ** 4,
-        'KB': 1000,
-        'MB': 1000 ** 2,
-        'GB': 1000 ** 3,
-        'TB': 1000 ** 4
+        # 带 B 的写法也按 1024 进制：PT 圈习惯把 GiB 写成 GB，界面统一显示 GiB，
+        # 若这里按 1000 进制，手填 "100GB" 就会和界面上的 100 GiB 差 7.4%，磁盘闸与配额都跟着偏
+        'KB': 1024,
+        'MB': 1024 ** 2,
+        'GB': 1024 ** 3,
+        'TB': 1024 ** 4
     }
     
     match = re.match(r'^(\d+(?:\.\d+)?)\s*([A-Z]+)$', size)
@@ -777,7 +779,7 @@ class BrushConfig(BaseModel):
     seed_time: float = Field(default=12, ge=0)      # 做种时长达到 N 小时就删
     hr_seed_time: float = Field(default=72, ge=0)   # H&R 种子做种达到 N 小时才删（0=不额外要求，只认站点时数；两处都没给时数则一直保留，不按分享率删）
     seed_ratio: float = Field(default=1.0, ge=0)     # 分享率达到 N 就删（仅对已完成种子）；实测做种 12h 只到 0.1~0.4，3.0 永不触发
-    # 保种总量上限（GB，按 GiB 换算；0 = 关闭）：已下完且正在做种的种子合计体积达到这个数，
+    # 保种总量上限（GiB；0 = 关闭）：已下完且正在做种的种子合计体积达到这个数，
     # 就按「做种时长从长到短」把最早的种子删掉，直到回到上限以下（动态删种 / FIFO 回收）。
     # 和 site_quota 的分工：site_quota 是加种闸门（该站占用超了就不再抓种/加种），这里管
     # 已经在保种的存量——盘上堆太多老种时按先后顺序回收，不区分站点。

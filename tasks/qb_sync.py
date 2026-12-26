@@ -54,7 +54,7 @@ def _bdecode_str(data: bytes, i: int) -> Tuple[str, int]:
 
 
 def _bdecode_skip(data: bytes, i: int) -> int:
-    """跳过一个 bencode 值（info 段动辄几 MB，没必要解出来）。"""
+    """跳过一个 bencode 值（info 段动辄几 MiB，没必要解出来）。"""
     c = data[i:i + 1]
     if c == b"i":
         return data.index(b"e", i) + 1

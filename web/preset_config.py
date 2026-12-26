@@ -206,7 +206,7 @@ def _fmt_value(key: str, value: Any) -> str:
     if key == "seed_ratio":
         return "关闭" if float(value or 0) <= 0 else _num(value)
     if key == "seed_volume_gb":
-        return "关闭" if float(value or 0) <= 0 else f"{_num(value)} GB"
+        return "关闭" if float(value or 0) <= 0 else f"{_num(value)} GiB"
     if key == "brush_interval":
         return f"{_num(value)} 分钟"
     if key == "check_interval":
