@@ -165,6 +165,27 @@ def _wecom_token(corpid: str, secret: str, api: str, proxies) -> Tuple[str, str]
     return token, ""
 
 
+def _wecom_invalid_receivers(resp) -> str:
+    """企业微信 message/send 的「有人没收到」会放在 invaliduser/invalidparty/invalidtag 里。
+
+    关键点：这时 errcode 仍然是 0、errmsg 仍然是 ok。以前只看 errcode，于是
+    AgentId 对、Secret 对、只是接收人写成了不存在的成员（或 @all 被管理员禁掉）时，
+    界面报「已发送」，实际一条都没送到——人去手机上看不到消息，只能怀疑是不是没触发。
+    """
+    try:
+        data = resp.json()
+    except Exception:  # noqa: BLE001
+        return ""
+    if not isinstance(data, dict):
+        return ""
+    bad = []
+    for key, label in (("invaliduser", "成员"), ("invalidparty", "部门"), ("invalidtag", "标签")):
+        value = str(data.get(key) or "").strip()
+        if value:
+            bad.append("%s %s" % (label, value.replace("|", "、")))
+    return "；".join(bad)
+
+
 def _send_wecom_app(params, msg, proxies) -> Tuple[bool, str]:
     """企业微信「自建应用」消息：corpid + secret 换 access_token，再 message/send 推给成员。"""
     corpid = str(params.get("corpid") or "").strip()
@@ -189,6 +210,9 @@ def _send_wecom_app(params, msg, proxies) -> Tuple[bool, str]:
     resp = _post(f"{api}/cgi-bin/message/send", proxies=proxies, params={"access_token": token}, json=body)
     ok, detail = _http_ok(resp)
     if ok:
+        bad = _wecom_invalid_receivers(resp)
+        if bad:
+            return False, "平台接受了请求，但这些接收人不存在或已停用：" + bad
         return True, "已发送"
     # 42001 token 过期 / 40014 非法 token：清缓存重取一次（平台侧提前失效很常见）
     if "42001" in detail or "40014" in detail:
@@ -198,7 +222,12 @@ def _send_wecom_app(params, msg, proxies) -> Tuple[bool, str]:
         if not token:
             return False, err
         resp = _post(f"{api}/cgi-bin/message/send", proxies=proxies, params={"access_token": token}, json=body)
-        return _http_ok(resp)
+        ok, detail = _http_ok(resp)
+        if ok:
+            bad = _wecom_invalid_receivers(resp)
+            if bad:
+                return False, "平台接受了请求，但这些接收人不存在或已停用：" + bad
+        return ok, detail
     return False, detail
 
 
