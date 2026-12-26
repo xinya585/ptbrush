@@ -16,6 +16,7 @@ const LEVELS = [
     { value: 'SUCCESS', label: 'SUCCESS' },
     { value: 'WARNING', label: 'WARNING' },
     { value: 'ERROR', label: 'ERROR' },
+    { value: 'CRITICAL', label: 'CRITICAL' },
 ];
 
 const LINE_OPTIONS = [100, 300, 500, 1000, 2000];
@@ -82,7 +83,17 @@ export default defineComponent({
             });
         }
 
+        function nearBottom() {
+            const el = viewBox.value;
+            // 还没渲染过 / 内容比可视区短，都当成「在底部」
+            if (!el) return true;
+            return el.scrollHeight - el.scrollTop - el.clientHeight < 40;
+        }
+
         async function load(scroll = true) {
+            // 自动刷新原来固定传 false：用户明明停在底部盯着看，新日志来了也不再跟，
+            // 得手动下拉。这里改成「本来就在底部才跟随」，往上翻看历史时依然不打扰。
+            const follow = scroll || nearBottom();
             loading.value = true;
             try {
                 const query = new URLSearchParams({
@@ -93,7 +104,7 @@ export default defineComponent({
                 const res = await api.get(`/api/logs?${query.toString()}`);
                 rows.value = (res && res.rows) || [];
                 meta.value = res || {};
-                if (scroll) scrollToBottom();
+                if (follow) scrollToBottom();
             } catch (e) {
                 ElMessage.error(e.message || '读取日志失败');
             } finally {
@@ -138,7 +149,7 @@ export default defineComponent({
                 <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
                     <span style="font-size:13px;color:#606266;">显示行数</span>
                     <el-select v-model="lines" style="width:112px;" @change="load(true)">
-                        <el-option v-for="n in lineOptions" :key="n" :label="n + ' 行'" :value="n" />
+                        <el-option v-for="n in lineOptions" :key="n" :label="n + ' 条'" :value="n" />
                     </el-select>
                     <el-select v-model="level" style="width:132px;" @change="load(true)">
                         <el-option v-for="l in levels" :key="l.value" :label="l.label" :value="l.value" />
@@ -154,13 +165,13 @@ export default defineComponent({
                 </div>
                 <div style="font-size:12px;color:#909399;margin-top:8px;">
                     文件 {{ meta.file || '—' }} · {{ humanSize(meta.size) }} · 更新于 {{ meta.updated_at || '—' }}
-                    · 命中 {{ meta.matched || 0 }} 行，当前显示最近 {{ rows.length }} 行
+                    · 命中 {{ meta.matched || 0 }} 条，当前显示最近 {{ rows.length }} 条
                 </div>
             </div>
 
             <div ref="viewBox" :style="logBoxStyle">
                 <div v-if="!rows.length" style="color:#8b95a8;padding:16px;">
-                    {{ meta.message || '没有匹配的日志行' }}
+                    {{ meta.message || '没有匹配的日志' }}
                 </div>
                 <div
                     v-for="(row, i) in rows"

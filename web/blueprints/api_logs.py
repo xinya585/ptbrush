@@ -69,6 +69,46 @@ def _parse_level(text: str) -> str:
     return found.group(1) if found else ""
 
 
+def _build_entries(text: str) -> list:
+    """把日志正文切成「一条日志 = 首行 + 之后的续行」。
+
+    loguru 的异常是**多行**写的：只有首行带 `| ERROR |`，后面的 `Traceback ...`、
+    `  File "...", line N`、`KeyError: 'mib'` 都没有级别前缀。以前按行过滤，
+    选「ERROR」只剩那行标题，堆栈全被当「无级别行」丢掉——恰恰是最该看的部分。
+    所以先把续行挂回上一条，再按条过滤。
+    """
+    entries: list = []
+    for line in text.splitlines():
+        if not line.strip():
+            continue
+        level = _parse_level(line)
+        if level or not entries:
+            # 没级别又是文件第一行（截断读到的续行）也要留，不能丢
+            entries.append({"level": level, "lines": [line]})
+        else:
+            entries[-1]["lines"].append(line)
+    return entries
+
+
+def _filter_entries(entries: list, level: str = "", keyword: str = "", want: int = 300) -> tuple:
+    """按级别/关键字过滤「条」，返回 (命中条数, 最近 want 条)。
+
+    关键字对整条（含堆栈）匹配：搜 KeyError 也能命中堆栈里的那一行。
+    """
+    matched = []
+    for entry in entries:
+        if level and level != "ALL" and level != entry["level"]:
+            continue
+        if keyword and keyword not in "\n".join(entry["lines"]).lower():
+            continue
+        matched.append(entry)
+    rows = [
+        {"text": "\n".join(e["lines"]), "level": e["level"]}
+        for e in matched[-want:]
+    ]
+    return len(matched), rows
+
+
 def _int_arg(name: str, default: int, low: int, high: int) -> int:
     try:
         value = int(request.args.get(name, default))
@@ -122,19 +162,8 @@ def get_logs():
             "files": [{"name": p.name} for p in _log_files()],
             "message": "这个日志刚被磁盘清理删掉，换一份再看",
         })
-    all_rows = []
-    for line in text.splitlines():
-        if not line.strip():
-            continue
-        row_level = _parse_level(line)
-        if level and level != "ALL" and level != row_level:
-            continue
-        if keyword and keyword not in line.lower():
-            continue
-        all_rows.append({"text": line, "level": row_level})
-
-    matched = len(all_rows)
-    rows = all_rows[-want:]
+    all_rows = _build_entries(text)
+    matched, rows = _filter_entries(all_rows, level, keyword, want)
 
     try:
         stat = path.stat()
