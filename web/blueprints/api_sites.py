@@ -471,8 +471,10 @@ def sites_overview():
         row["icon"] = _icon_url(row.get("domain", ""))
         row["cooldown"] = int(throttle.cooldown_left(row.get("domain", "")))
         snap = snapshots.get(row.get("domain", "")) or {}
-        row["uploaded"] = human_bytes(snap.get("upload")) if snap.get("upload") else row.get("uploaded", "")
-        row["downloaded"] = human_bytes(snap.get("download")) if snap.get("download") else row.get("downloaded", "")
+        # 快照里有流量就用快照（口径统一）；快照没有流量（零流量成功快照、或失败快照
+        # 记的 0）时回落实时抓到的值，但实时值是站点页面原文，要按界面口径重排一次
+        row["uploaded"] = human_bytes(snap.get("upload")) if snap.get("upload") else site_store_db.size_text(row.get("uploaded", ""))
+        row["downloaded"] = human_bytes(snap.get("download")) if snap.get("download") else site_store_db.size_text(row.get("downloaded", ""))
     return jsonify({"sites": rows})
 
 
@@ -834,6 +836,10 @@ def sites_test():
     except SiteStoreError as e:
         return _bad_request(str(e))
     result = fetch_site_profile(site, persist=False)
+    # 站点页面上的流量文本（"99.312 TB" / "0.00 KB"）按界面口径重排一次，
+    # 否则连接测试的提示会和站点页其它数字的 GiB/TiB 混着写
+    for key in ("uploaded", "downloaded"):
+        result[key] = site_store_db.size_text(result.get(key))
     return jsonify({"ok": bool(result.get("ok")), "result": result})
 
 

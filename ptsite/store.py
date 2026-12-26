@@ -59,6 +59,26 @@ def parse_bytes(value: Any) -> int:
     return int(digits) if digits else 0
 
 
+_SIZE_TEXT_RE = re.compile(r"^[0-9][0-9.,]*\s*[KMGTPE]?i?B$", re.I)
+
+
+def size_text(value: Any) -> str:
+    """把站点页面上的流量写法转成界面统一的二进制单位文本（只用于展示）。
+
+    PT 站页面普遍写成 "99.312 TB"，而 NexusPHP 的 TB 本来就是 1024 进制：直接回显
+    会和界面其它地方的 GiB/TiB 混着报（同一堆字节在两处标签不同，且按它填体积会差 10%）。
+    这里只做展示归一，不动中转与落库的字节数（快照仍按 parse_bytes 精确入库，避免
+    3 位小数重排带来的精度损失）；解析不出单位的（"--"、"不可用"、空）原样返回，
+    不要吞成 0 —— 那会让「站点没给数」看起来像「流量为零」。
+    """
+    text = str(value or "").strip()
+    if not text or not _SIZE_TEXT_RE.match(text):
+        return text
+    from ptsite.profile import human_bytes  # 延迟导入：profile 依赖本模块，避免循环导入
+
+    return human_bytes(parse_bytes(text))
+
+
 def _domain_of(site: Any, fallback: str = "") -> str:
     if isinstance(site, dict):
         return str(site.get("domain") or "") or fallback
