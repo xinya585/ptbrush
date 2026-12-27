@@ -11,6 +11,7 @@
   GET  /api/quickstart/summary             快速开始状态
 """
 from flask import Blueprint, jsonify, request
+from loguru import logger
 
 from config.config import BrushConfig, PTBrushConfig
 from web.auth import login_required
@@ -164,9 +165,26 @@ def api_custom_preset_import(slot):
     probe = dict(brush)
     probe.setdefault("site_quota", 0)
     try:
-        BrushConfig.model_validate(probe)
+        model = BrushConfig.model_validate(probe)
     except Exception as exc:  # noqa: BLE001
         return jsonify({"error": f"自定义套餐参数不合法：{exc}"}), 400
+    # 落盘必须是「校验器改写过之后」的生效值：size="80-10" 会被对调成 10-80、
+    # seeder="0" 归成空值（= 不限制）、ratio_mode 非法值回落 download，而
+    # brush_interval=1 这类数字会被 web 层夹到下限 5。以前这里存的是文件原文，
+    # 于是预览说「1 分钟」、套用后实际是 5 分钟，而且这套自定义套餐永远认不出自己
+    # （比较的是原文 vs 生效值，matching_preset_id 也匹配不上）。
+    normalized = []
+    merged = {"brush": dict(brush)}
+    try:
+        from types import SimpleNamespace
+
+        from web.blueprints.api_config import _sync_clamped_brush, _sync_normalized_brush
+
+        holder = SimpleNamespace(brush=model)
+        normalized = _sync_clamped_brush(merged, holder) + _sync_normalized_brush(merged, holder)
+        brush = merged["brush"]
+    except Exception as exc:  # noqa: BLE001
+        logger.warning(f"自定义套餐导入：规范化回写失败（按原文保存）: {exc}")
     try:
         pack = save_custom_preset(slot, name, brush, source="import")
     except OSError as exc:
@@ -182,6 +200,8 @@ def api_custom_preset_import(slot):
         # 老版本导出的文件没有的新参数不会被改动，这里如实告诉用户跳过了哪些键
         "skipped_keys": ignored,
         "absent_keys": sorted(allowed - set(raw.keys())),
+        # 被校验器规范化（区间对调、0 归空、越界数字夹到下限）过的几项
+        "normalized": normalized,
     })
 
 
