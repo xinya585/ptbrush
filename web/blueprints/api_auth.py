@@ -99,7 +99,15 @@ def change_password():
     web = dict(raw.get("web") or {})
     web["password"] = payload.new_password
     raw["web"] = web
-    atomic_write(raw)
+    # 写盘失败（只读挂载、磁盘满、文件被占用）要明确告诉用户，而不是扔一个 500 空响应
+    try:
+        atomic_write(raw)
+    except Exception as e:  # noqa: BLE001
+        return jsonify({"error": f"保存失败：{e}"}), 500
+
+    # 密码已经换掉了，之前攒下的登录失败计数没有意义：不清掉的话，用户连错几次后
+    # 即便用新密码登录也会被锁 15 分钟，还得再去命令行找回。
+    clear_login_failures()
 
     # 改密码后清除当前 session 强制重新登录（除非新密码为空表示关闭登录）
     if payload.new_password:

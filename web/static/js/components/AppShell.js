@@ -23,6 +23,11 @@ export default defineComponent({
                 ElMessage.success('已退出登录');
                 setTimeout(() => window.location.replace('/login'), 300);
             } catch (e) {
+                // 401 说明会话早就过期了（/api/auth/* 的 401 不再自动跳转），退出按钮也得把人送到登录页
+                if (e.status === 401) {
+                    window.location.replace('/login');
+                    return;
+                }
                 ElMessage.error(e.message || '退出失败');
             }
         }

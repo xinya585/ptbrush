@@ -5,9 +5,11 @@ async function request(method, path, body) {
         init.body = JSON.stringify(body);
     }
     const res = await fetch(path, init);
-    // 401 一律跳登录页，但登录接口自己的 401 是「密码错误」，必须留给登录页显示，
-    // 否则页面会被重定向刷新，用户只能看到输入框被清空、看不到任何原因。
-    if (res.status === 401 && !path.startsWith('/api/auth/login')) {
+    // 401 一律跳登录页；但 /api/auth/ 这几个接口的 401 是业务语义，不是「会话过期」：
+    //   login            → 密码错误，必须留给登录页显示原因，否则页面被重定向刷掉、提示全丢；
+    //   change-password  → 当前密码填错，用户本来就是登录状态，跳登录页等于“改密失败被踢出去”；
+    //   logout           → 会话已经过期，调用方自己会跳到登录页。
+    if (res.status === 401 && !path.startsWith('/api/auth/')) {
         const from = encodeURIComponent(location.pathname + location.search);
         window.location.href = `/login?from=${from}`;
         throw new Error('未登录');
