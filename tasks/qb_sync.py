@@ -505,7 +505,10 @@ def sync_unknown_torrents(apply: bool = True, limit: int = MAX_ITEMS,
 
     known = set()
     try:
-        known = {str(row.hash) for row in SeedMeta.select(SeedMeta.hash)}
+        # infohash 统一按小写比对：qB 返回的 hash 都是小写，而 seedmeta 里的行可能来自
+        # 手工导入 / 历史版本（有大小写混用）。不做归一的话，这类种子每轮都被当成「未识别」，
+        # 白导一次 .torrent、白读一次详情页，还会按小写 hash 再写一条重复映射。
+        known = {str(row.hash).strip().lower() for row in SeedMeta.select(SeedMeta.hash)}
     except Exception as e:  # noqa: BLE001
         # 读不到已有映射时不能当成「一颗都不认识」继续跑：那样会把分类里所有种子
         # 当成新种子重新认站点、重写免费截止时间，等于把已有的 H&R/免费期信息洗掉
@@ -547,10 +550,11 @@ def sync_unknown_torrents(apply: bool = True, limit: int = MAX_ITEMS,
                 if not qb_hash:
                     continue
                 total += 1
-                if qb_hash in known:
+                hash_key = qb_hash.strip().lower()
+                if hash_key in known:
                     recognized += 1
                     continue
-                if only_hash and qb_hash != only_hash:
+                if only_hash and hash_key != str(only_hash).strip().lower():
                     continue
                 if qb_hash in seen:
                     continue

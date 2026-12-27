@@ -4425,6 +4425,8 @@ class BrushService():
 
             if not site_config:
                 logger.error(f"获取站点{torrent.site}配置失败，跳过种子{torrent.name}")
+                # 这条也要进诊断报告：候选都被这一条挡掉时，报告里不能只有「添加 0」没有原因
+                self._note_add_failed("站点配置缺失")
                 continue
             
             logger.info(f"正在处理种子: {torrent.name} (站点:{torrent.site}, ID:{torrent.id})")
@@ -4469,6 +4471,8 @@ class BrushService():
             qb = self._qb_for_site(site_config)
             if qb is None:
                 logger.error(f"没有可用的下载器，跳过种子{torrent.name}")
+                # 同样是「选中了却没加进去」，只写日志的话诊断报告里只会显示「添加 0」
+                self._note_add_failed("没有可用下载器")
                 continue
             # 站点填了保存路径就用它，没填则用下载器的默认保存路径（分类路径）
             site_save_path = (getattr(site_config, "save_path", "") or "").strip()
@@ -5276,10 +5280,19 @@ class BrushService():
         # 盒子专用那条（低速上传就删）一并跑，保种位也能同时腾出来。
         # 删种逻辑在 QBTorrentService（H&R 判定、删种记录都在那边），这里借它的实例跑一遍
         cleaner = QBTorrentService()
-        cleaner.clean_by_slow_speed()
-        cleaner.clean_by_slow_upload()
-        # 黑车/慢车也顺手跑一遍：清出来的下载位本轮就能补
-        cleaner.clean_by_car_rules()
+        # 这三条「顺手清理」原来是裸调用：任何一条抛异常（下载器 409 重复种、库被别的任务
+        # 占着写锁、单颗种子字段缺失）都会一路冒到 tasks.brush 的 catch_error，整轮刷流直接
+        # 中断、还要推一条「任务执行出错」通知 —— 其实只要跳过这条清理，加种照常能跑。
+        # 与 check_brush_torrents 里「每条规则各自兜异常、一条挂了继续跑后面的」保持同一口径。
+        for label, fn in (
+            ("低速下载删种", cleaner.clean_by_slow_speed),
+            ("低速上传删种", cleaner.clean_by_slow_upload),
+            ("黑车慢车删种", cleaner.clean_by_car_rules),
+        ):
+            try:
+                fn()
+            except Exception as e:  # noqa: BLE001
+                logger.error(f"刷流前「{label}」异常，跳过这条清理、本轮继续刷流: {e}")
 
         # 下载器速度闸：当前下行/上行已经贴近线速时不再加种，
         # 否则新种会和老种抢带宽，两边都下不快（盒子被限速、家宽跑满时最常见）。
