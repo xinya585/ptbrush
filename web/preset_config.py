@@ -187,7 +187,16 @@ def _fmt_bool(value: Any) -> str:
 
 
 def _fmt_promotions(value: Any) -> str:
-    values = [str(v) for v in (value or [])]
+    # 套餐文件可能被别人手改过：非列表的脏值不能让整页预览 500，按「只有一个值」处理
+    if isinstance(value, str):
+        raw_items: List[Any] = [value] if value.strip() else []
+    elif isinstance(value, (list, tuple, set, frozenset)):
+        raw_items = list(value)
+    elif value is None:
+        raw_items = []
+    else:
+        raw_items = [value]
+    values = [str(v) for v in raw_items]
     if len(values) > 1:
         # 顺序按 PROMOTION_META 固定：预览两侧排版一致，用户不会因为「免费在前 / 在后」
         # 以为参数改了（真正生效的只有「包含哪种促销」）。
@@ -203,9 +212,9 @@ def _fmt_value(key: str, value: Any) -> str:
     if key == "exclude_hr":
         return _fmt_bool(value)
     if key == "min_free_hours":
-        return "不限制" if int(value or 0) <= 0 else f"{_num(value)} 小时"
+        return "不限制" if int(_as_float(value)) <= 0 else f"{_num(value)} 小时"
     if key == "site_quota":
-        return "不限制" if float(value or 0) <= 0 else f"{_num(value)} GiB"
+        return "不限制" if _as_float(value) <= 0 else f"{_num(value)} GiB"
     if key == "size":
         return f"{value} GiB" if str(value or "").strip() else "不限制"
     if key == "seeder":
@@ -217,41 +226,41 @@ def _fmt_value(key: str, value: Any) -> str:
     if key == "min_disk_space":
         return "不限制" if _bytes(value) <= 0 else _fmt_bytes(value)
     if key == "download_speed_min":
-        return "关闭" if float(value or 0) <= 0 else _fmt_speed(value)
+        return "关闭" if _as_float(value) <= 0 else _fmt_speed(value)
     if key == "slow_delete_speed":
-        return "关闭" if float(value or 0) <= 0 else _fmt_speed(value)
+        return "关闭" if _as_float(value) <= 0 else _fmt_speed(value)
     if key == "slow_delete_minutes":
-        return "关闭" if int(value or 0) <= 0 else f"{_num(value)} 分钟"
+        return "关闭" if int(_as_float(value)) <= 0 else f"{_num(value)} 分钟"
     if key == "max_no_activate_time":
-        return "关闭" if int(value or 0) <= 0 else f"{_num(value)} 分钟"
+        return "关闭" if int(_as_float(value)) <= 0 else f"{_num(value)} 分钟"
     if key == "free_end_delete_minutes":
-        return "关闭" if int(value or 0) <= 0 else f"提前 {_num(value)} 分钟"
+        return "关闭" if int(_as_float(value)) <= 0 else f"提前 {_num(value)} 分钟"
     if key == "seed_time":
-        return "关闭" if float(value or 0) <= 0 else f"{_num(value)} 小时"
+        return "关闭" if _as_float(value) <= 0 else f"{_num(value)} 小时"
     if key == "hr_seed_time":
-        return "不单独限制" if float(value or 0) <= 0 else f"{_num(value)} 小时"
+        return "不单独限制" if _as_float(value) <= 0 else f"{_num(value)} 小时"
     if key == "seed_ratio":
-        return "关闭" if float(value or 0) <= 0 else _num(value)
+        return "关闭" if _as_float(value) <= 0 else _num(value)
     if key == "seed_volume_gb":
-        return "关闭" if float(value or 0) <= 0 else f"{_num(value)} GiB"
+        return "关闭" if _as_float(value) <= 0 else f"{_num(value)} GiB"
     if key == "brush_interval":
         return f"{_num(value)} 分钟"
     if key == "check_interval":
         return f"{_num(value)} 分钟"
     if key == "add_timeout_hours":
-        return "关闭" if float(value or 0) <= 0 else f"{_num(value)} 小时"
+        return "关闭" if _as_float(value) <= 0 else f"{_num(value)} 小时"
     if key == "ratio_mode":
         return "上传 / 种子体积" if str(value or "") == "size" else "上传 / 下载"
     if key == "fetch_max_sleep_minutes":
-        return "关闭" if int(value or 0) <= 0 else f"{_num(value)} 分钟"
+        return "关闭" if int(_as_float(value)) <= 0 else f"{_num(value)} 分钟"
     if key == "max_add_per_hour":
-        return "关闭" if int(value or 0) <= 0 else f"{_num(value)} 个 / 小时"
+        return "关闭" if int(_as_float(value)) <= 0 else f"{_num(value)} 个 / 小时"
     if key == "condition_delete_max_per_round":
-        return "不限制" if int(value or 0) <= 0 else f"每轮最多 {_num(value)} 颗"
+        return "不限制" if int(_as_float(value)) <= 0 else f"每轮最多 {_num(value)} 颗"
     if key == "fail_backoff_minutes":
-        return "不等待" if int(value or 0) <= 0 else f"失败后等 {_num(value)} 分钟"
+        return "不等待" if int(_as_float(value)) <= 0 else f"失败后等 {_num(value)} 分钟"
     if key == "download_cycle":
-        return "跟随 qB" if int(value or 0) <= 0 else f"{_num(value)} 秒"
+        return "跟随 qB" if int(_as_float(value)) <= 0 else f"{_num(value)} 秒"
     if key in ("delete_window", "work_time"):
         text = str(value or "").strip()
         if not text:
@@ -464,7 +473,16 @@ def _normalize(key: str, value: Any) -> Any:
     if key in ("promotions",):
         # 集合比：促销白名单没有「先后」含义，只有「包含哪些」。以前按列表比，
         # 同一套参数换个勾选顺序就成了「改了一项」，matching_preset_id 也认不出来。
-        return frozenset(str(v) for v in (value or []))
+        # 脏值（非列表）按「单个值」处理，预览不能因为一个手改过的字段 500。
+        if isinstance(value, str):
+            items: List[Any] = [value] if value.strip() else []
+        elif isinstance(value, (list, tuple, set, frozenset)):
+            items = list(value)
+        elif value is None:
+            items = []
+        else:
+            items = [value]
+        return frozenset(str(v) for v in items)
     # 兜底：套餐文件里的数字可能写成 5 / 5.0 / "5"（手改过、别的版本导出过），
     # 只要是数字就按数值比，别退回字符串比（"5" != "5.0" 会被当成「改了这一项」）。
     if isinstance(value, bool):
@@ -487,7 +505,9 @@ def _group_pair(key: str, current: Dict[str, Any], target: Dict[str, Any]) -> Tu
 
 def preview_preset(pack: Dict[str, Any], config: PTBrushConfig) -> Dict[str, Any]:
     current = _current_raw(config)
-    target = dict(pack.get("brush") or {})
+    # brush 本身可能是脏值（手改过的套餐文件）：当成「不带参数」，别让 dict() 抛异常
+    raw_brush = pack.get("brush")
+    target = dict(raw_brush) if isinstance(raw_brush, dict) else {}
     items = []
     for key, label in PREVIEW_GROUPS:
         # 套餐里没写的键就是「不修改」：老版本存下来的自定义套餐只有 19 项，

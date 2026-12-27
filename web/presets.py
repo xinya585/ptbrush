@@ -250,10 +250,18 @@ def _num(value: Any) -> str:
     return f"{number:g}"
 
 
+def _to_num(value: Any) -> float:
+    """判零/比较用的安全数值：脏值按 0（手改过的套餐文件不能让整页 500）。"""
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return 0.0
+
+
 def _custom_highlights(brush: Dict[str, Any]) -> List[str]:
     size = str(brush.get("size") or "").strip()
-    seed_time = float(brush.get("seed_time") or 0)
-    seed_volume = float(brush.get("seed_volume_gb") or 0)
+    seed_time = _to_num(brush.get("seed_time"))
+    seed_volume = _to_num(brush.get("seed_volume_gb"))
     slow_up = bool(brush.get("slow_up_delete_enabled"))
     return [
         f"并发 {_num(brush.get('max_downloading_torrents'))}",
