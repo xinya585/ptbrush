@@ -41,11 +41,11 @@ _SLOW_UP_SINCE: Dict[str, float] = {}
 _CAR_SINCE: Dict[str, tuple] = {}
 
 # 上面两本表是「低速下载持续就删」的计时（阈值 slow_delete_speed），
-# 下面两本是「低速/等待不占下载位」的计时（阈值 download_speed_min / download_cycle）。
+# 下面这本是「低速下载不占下载位」的计时（阈值 download_speed_min / download_cycle）。
 # 必须分开：以前共用一本，删种分支每轮都会把「速度够删种阈值」的条目 pop 掉，
 # 结果 1~10 MiB/s 的种子永远攒不满 10 分钟，『持续低速不占位』对它们完全失效。
+# 等待/排队（stalledDL、queuedDL）不需要计时：进了等待态就当场不占位。
 _SLOW_IDLE_SINCE: Dict[str, float] = {}
-_WAIT_IDLE_SINCE: Dict[str, float] = {}
 
 # 删种记录的短时去重表：{hash: 记录时间戳}。
 # 「刷流」（10 分钟）与「删种与状态检查」（5 分钟）会在同一秒同时触发，
@@ -565,41 +565,15 @@ def site_daily_used(names: Optional[List[str]] = None, window: timedelta = DAILY
     return used
 
 
-def filter_candidates(candidates, promotions, exclude_hr=True, min_free_hours=3, now=None):
+def filter_candidate_reason(candidate, promotions, exclude_hr=True, min_free_hours=3, now=None):
     """
-    选出真正可以下载的种子（纯函数，方便离线测试）。
-
-    规则：
+    选种的三条基本规则，返回具体不合格原因（供刷流诊断归类），空串表示合格：
     1. 促销类型必须在白名单里（promotions 含 all 表示不限制）
     2. exclude_hr 为真时，丢弃站点标记了 H&R 的种子
     3. 免费 / 2X免费 的种子，剩余免费时间必须还够 min_free_hours 小时
        （非免费促销没有免费截止，跳过这条检查）
-    """
-    now = now or datetime.now()
-    allowed = set(str(p).lower() for p in (promotions or ["free", "free_2x"]))
-    allowed = set(["free", "free_2x"]) if not allowed else allowed
-    result = []
-    for item in candidates:
-        promotion = str(getattr(item, "promotion", "free") or "free").lower()
-        if "all" not in allowed and promotion not in allowed:
-            continue
-        if exclude_hr and bool(getattr(item, "hit_and_run", False)):
-            continue
-        free_end = getattr(item, "free_end_time", None)
-        if promotion in ("free", "free_2x") and min_free_hours and free_end:
-            try:
-                if free_end < now + timedelta(hours=float(min_free_hours)):
-                    continue
-            except TypeError:
-                pass
-        result.append(item)
-    return result
 
-
-def filter_candidate_reason(candidate, promotions, exclude_hr=True, min_free_hours=3, now=None):
-    """
-    与 filter_candidates 同一套规则，但返回具体不合格原因，供刷流诊断归类。
-    返回空串表示合格。
+    选种（_accept）、促销复核、抓种模拟都读这一份，避免三处各算一套。
     """
     now = now or datetime.now()
     allowed = set(str(p).lower() for p in (promotions or ["free", "free_2x"]))
@@ -3768,11 +3742,10 @@ class BrushService():
                 alive.add(i.hash)
                 state = (getattr(i, "state", "") or "")
                 if state in _IDLE_DOWNLOAD_STATES:
+                    # 等待/排队/暂停：当场就不占下载位，不需要再按秒数攒窗口
                     _SLOW_IDLE_SINCE.pop(i.hash, None)
-                    _WAIT_IDLE_SINCE.setdefault(i.hash, now)
                     waiting += 1
                     continue
-                _WAIT_IDLE_SINCE.pop(i.hash, None)
                 if threshold > 0 and int(getattr(i, "dlspeed", 0) or 0) < threshold:
                     since = _SLOW_IDLE_SINCE.setdefault(i.hash, now)
                     if now - since >= window:
@@ -3782,10 +3755,9 @@ class BrushService():
                     _SLOW_IDLE_SINCE.pop(i.hash, None)
                 active += 1
         # 已经把种子删掉/下完的，计时也清掉，避免字典越来越大
-        for book in (_SLOW_IDLE_SINCE, _WAIT_IDLE_SINCE):
-            for h in list(book.keys()):
-                if h not in alive:
-                    book.pop(h, None)
+        for h in list(_SLOW_IDLE_SINCE.keys()):
+            if h not in alive:
+                _SLOW_IDLE_SINCE.pop(h, None)
         return active, waiting, slow
 
     @property
@@ -3817,6 +3789,11 @@ class BrushService():
             "daily_cap": {},
             "selected": [],
         }
+        # 要 0 个名额就直接返回：非轮值分支是「先 append 再判 len>=count」，
+        # count=0 时会挑出 1 颗并真的加进下载器，白白多占一个下载位。
+        if int(count or 0) <= 0:
+            logger.debug(f"本轮需要加种数为 {count}，不挑种")
+            return []
         cfg = self._config.brush
         # 存量候选的评分是按老公式算的，这里按「抢上传」公式重算一遍，避免旧分把老种顶上来
         self._refresh_candidate_scores()
@@ -4066,6 +4043,20 @@ class BrushService():
             logger.info(
                 f"检查候选种子 {checked} 个（候选池 {len(candidates)} 个），按选种策略筛掉 {skipped} 个，"
                 f"原因明细: {reasons}"
+            )
+        # 候选全被选种条件筛掉：这是「刷流空转」最常见的形态（做种人数上限、体积上限、
+        # 发布时间窗任一填得比站点现状严），以前只有一条 INFO 日志，企业微信里一条提醒
+        # 都没有，用户可以连着几小时不知道刷流已经一颗都加不进去。这里升级成 WARNING，
+        # 并把 all_filtered / top_reason 落进诊断报告，由 _notify_round 去重后提醒一次。
+        if checked > 0 and not selected_db:
+            top_reason = ""
+            if reasons:
+                top_reason = max(reasons.items(), key=lambda kv: int(kv[1] or 0))[0]
+            self.last_stats["all_filtered"] = True
+            self.last_stats["top_reason"] = top_reason
+            logger.warning(
+                f"候选 {checked} 个全部被选种条件筛掉，本轮加种为 0（主要原因: {top_reason or '未知'}，"
+                f"明细: {reasons}）—— 检查「做种人数 / 体积 / 发布时间」是否比站点现状更严"
             )
 
         # 抢上传：同样是「能下」，先下体积小的——下完就能进做种，槽位周转更快；
@@ -4834,6 +4825,38 @@ class BrushService():
                     blocks=blocks,
                 )
                 return
+            # 候选有、但一颗都没被选上：不是「没候选」的安静轮次，而是「选种条件太严」。
+            # 这类空转可以持续几小时（做种人数上限 50 撞上站点平均 150 就是这种），
+            # 光看界面「候选 45 / 加种 0」看不出是配置问题，所以按原因去重后提醒一次。
+            if result == "completed" and added == 0 and self.last_stats.get("all_filtered"):
+                top = str(self.last_stats.get("top_reason") or "")
+                detail = "、".join(
+                    f"{k} ×{int(v or 0)}"
+                    for k, v in sorted(
+                        (self.last_stats.get("reasons") or {}).items(),
+                        key=lambda kv: -int(kv[1] or 0),
+                    )
+                    if int(v or 0) > 0
+                )
+                notify_event(
+                    "brush_blocked",
+                    "刷流未加种：候选全部被选种条件筛掉",
+                    fields={
+                        "主要原因": top or "未知",
+                        "原因明细": detail or "无",
+                        "候选 / 已检查": "{} / {}".format(
+                            int(self.last_stats.get("candidates") or 0),
+                            int(self.last_stats.get("checked") or 0),
+                        ),
+                        "说明": "候选都在库里，但被「做种人数 / 体积 / 发布时间 / 促销」等条件筛掉了，"
+                                "请按上面的主要原因放宽对应设置",
+                    },
+                    level="warn",
+                    # 同一个主要原因 6 小时只提醒一次：条件放宽之前每轮都是同一批候选被同一套规则挡掉
+                    dedup_key=f"blocked:all_filtered:{top}",
+                    dedup_seconds=6 * 3600,
+                )
+                return
             if result in self._BLOCK_REASONS:
                 message = str(extra.get("message") or "") or self._BLOCK_REASONS[result]
                 fields = {"原因": self._BLOCK_REASONS[result], "说明": message}
@@ -5144,7 +5167,7 @@ class BrushService():
 
         # 真实成功数：加种失败（取链/内容/下载器拒收）的不能算进「成功添加」
         added = int(self.last_stats.get("added") or 0)
-        logger.info(f"刷流任务完成，候选 {len(torrents)} 个，实际添加到下载器 {added} 个")
+        logger.info(f"刷流任务完成：选中 {len(torrents)} 个待添加种子，实际添加到下载器 {added} 个")
 
         # 站点体积配额：这一轮有没有因为配额被挡掉，单独报出来，
         # 免得界面上只看到「候选 N、添加 0」却不知道原因。

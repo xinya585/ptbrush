@@ -59,6 +59,66 @@ def _pending_path():
     return data_dir() / "notify_pending.json"
 
 
+def _state_path():
+    return data_dir() / "notify_state.json"
+
+
+def _save_state() -> None:
+    """把「去重表 + 每小时计数」落盘：重启（热更/崩溃）后去重窗口和限流额度不归零。
+
+    以前这两张表只活在内存里，进程一重启就等于「从没提醒过」——
+    候选全被筛掉这类 6 小时去重的事件，每热更一次就再推一遍；
+    每小时上限也跟着清零，重启后额度重新算。文件很小，写一次几毫秒。
+    """
+    try:
+        with _LOCK:
+            dedup = {str(k): [float(v[0]), float(v[1])] for k, v in _DEDUP.items()}
+            sent = [float(t) for t in _SENT_AT]
+        payload = {"dedup": dedup, "sent_at": sent}
+        with _IO_LOCK:
+            path = _state_path()
+            tmp = path.with_name(path.name + ".tmp")
+            tmp.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+            os.replace(tmp, path)
+    except Exception as e:  # noqa: BLE001
+        logger.warning(f"通知状态落盘失败（不影响发送）：{e}")
+
+
+def _load_state() -> None:
+    """启动时读回去重表与每小时计数，顺手清掉已经过期的项。"""
+    try:
+        path = _state_path()
+        if not path.exists():
+            return
+        data = json.loads(path.read_text(encoding="utf-8") or "{}")
+    except Exception as e:  # noqa: BLE001
+        logger.warning(f"通知状态读取失败（按空表启动）：{e}")
+        return
+    now = time.time()
+    dedup: Dict[str, Tuple[float, float]] = {}
+    for k, v in (data.get("dedup") or {}).items():
+        try:
+            at, exp = float(v[0]), float(v[1])
+        except (TypeError, ValueError, IndexError):
+            continue
+        if now < exp:
+            dedup[str(k)] = (at, exp)
+    sent: List[float] = []
+    for t in (data.get("sent_at") or []):
+        try:
+            ts = float(t)
+        except (TypeError, ValueError):
+            continue
+        if now - ts < _SENT_WINDOW:
+            sent.append(ts)
+    with _LOCK:
+        _DEDUP.clear()
+        _DEDUP.update(dedup)
+        _SENT_AT[:] = sent
+    if dedup or sent:
+        logger.info(f"恢复通知状态：去重 {len(dedup)} 条、近 1 小时已发 {len(sent)} 条")
+
+
 # 合并窗口最长 120 分钟，队列落盘后重启再读回来；超过这个时长的事件就不再补发，
 # 否则停机一晚上会把几十条过时消息攒到早上一起炸出来。
 PENDING_MAX_AGE = 3 * 3600
@@ -461,6 +521,7 @@ def notify_event(
             # 否则一条 6 小时的去重会被后面某条 10 分钟的事件顺手清掉，重复提醒又冒出来。
             for key in [k for k, v in _DEDUP.items() if float(v[1]) <= stamp]:
                 _DEDUP.pop(key, None)
+        _save_state()
     else:
         stamp = 0.0
 
@@ -500,6 +561,7 @@ def _clear_dedup(items: List[dict]) -> None:
     只清「本进程记录的那次」——条目里带着入队时写进 _DEDUP 的时间戳（dedup_at），
     对不上说明这个键已经被后来新的一条重新占了，替它清掉就等于把新的窗口提前放开。
     """
+    popped = False
     with _LOCK:
         for it in items:
             key = str(it.get("dedup_key") or "")
@@ -515,6 +577,9 @@ def _clear_dedup(items: List[dict]) -> None:
             if stamp and abs(float(hit[0]) - stamp) > 1e-6:
                 continue
             _DEDUP.pop(key, None)
+            popped = True
+    if popped:
+        _save_state()
 
 
 def _ensure_worker() -> None:
@@ -543,6 +608,12 @@ def _restore_at_import() -> None:
         rows = _load_pending()
     except Exception:  # noqa: BLE001
         rows = []
+    # 去重表与每小时计数同样要在任何事件入队前读回来：
+    # 否则热更重启后被 6 小时去重压着的事件会立刻再推一遍。
+    try:
+        _load_state()
+    except Exception as e:  # noqa: BLE001
+        logger.warning(f"恢复通知状态失败（按空表继续）：{e}")
     uniq = []
     if rows:
         seen = set()
@@ -805,6 +876,7 @@ def _count_sent() -> None:
     """发出去一条才记一次，用于每小时上限。"""
     with _LOCK:
         _SENT_AT.append(time.time())
+    _save_state()
 
 
 def _dispatch(cfg: NotifyConfig, proxy: Optional[dict], msg: NotifyMessage) -> Tuple[bool, bool]:

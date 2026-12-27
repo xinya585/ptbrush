@@ -31,7 +31,7 @@ from web.presets import PRESETS, saved_custom_presets
 from web.runtime import reschedule_brush, reschedule_check
 
 _PROMO_LABELS = {item["value"]: item["label"] for item in PROMOTION_META}
-# 促销白名单是**无序集合**（filter_candidates 只用 `in` 判断要不要这种促销），
+# 促销白名单是**无序集合**（filter_candidate_reason 只用 `in` 判断要不要这种促销），
 # 但配置里是列表，顺序取决于用户当初勾选的先后 / 套餐文件的写法。显示时一律按
 # PROMOTION_META 的固定顺序排，比较时按集合比，否则「免费、2X免费」和
 # 「2X免费、免费」会被预览判成改了一项，当前套餐也认不出来。
