@@ -119,7 +119,7 @@ def _int_arg(name: str, default: int, low: int, high: int) -> int:
 def _read_or_fallback(path: Path):
     """读日志内容；如果选中的轮转文件刚好被磁盘清理删掉，退到还在的最新一份。
 
-    每日 03:40 的清理任务会删三天前的轮转日志，理论上正好点在用户翻旧日志的那一瞬间，
+    每日 03:39 的清理任务会删三天前的轮转日志，理论上正好点在用户翻旧日志的那一瞬间，
     直接 open 会抛 FileNotFoundError 变成 500，这里兜一层，最差返回空内容也不报错。
     """
     try:

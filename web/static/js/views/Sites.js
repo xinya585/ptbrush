@@ -110,7 +110,7 @@ export default defineComponent({
         const downloaders = ref([]);
         const loading = ref(false);
         const refreshing = ref(false);
-        // 站点配置库（pre-dessert-sites）每周一 04:10 自动同步一次：图标 + 适配变化
+        // 站点配置库（pre-dessert-sites）每周一 04:19 自动同步一次：图标 + 适配变化
         const libReport = ref(null);
         const libLoading = ref(false);
         // 单站刷新按域名列出「正在刷的站」：以前只存一个 key，同时刷两站时

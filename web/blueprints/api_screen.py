@@ -170,7 +170,7 @@ def _zero_pad(value):
 
 
 def _cron_text(cron):
-    """cron 触发器说成人话：每 15 秒 / 每分钟 / 每天 03:20 / 15:20 / 周一 04:10。"""
+    """cron 触发器说成人话：每 15 秒 / 每分钟 / 每天 03:19 / 15:19 / 周一 04:19。"""
     if not isinstance(cron, dict):
         return ""
     sec = str(cron.get("second") or "*")
@@ -206,7 +206,7 @@ def _cron_text(cron):
 
 
 def _trigger_text(job):
-    """把一条任务说成周期：每 15 秒 / 每 5 分钟 / 每天 03:40 / 每周一 04:10。"""
+    """把一条任务说成周期：每 15 秒 / 每 5 分钟 / 每天 03:39 / 每周一 04:19。"""
     if not isinstance(job, dict):
         return ""
     interval_seconds = job.get("interval")

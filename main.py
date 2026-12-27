@@ -464,14 +464,16 @@ def main():
     )
     logger.info(f"CookieCloud 自动同步检查周期: {cookiecloud_interval} 分钟")
     
-    # 历史表清理：每天 03:20 / 15:20 各一次。
+    # 历史表清理：每天 03:19 / 15:19 各一次。
     # 以前挂在 5 分钟的检查任务里，等于每 5 分钟扫一遍大表；独立成定时任务后
     # 既保证 7/30 天保留策略照常生效，也不会把删种检查拖慢。
+    # 分钟数落在 :19（而不是整 20 分）：刷流在 5 分钟网格的 :00 起跑，
+    # 这张表动辄几万行 DELETE，同一秒开跑会白等 SQLite 写锁。
     scheduler.add_job(
         tasks.history_purge,
         "cron",
         hour="3,15",
-        minute=20,
+        minute=19,
         id="history_purge",
         replace_existing=True,
         misfire_grace_time=3600,
@@ -521,14 +523,16 @@ def main():
         replace_existing=True
     )
 
-    # 磁盘自清理：每天 03:40 一次，清过期日志 / 海报缓存 / 备份包 / 站点库快照，顺便截断 WAL。
+    # 磁盘自清理：每天 03:39 一次，清过期日志 / 海报缓存 / 备份包 / 站点库快照，顺便截断 WAL。
     # 日志靠 loguru 自己的 retention 也能滚掉，但那只在"写满 10MB 触发轮转"时生效；
     # 这里再兜一层，日志停写、任务被关掉的时候也不会一直占盘。启动 3 分钟后先跑一次。
+    # 分钟数避开 5 分钟网格的 :00（刷流起跑）与 :01/:02/:03（标签/抓种/删种），
+    # 截断 WAL 那一下要独占一会儿库，别让刷流正好撞在这一秒。
     scheduler.add_job(
         tasks.disk_cleanup,
         "cron",
         hour=3,
-        minute=40,
+        minute=39,
         id="disk_cleanup",
         replace_existing=True,
         misfire_grace_time=3600,
@@ -537,14 +541,17 @@ def main():
 
     # 每 7 天对数据库执行一次 VACUUM 瘦身（从 clean_long_time_no_activate_torrents 拆出，
     # 原先每分钟一次会导致整库重写约 ~120MB，对 SSD 寿命冲击极大）。
-    # 固定周日 04:40，别用 interval days=7：那种写法会在每次重启时立刻跑一遍 VACUUM，
+    # 固定周日 04:49，别用 interval days=7：那种写法会在每次重启时立刻跑一遍 VACUUM，
     # 重启频繁的机器等于每次都锁库十几秒。
+    # 为什么是 :49 而不是整 :40：VACUUM 是独占整库的重写，实测 396 MiB 的库要 7.5 秒，
+    # 库再涨就超过 busy_timeout（10 秒）——那时落在 5 分钟网格 :00 上的刷流会写不进去。
+    # :49 是唯一同时避开刷流(:00 网格)、标签(:01)、抓种(:02)、删种(:03)、Tracker(:04) 的相位。
     scheduler.add_job(
         tasks.vacuum_database,
         "cron",
         day_of_week="sun",
         hour=4,
-        minute=40,
+        minute=49,
         id="vacuum_database",
         replace_existing=True,
         misfire_grace_time=3600,
@@ -575,22 +582,23 @@ def main():
         replace_existing=True
     )
 
-    # 每周一 04:10 更新一次 pre-dessert-sites 配置库：
+    # 每周一 04:19 更新一次 pre-dessert-sites 配置库：
     # 只取有用的两样 —— 128×128 站点图标（变了才写库）、各站适配规则的变动（只记日志，不自动改解析）。
     # 上游是周日更新，所以放周一早上；库里 195 份适配规则我们用不上，每周一次足够，也省掉每天 26MB 下载。
+    # 分钟数同样避开 5 分钟网格的 :00：这一步要写库（图标）又顺手写站点库快照。
     scheduler.add_job(
         tasks.predessert_update,
         "cron",
         day_of_week="mon",
         hour=4,
-        minute=10,
+        minute=19,
         id="predessert_update",
         replace_existing=True
     )
-    logger.info("站点配置库（pre-dessert-sites）计划更新: 每周一 04:10")
+    logger.info("站点配置库（pre-dessert-sites）计划更新: 每周一 04:19")
 
     # 站点库从没同步过的机器（新装 / 换了 data 目录），启动 1 分钟后先自动跑一次：
-    # 不然要干等到周一 04:10 才有站点图标和适配快照，广场里的站点列表也是空的。
+    # 不然要干等到周一 04:19 才有站点图标和适配快照，广场里的站点列表也是空的。
     # 跑完会写 last_update.json，之后这个一次性任务不再加，只剩每周一次的 cron。
     try:
         from tasks import predessert as _predessert

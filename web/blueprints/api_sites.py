@@ -439,7 +439,7 @@ def predessert_status():
 @api_sites_bp.route("/api/sites/predessert/sync", methods=["POST"])
 @login_required
 def predessert_sync():
-    """POST /api/sites/predessert/sync —— 立即更新一次（平时由计划任务每周一 04:10 跑）。"""
+    """POST /api/sites/predessert/sync —— 立即更新一次（平时由计划任务每周一 04:19 跑）。"""
     try:
         from tasks.predessert import update_library
 
