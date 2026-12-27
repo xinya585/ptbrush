@@ -415,14 +415,52 @@ class BaseSiteSpider(ABC):
 
     # ---------------- 通用工具 ---------------------------
 
-
+    # 响应正文像登录页时的典型标记（NexusPHP 的 takelogin.php、通用 login.php、英文提示）
+    _LOGIN_HINT_RE = re.compile(
+        r"takelogin\.php|take2fa\.php|login\.php\?|please\s+log\s*in|"
+        r"你还没有登录|请先登录|請先登入|請先登錄|请先登入",
+        re.I,
+    )
 
     @staticmethod
     def _looks_like_torrent(content: Optional[bytes]) -> bool:
+        """判断拿到的是不是真种子。
+
+        以前只看前 200 字节里有没有 "announce"，两头都不稳：
+        - 误判成种子：错误页正文里出现 "announce"（比如公告栏标题 Announcements）就放过去，
+          最后是 qBittorrent 加种报一个看不出原因的解析错误；
+        - 误判成错误页：bencode 字典的键是排序的，"announce" 只在它是第一个键时才靠前。
+          没有 announce（或键被写乱）的合法种子，前 200 字节里可能一个 announce 都搜不到，
+          于是好种子被判「不是种子」，直接丢掉。
+
+        改成先看这确实是个 bencode 字典（首字节 'd'，错误页/JSON 都不会是），
+        再在更大窗口里找 "4:info"（任何种子都有的键）或 "8:announce"。
+        """
         if not content:
             return False
-        head = content[:200]
-        return b"announce" in head or head.startswith(b"d8:")
+        if not content.startswith(b"d"):
+            return False
+        head = content[:4096]
+        return b"4:info" in head or b"8:announce" in head
+
+    @classmethod
+    def _describe_bad_body(cls, resp: requests.Response) -> str:
+        """把「不是种子」的响应说清楚：状态码、类型，以及是不是登录页。"""
+        bits = [f"HTTP {getattr(resp, 'status_code', '?')}"]
+        ctype = str((getattr(resp, "headers", {}) or {}).get("Content-Type") or "").split(";")[0].strip()
+        if ctype:
+            bits.append(ctype)
+        try:
+            text = resp.text or ""
+        except Exception:  # noqa: BLE001
+            text = ""
+        if cls._LOGIN_HINT_RE.search(text[:4000]):
+            bits.append("像是没登录 / 登录态失效，请更新站点 Cookie")
+        elif getattr(resp, "status_code", 200) in (401, 403):
+            bits.append("站点拒了这个下载请求（Cookie 失效、权限不足或站点开启了二次验证）")
+        elif getattr(resp, "status_code", 200) == 404:
+            bits.append("下载地址 404，种子可能已被站点删除")
+        return " · ".join(bits)
 
     @abstractmethod
     def free_torrents(self) -> Generator[Torrent, Torrent, Torrent]:
@@ -449,6 +487,11 @@ class BaseSiteSpider(ABC):
             return None
         content = resp.content or b""
         if not self._looks_like_torrent(content):
-            logger.error(f"[{self.site_name}] 下载链接返回的不是种子，可能是错误页：{strip_tags(resp.text)[:120]}")
+            # 报错要说清是「Cookie 失效」「站点删种」还是「返回了错误页」，
+            # 否则日志里只有一句「不是种子」，用户不知道该去改 Cookie 还是换站
+            logger.error(
+                f"[{self.site_name}] 下载链接返回的不是种子（{self._describe_bad_body(resp)}）："
+                f"{strip_tags(resp.text)[:120]}"
+            )
             return None
         return content

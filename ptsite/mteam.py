@@ -479,6 +479,15 @@ class MTeamSpider(BaseSiteSpider):
             if not content:
                 logger.error(f"[{self.site_name}] 下载种子拿到空内容（link:{torrent_link}）")
                 return None
+            # 「非 JSON 就是种子」这个判定漏掉了 HTML：Cloudflare 502、站点维护页、
+            # 登录墙都是 HTML，原样当种子交给 qBittorrent，加种只会报一个解析失败，
+            # 用户看不到真正原因。这里补一道 bencode 校验，并说清响应是什么。
+            if not self._looks_like_torrent(content):
+                logger.error(
+                    f"[{self.site_name}] 下载链接返回的不是种子（{self._describe_bad_body(torrent_download_res)}）"
+                    f"（link:{torrent_link}）"
+                )
+                return None
             return content
         logger.error(f"mt download torrent link error:{torrent_download_res.text} link:{torrent_link}")
         return None
