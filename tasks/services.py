@@ -4191,6 +4191,9 @@ class BrushService():
             "reasons": reasons,
             # 本轮被每日配额整站挡掉的站点：{站点名: 近24h已加数}，给报告和排障用
             "daily_cap": dict(daily_full),
+            # 选中后没加进去的计数与原因明细（见 _note_add_failed）
+            "add_failed": 0,
+            "fail_reasons": {},
             "rotate_fetch": bool(getattr(cfg, "site_rotate_fetch", False)),
             "rotate_download": rotate_download,
             "selected": [
@@ -4285,6 +4288,18 @@ class BrushService():
             return
         torrent_db.brushed = True
         torrent_db.save()
+
+    def _note_add_failed(self, reason: str) -> None:
+        """记一次「选中了但没加进去」，按原因累加。
+
+        以前这些失败只写日志不计数：一轮选中 5 颗、实际加 0 颗时，诊断报告里
+        只有「候选 / 已检查」，看不出是取链失败、种子内容下载失败，还是下载器拒收。
+        用户看到「添加 0」只能翻日志。
+        """
+        reason = str(reason or "未知原因").split("：")[0][:40]
+        self.last_stats["add_failed"] = int(self.last_stats.get("add_failed") or 0) + 1
+        reasons = self.last_stats.setdefault("fail_reasons", {})
+        reasons[reason] = int(reasons.get(reason) or 0) + 1
 
     def _promo_allowed_of(self, site: SiteModel) -> list:
         """站点自己配了促销勾选就用站点的，没配就跟随全局刷流设置。"""
@@ -4409,6 +4424,7 @@ class BrushService():
                 if not torrent_link:
                     logger.error(f"获取种子下载链接失败，跳过种子{torrent.name}")
                     self._record_failure(torrent.site, torrent.id, "获取下载链接失败")
+                    self._note_add_failed("获取下载链接失败")
                     continue
                 # 站点没给免费截止时间时不能直接 strftime（会 AttributeError 打断整轮加种），
                 # 用一个远期占位，免费到期规则自然就不会碰它
@@ -4423,6 +4439,7 @@ class BrushService():
                 if not torrent_content:
                     logger.error(f"下载种子内容失败，跳过种子{torrent.name}")
                     self._record_failure(torrent.site, torrent.id, "下载种子内容失败")
+                    self._note_add_failed("下载种子内容失败")
                     continue
             except Exception as e:  # noqa: BLE001
                 # 适配器抛异常（取链失败、站点详情页解析炸了、下载种子时 fetch 重试用尽……）
@@ -4430,6 +4447,7 @@ class BrushService():
                 # 整轮刷流直接中断——连诊断报告和通知都不写，界面上看起来像「刷流停了」。
                 logger.error(f"处理种子异常，跳过这一颗: {torrent.name}（{torrent.site}）-> {e}")
                 self._record_failure(torrent.site, torrent.id, f"处理种子异常：{e}")
+                self._note_add_failed("处理种子异常")
                 continue
             finally:
                 torrent_fetch.close()
@@ -4466,7 +4484,10 @@ class BrushService():
                 # 下载器抛异常只影响这一颗，不能让整轮刷流中断（qB 409 重复种子曾经直接打挂整轮）
                 logger.error(f"加种请求异常，跳过这一颗: {torrent.name} -> {e}")
                 self._record_failure(torrent.site, torrent.id, "下载器请求异常")
-                self._set_brushed(torrent)
+                self._note_add_failed("下载器请求异常")
+                # 这里**不能**标记成「已处理」：下载器忙/短暂 5xx/网络抖动都会走到这个分支，
+                # 标记后这颗候选就永久退出候选池，明明只是临时故障也再不会重试。
+                # 其它几条失败路径（取链、内容、拒收）都不标记，靠失败退避控制重试节奏。
                 continue
             if res:
                 logger.info(
@@ -4514,6 +4535,7 @@ class BrushService():
             else:
                 logger.error(f"添加种子到QB失败: {torrent.name}")
                 self._record_failure(torrent.site, torrent.id, "下载器拒绝加种")
+                self._note_add_failed("下载器拒绝加种")
 
         # 新种自动汇报：同一批、同一个下载器的种子合成一次线程，别一颗一个线程
         if quota_blocked:
@@ -5367,6 +5389,15 @@ class BrushService():
             # 哪怕这一轮还加了别的种子，被配额挡掉多少也要落进报告：
             # 以前只在「本轮一颗没加」时写，配额挡了一部分的时候界面上完全看不到。
             quota_extra["quota_skipped"] = quota_skipped
+        # 选中了但没加进去的数量（取链失败 / 内容下载失败 / 下载器拒收 / 请求异常），
+        # 按原因分类落进诊断报告：以前这些只有日志一行，界面只显示「添加 0」。
+        add_failed = int(self.last_stats.get("add_failed") or 0)
+        if add_failed > 0:
+            fail_reasons = dict(self.last_stats.get("fail_reasons") or {})
+            quota_extra["add_failed"] = add_failed
+            if fail_reasons:
+                quota_extra["fail_reasons"] = fail_reasons
+            logger.info(f"本轮有 {add_failed} 颗选中后没能加进下载器，原因明细: {fail_reasons}")
         # 「站点体积配额已满，本轮没有加种」只在配额挡住了全部候选时才成立。
         # 以前只判 quota_skipped > 0：配额挡下 1 颗、另外 4 颗因为取链失败/促销复核没过，
         # 报告照样写「配额已满，本轮没有加种」，把真正的原因盖掉了，用户按提示去加配额也无效。

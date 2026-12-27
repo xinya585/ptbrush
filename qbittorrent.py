@@ -251,7 +251,10 @@ class QBittorrent:
                         unmatched.append({
                             "hash": i.get('hash') or '',
                             "name": (raw_name or '').split('__meta.')[0],
-                            "size": int(i.get('size') or 0),
+                            # 体积与「管理种子」同一口径：优先 total_size（含未选中的文件），
+                            # 退回 size。以前这里只取 size（已选中文件），仪表盘上「未识别体积」
+                            # 和「做种体积」两块口径不同，数字对不上也查不出来。
+                            "size": int(i.get('total_size') or i.get('size') or 0),
                             "state": i.get('state') or '',
                             "tags": i.get('tags') or '',
                             "site_hint": ((i.get('tags') or '').split(',')[0] or '').strip(),
