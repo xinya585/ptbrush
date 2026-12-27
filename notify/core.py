@@ -292,9 +292,18 @@ def _save_history(rows: List[dict]) -> None:
         logger.warning(f"写入通知发送历史失败: {e}")
 
 
+def _save_history_locked(rows: List[dict]) -> None:
+    """已经是「内存里最新那份」时落盘：调用方必须持有 _LOCK。
+
+    持锁写是为了防止两个线程把各自的旧快照写回去：以前 _record 先在锁外读一份 rows、
+    锁外再写文件，页面上点「测试」与 worker 发送同时发生时会丢一条历史。
+    """
+    _save_history(rows)
+
+
 def _record(msg: NotifyMessage, results: List[dict], skipped: str = "") -> None:
     global _HISTORY
-    rows = _load_history()
+    _load_history()  # 首次调用要先把磁盘上的历史读进内存，后面都基于内存那份改
     item = {
         "time": msg.time_text,
         "event": msg.event,
@@ -309,11 +318,10 @@ def _record(msg: NotifyMessage, results: List[dict], skipped: str = "") -> None:
     }
     if skipped:
         item["skipped"] = skipped
-    new_rows = [item] + list(rows)
     with _LOCK:
-        _HISTORY = new_rows[:HISTORY_LIMIT]
-        snapshot = list(_HISTORY)
-    _save_history(snapshot)
+        # 一律基于「此刻内存里的最新列表」插入，不能拿锁外读到的旧快照覆盖
+        _HISTORY = ([item] + list(_HISTORY or []))[:HISTORY_LIMIT]
+        _save_history_locked(list(_HISTORY))
 
 
 def history(limit: int = 50) -> List[dict]:
@@ -392,6 +400,8 @@ def notify_event(
             # 否则一条 6 小时的去重会被后面某条 10 分钟的事件顺手清掉，重复提醒又冒出来。
             for key in [k for k, v in _DEDUP.items() if float(v[1]) <= stamp]:
                 _DEDUP.pop(key, None)
+    else:
+        stamp = 0.0
 
     item = {
         "event": event,
@@ -402,6 +412,8 @@ def notify_event(
         "at": time.time(),
         # 去重键跟着条目走：真的发出去了才保留，被上限/静默/渠道失败挡掉时要还回去
         "dedup_key": dedup_key if dedup_on else "",
+        # 记下这次写进 _DEDUP 的时间戳：还键时对比一下，别误清新占了这个键的条目
+        "dedup_at": stamp if dedup_on else 0.0,
         "single": bool(single),
     }
     with _LOCK:
@@ -424,15 +436,24 @@ def notify_event(
 def _clear_dedup(items: List[dict]) -> None:
     """把条目的去重键还回去：没真发出去的事件，不该占着 6 小时的去重窗口。
 
-    只清「本进程记录的那次」，不会误清别的进程刚写的时间戳。
+    只清「本进程记录的那次」——条目里带着入队时写进 _DEDUP 的时间戳（dedup_at），
+    对不上说明这个键已经被后来新的一条重新占了，替它清掉就等于把新的窗口提前放开。
     """
-    keys = [str(it.get("dedup_key") or "") for it in items]
-    if not any(keys):
-        return
     with _LOCK:
-        for key in keys:
-            if key:
-                _DEDUP.pop(key, None)
+        for it in items:
+            key = str(it.get("dedup_key") or "")
+            if not key:
+                continue
+            hit = _DEDUP.get(key)
+            if hit is None:
+                continue
+            try:
+                stamp = float(it.get("dedup_at") or 0)
+            except (TypeError, ValueError):
+                stamp = 0.0
+            if stamp and abs(float(hit[0]) - stamp) > 1e-6:
+                continue
+            _DEDUP.pop(key, None)
 
 
 def _ensure_worker() -> None:
@@ -646,11 +667,13 @@ def _compose(event: str, items: List[dict]) -> NotifyMessage:
 def _rate_limited(cfg: NotifyConfig) -> bool:
     """只做判断，不占额度：额度要等「真的发出去」才记，否则渠道坏了会把一小时的名额白烧掉。"""
     limit = int(cfg.max_per_hour or 0)
-    if limit <= 0:
-        return False
     now = time.time()
     with _LOCK:
+        # 不论有没有设上限都要顺手清一遍：max_per_hour=0（不限制）时以前直接 return，
+        # _SENT_AT 只增不减，长期跑下来就是个一直涨的表。
         _SENT_AT[:] = [t for t in _SENT_AT if now - t < _SENT_WINDOW]
+        if limit <= 0:
+            return False
         return len(_SENT_AT) >= limit
 
 
