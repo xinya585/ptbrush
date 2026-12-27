@@ -5363,7 +5363,14 @@ class BrushService():
         quota_extra: Dict[str, object] = {}
         if quota_default_gb > 0:
             quota_extra["site_quota_gb"] = quota_default_gb
-        if added == 0 and quota_skipped > 0:
+        if quota_skipped > 0:
+            # 哪怕这一轮还加了别的种子，被配额挡掉多少也要落进报告：
+            # 以前只在「本轮一颗没加」时写，配额挡了一部分的时候界面上完全看不到。
+            quota_extra["quota_skipped"] = quota_skipped
+        # 「站点体积配额已满，本轮没有加种」只在配额挡住了全部候选时才成立。
+        # 以前只判 quota_skipped > 0：配额挡下 1 颗、另外 4 颗因为取链失败/促销复核没过，
+        # 报告照样写「配额已满，本轮没有加种」，把真正的原因盖掉了，用户按提示去加配额也无效。
+        if added == 0 and quota_skipped > 0 and quota_skipped >= max(1, len(torrents)):
             names = sorted({str(x.get("site") or "") for x in (self.last_stats.get("quota_blocked") or [])})
             msg = "站点体积配额已满（{}），本轮没有加种".format(
                 "、".join(n for n in names if n) or "目标站点"
@@ -5382,7 +5389,9 @@ class BrushService():
         # 站点每日加种配额：整轮一颗没加、且确实是配额挡住的，单独报一条，
         # 免得仪表盘上只看到「候选 N、添加 0」，不知道是配额在起作用。
         daily_cap = dict(self.last_stats.get("daily_cap") or {})
-        if added == 0 and daily_cap:
+        # 同理：体积配额已经挡掉候选时不抢这个原因（两种配额同时起作用时，
+        # 报一条能照着修的就够了，两条原因互相遮蔽反而看不出先动哪个）。
+        if added == 0 and daily_cap and not quota_skipped:
             limits = self._daily_add_limits()
             msg = "站点每日加种配额已满（{}），本轮没有加种".format(
                 "、".join(f"{k} 近24h {v}/{limits.get(k, 0)}" for k, v in sorted(daily_cap.items()))
@@ -5464,7 +5473,8 @@ def vacuum_database():
 
 
 def purge_old_records(days_keep_samples: int = 7, days_keep_daydl: int = 30,
-                      days_keep_stale: int = 3, days_keep_delrec: int = 30) -> Dict[str, int]:
+                      days_keep_stale: int = 3, days_keep_delrec: int = 30,
+                      days_keep_addlog: int = 7) -> Dict[str, int]:
     """清理只增不减的历史表，别再让它攒到几百 MiB。
 
     这几条以前都挂在「无上传超时」那个开关下面，开关是 0（出厂默认）时整段被跳过，
@@ -5479,7 +5489,8 @@ def purge_old_records(days_keep_samples: int = 7, days_keep_daydl: int = 30,
       属于纯噪音，删掉；brushed=1 的行是刷过流的记录，一律不动
     - brushdelrecord：仪表盘「删种记录」，只留最近 30 天（手动清空按钮仍然在）。
       这张表纯展示用，删掉旧记录不影响 qB 里的种子、统计和加种计数
-    - brushaddlog：加种流水，只留最近 7 天（配额只看 24 小时 / 1 小时，留 7 天足够排障）
+    - brushaddlog：加种流水，只留最近 7 天（配额只看 24 小时 / 1 小时，留 7 天足够排障），
+      天数由 days_keep_addlog 控制
     - brushfailrecord：加种失败退避记录，超过 30 天已经不可能还在退避窗口里
 
     保留天数传 0 或负数表示「这条不清理」，避免手误传 0 变成「全删」。
@@ -5528,9 +5539,13 @@ def purge_old_records(days_keep_samples: int = 7, days_keep_daydl: int = 30,
     except Exception as e:  # noqa: BLE001
         logger.warning(f"清理删种记录历史失败（跳过）: {e}")
     try:
-        out["brushaddlog"] = BrushAddLog.delete().where(
-            BrushAddLog.created_time < (now - timedelta(days=7))
-        ).execute()
+        # 以前这里写死 7 天、不受任何参数控制：调用方传 days_keep_*=0 想要「什么都不清」时，
+        # 加种流水照样被删。配额只读 24 小时/1 小时，7 天本来也够，但这个口径得能被调用方
+        # 统一控制（排障时要留更久的流水核对「某天到底加了几颗」）。
+        if days_keep_addlog > 0:
+            out["brushaddlog"] = BrushAddLog.delete().where(
+                BrushAddLog.created_time < (now - timedelta(days=days_keep_addlog))
+            ).execute()
     except Exception as e:  # noqa: BLE001
         logger.warning(f"清理加种流水历史失败（跳过）: {e}")
     try:
