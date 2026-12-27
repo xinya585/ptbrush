@@ -329,6 +329,20 @@ export default defineComponent({
                         duration: 8000,
                     });
                 }
+                // 保种总量改小：说清会删多少颗、放回多少 GiB，以及多少颗因没做满保种时长先留着
+                const vp = res?.seed_volume_preview;
+                if (vp && vp.hit > 0) {
+                    const vcap = vp.per_round > 0
+                        ? `每轮最多删 ${vp.per_round} 颗，其余在后续轮次依次删除`
+                        : '未设置每轮上限，会一次性全部删除';
+                    const keep = vp.keep_blocked > 0
+                        ? `；另有 ${vp.keep_blocked} 颗还没做满保种时长，先留着不删`
+                        : '';
+                    ElMessage.warning({
+                        message: `保种总量改成 ${vp.seed_volume_gb} GiB 后超出 ${vp.over_gb} GiB，当前有 ${vp.hit} 颗可回收（约 ${vp.freed_gb} GiB）：${vcap}${keep}。`,
+                        duration: 9000,
+                    });
+                }
                 await load();
             } catch (e) {
                 if (e.status === 409) {

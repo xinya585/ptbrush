@@ -557,6 +557,8 @@ def update_config():
         atomic_write(merged)
         # 保种时间被改小时候先数一遍会命中多少颗，回给页面提示（下载器读不到就为 None）
         seed_preview = _seed_time_preview(old_dict, merged)
+        # 保种总量改小同理：会删多少颗、放回多少 GiB、多少颗因没做满时长先留着
+        volume_preview = _seed_volume_preview(old_dict, merged)
         # 间隔能即时生效就即时生效，省得为了改个数字重启容器。
         # 取校验后的值：填 1 分钟时 reschedule 内部也会夹到 5，提示里不能再写 1。
         try:
@@ -589,6 +591,7 @@ def update_config():
             "check_interval_applied": check_applied,
             "sites_count": len(merged.get("sites") or []),
             "seed_preview": seed_preview,
+            "seed_volume_preview": volume_preview,
             "rev": config_rev(),
         })
     except OSError as e:
@@ -664,6 +667,68 @@ def _seed_time_preview(old_dict, new_dict):
         return {"seed_time": new_t, "hit": hit, "per_round": per_round}
     except Exception as e:  # noqa: BLE001
         logger.warning(f"保种时间预览不可用：{e}")
+        return None
+
+
+def _seed_volume_preview(old_dict, new_dict):
+    """把「保种总量」改小会命中多少颗、能放回多少 GiB，先数一遍给页面提示。
+
+    只在「新值 > 0 且比旧值小（旧值为 0 = 首次开启也算）」时算。口径和删种一致：
+    `seeding_pool`（保护名单 / 手动暂停 / H&R 不计入）+ 时长优先（没做满 `seed_time`
+    的种子不进候选，只算「会保留」）。下载器读不到就返回 None（不挡保存，也不编数字）。
+    """
+    try:
+        old_gb = float((old_dict.get("brush") or {}).get("seed_volume_gb") or 0)
+        new_gb = float((new_dict.get("brush") or {}).get("seed_volume_gb") or 0)
+        per_round = int((new_dict.get("brush") or {}).get("condition_delete_max_per_round") or 0)
+    except (TypeError, ValueError):
+        return None
+    if new_gb <= 0:
+        return None
+    if old_gb > 0 and new_gb >= old_gb:
+        return None
+    try:
+        from tasks.services import QBTorrentService
+
+        svc = QBTorrentService()
+        hr_keys = svc._hr_keys_or_skip("保种总量预览")
+        if hr_keys is None:
+            return None
+        pool = svc.seeding_pool(hr_keys)
+        if pool is None:
+            return None
+        items, total = pool
+        limit_bytes = int(new_gb * 1024 ** 3)
+        if total <= limit_bytes:
+            return None
+        try:
+            seed_time_h = float(getattr(svc._config.brush, "seed_time", 0) or 0)
+        except (TypeError, ValueError):
+            seed_time_h = 0.0
+        need_seconds = int(seed_time_h * 3600) if seed_time_h > 0 else 0
+        eligible = [
+            item for item in items
+            if need_seconds <= 0 or int(getattr(item[0], "seeding_time", 0) or 0) >= need_seconds
+        ]
+        blocked = len(items) - len(eligible)
+        eligible.sort(key=lambda item: int(getattr(item[0], "seeding_time", 0) or 0), reverse=True)
+        hit = 0
+        freed = 0
+        for _t, _qb, size in eligible:
+            if total - freed <= limit_bytes:
+                break
+            hit += 1
+            freed += size
+        return {
+            "seed_volume_gb": new_gb,
+            "over_gb": round((total - limit_bytes) / 1024 ** 3, 1),
+            "hit": hit,
+            "freed_gb": round(freed / 1024 ** 3, 1),
+            "keep_blocked": blocked,
+            "per_round": per_round,
+        }
+    except Exception as e:  # noqa: BLE001
+        logger.warning(f"保种总量预览不可用：{e}")
         return None
 
 
