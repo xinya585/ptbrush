@@ -1,6 +1,5 @@
 """自动更新接口。
 
-  GET  /api/update/status    当前状态（是否已有新版本、是否已下载）
   POST /api/update/check     立刻并发拉两个节点的版本清单，采纳版本号最新的那份
   POST /api/update/download  按用户选的下载节点下载并校验（失败自动换节点）
   POST /api/update/apply     启动替换脚本并退出程序（仅 Windows 便携版）
@@ -60,16 +59,6 @@ def whatsnew_dismiss():
         return jsonify({"error": result.get("error") or "保存失败"}), 500
     logger.info(f"更新提示已关闭（版本 {result.get('seen')}），下次打开不再弹")
     return jsonify(result)
-
-
-@api_update_bp.route("/api/update/status", methods=["GET"])
-def update_status():
-    snap = update.state()
-    snap["manifest"] = update.manifest_url()
-    snap.setdefault("node", update.selected_node())
-    snap["deploy"] = update.deploy_mode()
-    snap["upgradeable"] = update.upgradeable()
-    return jsonify(snap)
 
 
 @api_update_bp.route("/api/update/check", methods=["POST"])
