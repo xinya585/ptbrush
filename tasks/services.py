@@ -1816,6 +1816,10 @@ class QBTorrentService():
                 # 保护名单的种子连「免费到期」也不动：用户显式标了留着，就按留着处理
                 if self._is_protected(torrent, keep):
                     continue
+                if (getattr(torrent, "state", "") or "") in USER_PAUSED_STATES:
+                    # 用户手动暂停/停止的种一律不自动删：暂停着不会继续吃下载量，
+                    # 留着等免费期结束也没有额外代价；删了反而把用户想留的数据删掉。
+                    continue
 
                 free_end = getattr(torrent, "free_end_time", None)
                 if not free_end:
@@ -2290,6 +2294,10 @@ class QBTorrentService():
                     # 保护名单：连「促销失效」也不删，用户明确标了要留
                     if self._is_protected(torrent, keep):
                         continue
+                    if (getattr(torrent, "state", "") or "") in USER_PAUSED_STATES:
+                        # 手动暂停/停止的种一律不自动删：暂停着本来就不再产生下载量，
+                        # 促销结束也不会白烧分享率，留着不删由用户自己决定
+                        continue
                     site = site_map.get(str(getattr(torrent, "site", "") or ""))
                     if site is None or not getattr(torrent, "torrent_id", None):
                         continue
@@ -2451,6 +2459,8 @@ class QBTorrentService():
           原来会在同一秒把几百颗种子连着文件一起删；现在按做种时长从长到短排队，
           每轮删上限这么多，剩下的下一轮继续。
         - 删前 H&R 复核：本地没有 H&R 标记的种子，先把站点详情页核一遍，是 H&R 就保留并回写。
+        - 用户手动暂停/停止的种子一律跳过：暂停期间做种时长本来就不增长，按「已达成」回收
+          等于把用户留着的东西删掉（删种是连文件一起删的）。
         """
         cfg = self._config.brush
         enabled = any([cfg.seed_time, cfg.hr_seed_time, cfg.seed_ratio])
@@ -2468,6 +2478,7 @@ class QBTorrentService():
         # ---- 1. 逐颗判条件，先全部收齐（此时一颗都还没删） ----
         candidates = []          # [(torrent, reason)]
         skipped_protected = 0
+        skipped_paused = 0
         for qb in self._qbs:
             try:
                 torrents = qb.torrents
@@ -2478,6 +2489,11 @@ class QBTorrentService():
                 if self._is_protected(t, keep):
                     skipped_protected += 1
                     continue
+                if (getattr(t, "state", "") or "") in USER_PAUSED_STATES:
+                    # 手动暂停/停止的种一律不自动删（做种时长、分享率、H&R 时长都不判）：
+                    # 暂停期间做种时长本来就不增长，按「已达成条件」回收等于把用户留着的东西删掉
+                    skipped_paused += 1
+                    continue
                 hr_hours = hr_keys.get((t.site, str(t.torrent_id)), 0)
                 is_hr = (t.site, str(t.torrent_id)) in hr_keys
                 reason = self._delete_reason(t, is_hr, hr_hours)
@@ -2487,6 +2503,8 @@ class QBTorrentService():
         if not candidates:
             if skipped_protected:
                 logger.info(f"条件删种：{skipped_protected} 颗种子命中保护名单，跳过")
+            if skipped_paused:
+                logger.info(f"条件删种：{skipped_paused} 颗种子被你手动暂停/停止，跳过")
             logger.info("条件删种完成，本次共删除 0 个种子")
             return 0
 
@@ -3048,7 +3066,7 @@ class QBTorrentService():
 
         「低速下载持续就删」只看速度，卡在 downloading 但速度不为 0 的种、
         或者反复重连 tracker 的种可能一直赖着；这条按「加入时间」兜底回收。
-        0 小时关闭；H&R 种子和保护名单跳过；不在删种时间窗时不动。
+        0 小时关闭；H&R 种子、保护名单、以及用户手动暂停/停止的种子跳过；不在删种时间窗时不动。
         """
         hours = float(getattr(self._config.brush, "add_timeout_hours", 0) or 0)
         if hours <= 0:
@@ -3073,6 +3091,10 @@ class QBTorrentService():
                 if torrent.completed:
                     continue
                 if self._is_protected(torrent, keep):
+                    continue
+                if (getattr(torrent, "state", "") or "") in USER_PAUSED_STATES:
+                    # 手动暂停/停止的种一律不自动删：暂停时下载计时本来就不增长，
+                    # 「加入这么久还没下完」是用户自己按了暂停，不是下不动
                     continue
                 dltime = float(getattr(torrent, "dltime", 0) or 0)
                 if dltime < limit:
@@ -3405,7 +3427,8 @@ class QBTorrentService():
         - 只有站点详情页明确说「种子不存在 / 已被删除」，或详情页 404，才算站点删种；
         - 取不到详情页、登录失效、2FA 拦截、限流冷却，一律不下结论，留着下一轮再看；
         - 同一颗种子 `ttl_hours` 内只核对一次，每轮最多核对 `cap` 颗，每颗之间歇 2 秒，
-          避免判不出来时每 5 分钟把站点问一遍、被判成风控。
+          避免判不出来时每 5 分钟把站点问一遍、被判成风控；
+        - 保护名单与「用户手动暂停/停止」的种子直接保留，不去站点核对、也不删。
         """
         if not self._qbs:
             return 0
@@ -3473,6 +3496,14 @@ class QBTorrentService():
                 protected += 1
                 logger.info(
                     f"Tracker 报错但命中保护名单，按用户标记保留（不核对站点）: {info.get('name') or h}"
+                )
+                continue
+            if str(info.get("state") or "") in USER_PAUSED_STATES:
+                # 手动暂停/停止的种一律不自动删：站点那边真删了，本地也只是一份占盘的数据，
+                # 删不删由用户决定。这里不占核对配额、也不去打站点。
+                kept += 1
+                logger.info(
+                    f"Tracker 报错但种被你手动暂停/停止，按用户意图保留: {info.get('name') or h}"
                 )
                 continue
             name = str(info.get("name") or "").split("__meta.")[0]
