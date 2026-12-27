@@ -137,13 +137,31 @@ def _same_host(a: str, b: str) -> bool:
     return a == b or a.endswith("." + b) or b.endswith("." + a)
 
 
+def _rss_hosts_of(options: Dict[str, Any]) -> List[str]:
+    """options 里 rss_url / rss_urls 的域名，两种写法都认。
+
+    只认 `rss_url` 时，只配了复数 `rss_urls` 的站点（手写 TOML 常见）域名进不了
+    hosts 集合，手工拖进来的种子按 tracker 域名匹配不到它，全被判 unknown_site。
+    """
+    out: List[str] = []
+    single = options.get("rss_url")
+    if isinstance(single, str) and single.strip():
+        out.append(single.strip())
+    multi = options.get("rss_urls")
+    if isinstance(multi, str):
+        multi = [multi]
+    if isinstance(multi, (list, tuple)):
+        out.extend(str(u).strip() for u in multi if isinstance(u, str) and str(u).strip())
+    return out
+
+
 def _site_index(cfg) -> List[Dict[str, Any]]:
     rows = []
     for site in cfg.sites or []:
         options = dict(getattr(site, "options", None) or {})
         domain = str(getattr(site, "domain", "") or "") or site_domain_of(getattr(site, "base_url", "") or "")
         hosts = set()
-        for url in (getattr(site, "base_url", "") or "", options.get("rss_url") or ""):
+        for url in [getattr(site, "base_url", "") or ""] + _rss_hosts_of(options):
             host = _host_of(url)
             if host:
                 hosts.add(_norm_host(host))

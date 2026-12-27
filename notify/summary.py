@@ -202,7 +202,15 @@ def _site_message(row: dict) -> tuple:
     blocks = [
         f"{reason}：{count} {PER_SITE_COUNT_LABEL}"
         for reason, count in (row.get("reasons") or {}).items()
-    ] or ["今天还没有自动删种"]
+    ]
+    if not blocks:
+        deleted = row.get("deleted")
+        if isinstance(deleted, int) and deleted > 0:
+            # 有删种但原因明细一条都没查到（记录表查询失败）：不能写「今天还没有自动删种」，
+            # 那会和上面「自动删种 N 颗」自相矛盾。
+            blocks = ["删种原因明细读取失败，颗数见上方字段"]
+        else:
+            blocks = ["今天还没有自动删种"]
     return title, fields, blocks
 
 

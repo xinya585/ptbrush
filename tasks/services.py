@@ -362,13 +362,27 @@ def _opt_truthy(value, default: bool = True) -> bool:
 
 
 def _site_uses_rss(site: Any) -> bool:
-    """站点是不是「RSS 取种」模式：填了 rss_url 且没关 rss_fetch。
+    """站点是不是「RSS 取种」模式：填了 rss_url / rss_urls 且没关 rss_fetch。
 
     这类站点的种子来源只有 RSS，cookie 只负责逐条读详情页，
     刷流选种也必须只在这批 RSS 条目里挑，不能捞历史候选。
+
+    `rss_urls`（复数）是手写 TOML / 套餐文件里支持的多地址写法（见 ptsite/rss.py），
+    这里以前只认 `rss_url`：只填了复数的站点会被判成「非 RSS 站点」，
+    `_site_pool_cond` 于是不加限制、直接从候选库里捞几天前的旧种去加 ——
+    正是本函数注释里警告的那种行为。
     """
     opts = getattr(site, "options", None) or {}
-    if not str(opts.get("rss_url") or "").strip():
+
+    def _has_url(value: Any) -> bool:
+        # 单个字符串 / 列表两种写法都算；空串和空列表不算
+        if isinstance(value, str):
+            return bool(value.strip())
+        if isinstance(value, (list, tuple)):
+            return any(isinstance(v, str) and v.strip() for v in value)
+        return False
+
+    if not (_has_url(opts.get("rss_url")) or _has_url(opts.get("rss_urls"))):
         return False
     return _opt_truthy(opts.get("rss_fetch"), True)
 
