@@ -434,6 +434,13 @@ export default defineComponent({
                     : '等最近 24 小时的加种数滑出窗口后自动恢复';
             } else if (added > 0) {
                 head = '本轮新增 ' + added + ' 个种子';
+            } else if (r.all_filtered) {
+                // 候选池非空、筛完一颗不剩：这是刷流最典型的「静默空转」，
+                // 必须把主要原因写在结论里，否则用户只会看到「本轮没有加到种子」去翻日志
+                tone = 'warn';
+                const top = r.top_reason ? reasonLabel(r.top_reason) : '';
+                head = '本轮候选全部被选种条件筛掉' + (top ? '（主要原因：' + top + '）' : '');
+                tail = '按上面的主要原因放宽对应的选种条件（做种人数 / 体积 / 发布时间 / 免费剩余）后自动恢复';
             } else {
                 tone = 'warn';
                 head = '本轮没有加到种子';
