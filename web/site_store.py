@@ -124,10 +124,15 @@ def build_site(payload: Dict[str, Any], base: Optional[Dict[str, Any]] = None) -
         if k != "options" and not (k == "upload_limit" and v is None)
     })
 
-    # 明确提交「跟随默认」时，不能把老配置里的 site_quota 留在 merged 里：
-    # SiteModel 会把 "default" 归一成空串，_dump 看到空串 + 旧数字又会判成 custom。
+    # 体积配额三态：只有「明确选了形态」才动数字。
+    # - default / unlimited：数字留着只会误导（_dump 也会把它清掉），这里先清零；
+    # - 空串：表示「这次没说形态」（界面在非自定义时就是这么发的，或者调用方只改数字），
+    #   不能当成「跟随默认」把数字清掉——`_dump` 与运行时的 site_quota_mode() 都规定
+    #   「没有模式键时按数字推断：>0 即自定义」，写入口却把数字悄悄清零，两条路径的
+    #   语义就打架了：同一份「site_quota = 500、没有 mode」手写在 toml 里生效，
+    #   经接口提交一次却变成「跟随默认」，站点配额凭空消失。
     incoming_mode = str(incoming.get("site_quota_mode") or "").strip().lower()
-    if "site_quota_mode" in incoming and incoming_mode in ("", "default"):
+    if "site_quota_mode" in incoming and incoming_mode in ("default", "unlimited"):
         merged["site_quota"] = 0
 
     # 站名来源：用户改了名字就记 user（此后站点库更新不再覆盖）；

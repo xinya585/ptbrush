@@ -276,6 +276,22 @@ class SiteModel(BaseModel):
         except (TypeError, ValueError):
             return 0.0
 
+    @field_validator("upload_limit")
+    @classmethod
+    def _upload_limit_range(cls, v):
+        """单种上传限速（MiB/s）：0 = 跟随下载器全局，负数没有意义。
+
+        界面上最小值是 0，但接口直接提交 / 手改 config.toml 能塞进 -5，站点卡片就会
+        显示「-5 MiB/s」这种不可能的值（加种时按「>0 才限速」处理，实际等于不限速）。
+        这里夹到 0（语义等同跟随全局），非数字回落默认 100；None 保留，表示「没填」。
+        """
+        if v is None:
+            return None
+        try:
+            return max(0.0, float(v))
+        except (TypeError, ValueError):
+            return 100.0
+
     @field_validator("site_quota_mode")
     @classmethod
     def _quota_mode(cls, v):
