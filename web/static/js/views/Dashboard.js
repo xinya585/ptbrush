@@ -413,6 +413,11 @@ export default defineComponent({
                 tone = 'warn';
                 head = r.message || (result === 'speed_gate' ? '下载器速度已达闸门' : '已达每小时加种上限');
                 tail = result === 'speed_gate' ? '速度降下来后自动恢复' : '下一个小时有额度后自动恢复';
+            } else if (result === 'seed_pool_unknown') {
+                // 有下载器掉线，保种总量算不全：主动不加种，不是超限，也不是出错
+                tone = 'warn';
+                head = r.message || '保种总量统计不完整，本轮没有加种';
+                tail = '等下载器恢复后自动继续';
             } else if (result === 'seed_volume_full') {
                 // 保种总量已达上限：不是出错，是主动不加种，等删种把存量降下来
                 tone = 'warn';

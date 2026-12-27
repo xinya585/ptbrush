@@ -2621,6 +2621,11 @@ class QBTorrentService():
         if pool is None:
             return 0
         seeding, total = pool
+        if getattr(self, "_pool_partial", False):
+            logger.warning(
+                "保种总量统计不完整（有下载器读不到），本轮按已读到的部分判断；"
+                "少算只会少删，不会误删"
+            )
         limit_bytes = int(limit_gb * 1024 ** 3)
         if total <= limit_bytes:
             logger.info(f"保种总量 {total / 1024 ** 3:.2f} GiB，未超过上限 {limit_gb:g} GiB，跳过")
@@ -2736,17 +2741,23 @@ class QBTorrentService():
 
         hr_keys 不传时按 `_hit_and_run_keys()`（读失败当没有 H&R）——只用于闸门这类
         「算大一点没关系」的场景；真正要删的路径必须传严格读出来的名单。
+
+        返回值里的 `total` 只在 `self._pool_partial` 为 False 时才代表真实总量：只要有一台
+        下载器读不到，就少算了那台的种子。**删种侧**少算只是少删几颗（安全），**加种闸门**
+        少算会以为还没到上限、继续往盘里塞，所以要拿 `_pool_partial` 单独判一道。
         """
         if hr_keys is None:
             hr_keys = self._hit_and_run_keys()
         keep = self._keep_tokens()
         items: List[tuple] = []
         total = 0
+        self._pool_partial = False
         for qb in self._qbs:
             try:
                 torrents = qb.torrents
             except Exception as e:  # noqa: BLE001
-                logger.warning(f"统计保种总量时读取下载器失败，跳过该下载器: {e}")
+                logger.warning(f"统计保种总量时读取下载器失败，该下载器未计入（总量不完整）: {e}")
+                self._pool_partial = True
                 continue
             for t in torrents:
                 if not getattr(t, "completed", False):
@@ -4961,29 +4972,55 @@ class BrushService():
         except (TypeError, ValueError):
             volume_limit_gb = 0.0
         if volume_limit_gb > 0:
-            pool = cleaner.seeding_pool()
-            if pool is not None:
-                _items, seeding_bytes = pool
-                seeding_gb = seeding_bytes / 1024 ** 3
-                # 存一份快照：本轮无论加没加种，诊断卡都能显示「保种总量 已用 / 上限」
-                self._seed_volume_snapshot = {
-                    "seed_volume_gb": round(seeding_gb, 1),
-                    "seed_volume_limit_gb": round(volume_limit_gb, 1),
-                }
-                if seeding_bytes >= volume_limit_gb * 1024 ** 3:
-                    msg = (
-                        f"保种总量 {seeding_gb:.1f} GiB 已达到上限 {volume_limit_gb:g} GiB，"
-                        f"本轮没有加种（等删种把存量降回上限以下；还没做满保种时长的种子不会被删，"
-                        f"要等它们做满）"
-                    )
-                    logger.info(msg)
-                    self.last_stats = {"candidates": 0, "filtered": 0, "added": 0, "reasons": {}}
-                    self._write_report(
-                        result="seed_volume_full",
-                        message=msg,
-                        **self._judge_payload(),
-                    )
-                    return 0
+            gate_result, gate_msg, gate_snapshot = self._seed_volume_gate(cleaner, volume_limit_gb)
+            # 快照无论拦不拦都要存：诊断卡要显示「保种总量 已用 / 上限」
+            if gate_snapshot:
+                self._seed_volume_snapshot = gate_snapshot
+            if gate_result:
+                (logger.warning if gate_result == "seed_pool_unknown" else logger.info)(gate_msg)
+                self.last_stats = {"candidates": 0, "filtered": 0, "added": 0, "reasons": {}}
+                self._write_report(
+                    result=gate_result,
+                    message=gate_msg,
+                    **self._judge_payload(),
+                )
+                return 0
+
+    def _seed_volume_gate(self, cleaner, volume_limit_gb: float):
+        """保种总量闸：返回 (result, message, snapshot)。
+
+        - result 为空字符串 = 放行，继续往下判断下载位 / 速率等闸门；
+        - `seed_volume_full` = 存量已到上限，等删种降下来；
+        - `seed_pool_unknown` = 有下载器读不到、总量算不全。这时**不能按「没超限」放行**：
+          放行等于在总量未知的情况下继续往盘里堆种子，最后靠删种或磁盘满兜底。
+          宁可这一轮不加，等下载器恢复。
+        snapshot 是给诊断卡用的「已用 / 上限」，读不到池子时为 None。
+        """
+        pool = cleaner.seeding_pool()
+        if pool is None:
+            return "", "", None
+        _items, seeding_bytes = pool
+        seeding_gb = seeding_bytes / 1024 ** 3
+        snapshot = {
+            "seed_volume_gb": round(seeding_gb, 1),
+            "seed_volume_limit_gb": round(volume_limit_gb, 1),
+        }
+        if getattr(cleaner, "_pool_partial", False):
+            return (
+                "seed_pool_unknown",
+                f"保种总量统计不完整（有下载器读不到，只统计到 {seeding_gb:.1f} GiB / "
+                f"上限 {volume_limit_gb:g} GiB），本轮不加种",
+                snapshot,
+            )
+        if seeding_bytes >= volume_limit_gb * 1024 ** 3:
+            return (
+                "seed_volume_full",
+                f"保种总量 {seeding_gb:.1f} GiB 已达到上限 {volume_limit_gb:g} GiB，"
+                f"本轮没有加种（等删种把存量降回上限以下；还没做满保种时长的种子不会被删，"
+                f"要等它们做满）",
+                snapshot,
+            )
+        return "", "", snapshot
 
         # 检查当前刷流任务个数, 同时计算出还需要添加的刷流任务数
         uncompleted_count, waiting_count, slow_count = self._downloading_breakdown()
