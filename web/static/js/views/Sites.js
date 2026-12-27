@@ -61,7 +61,7 @@ function emptySite() {
         downloader: '',
         // 该站点专用的保存路径；留空则用所绑定下载器的默认路径
         save_path: '',
-        // 本站种子写入 qB 的单种上传限速，单位 MiB/s；0 表示跟随全局
+        // 本站种子写入 qB 的单种上传限速，单位 MiB/s；留空按默认 100，填 0 才跟随 qB 全局
         upload_limit: 100,
         // 站点优先级：数字越小越优先，候选比下载位多时先挑这个站的种；默认 5
         priority: 5,
@@ -857,8 +857,14 @@ export default defineComponent({
         }
 
         function limitText(site) {
-            const v = Number(site && site.upload_limit);
-            if (!Number.isFinite(v) || v <= 0) return '跟随全局';
+            const raw = (site ? site.upload_limit : null);
+            // 没填（null / undefined / 空串）：后端加种时按默认 100 MiB/s 写进 qB，
+            // 这里以前显示「跟随全局」，跟编辑弹窗（默认填 100）和实际生效值都对不上。
+            if (raw === null || raw === undefined || raw === '') return '默认 100 MiB/s';
+            const v = Number(raw);
+            if (!Number.isFinite(v)) return '默认 100 MiB/s';
+            // 填 0 才是「不单独限速、跟随 qB 全局」
+            if (v <= 0) return '跟随 qB 全局';
             return `${v} MiB/s`;
         }
 
