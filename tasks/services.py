@@ -2437,16 +2437,37 @@ class QBTorrentService():
             + (f"（站点要求 {hours:g} 小时）" if is_hr and hours else "")
         )
         if is_hr:
-            # 回写标记：下一轮 _hit_and_run_keys 就能认出来，走 H&R 分支
+            # 回写标记：下一轮 _hit_and_run_keys 就能认出来，走 H&R 分支。
+            # 这里不能再用 get_or_create 直接插新行：候选表 Torrent 的 free_end_time 是
+            # 非空列，本地没有这颗（手动加进下载器的种、或候选记录被历史清理删掉）时
+            # 插入会撞 NOT NULL，异常被下面吞掉，于是「站点确认是 H&R」只留在内存缓存里，
+            # 重启就没了；之后保种总量 / 低速上传 / 免费到期这些规则又把它当普通种删掉。
+            # 现在的处理：有候选行就原地更新；没有就补一条 brushed=True 的「账本行」——
+            # 选种只查 brushed == False，所以它不会被挑中，只用来承载 H&R 标记。
             try:
-                row, _created = TorrentDB.get_or_create(
-                    site=key[0], torrent_id=key[1],
-                    defaults={"name": getattr(torrent, "name", "") or ""},
+                row = TorrentDB.get_or_none(
+                    TorrentDB.site == key[0], TorrentDB.torrent_id == key[1]
                 )
-                row.hit_and_run = True
-                row.hit_and_run_hours = hours
-                row.updated_time = datetime.now()
-                row.save()
+                if row is None:
+                    TorrentDB.create(
+                        site=key[0],
+                        torrent_id=key[1],
+                        name=getattr(torrent, "name", "") or "",
+                        size=int(getattr(torrent, "size", 0) or 0),
+                        # 占位用一年后：这颗不参与选种，免费期只是为了让非空列有值
+                        free_end_time=datetime.now() + timedelta(days=365),
+                        brushed=True,
+                        hit_and_run=True,
+                        hit_and_run_hours=hours,
+                    )
+                    logger.info(
+                        f"候选库里没有这颗种子，已补一条 H&R 账本行（不参与选种）: {key[0]}.{key[1]}"
+                    )
+                else:
+                    row.hit_and_run = True
+                    row.hit_and_run_hours = hours
+                    row.updated_time = datetime.now()
+                    row.save()
             except Exception as e:  # noqa: BLE001
                 logger.warning(f"H&R 标记回写失败（{key[0]}.{key[1]}）：{e}")
         return result
@@ -2529,6 +2550,10 @@ class QBTorrentService():
         # ---- 3. 删前 H&R 复核：本地没标记的，先去站点确认 ----
         verified = 0
         kept_hr = 0
+        # 「还没核完先留着」单独计数：以前和「站点确认是 H&R」共用一个变量，
+        # 汇总里会把「本轮核对配额用完、根本还没去站点核」的种子也说成
+        # 「站点确认为 H&R 保留 N 颗」，日志读起来像站点真的确认过。
+        kept_pending = 0
         # H&R 复核开关只看「普通规则会不会删已完成种子」：做种时长 / 分享率开着就要核。
         # 以前这里绑的是 hr_seed_time，于是把「H&R 保种时长」填 0（界面上写着「不做时长回收，最稳妥」）
         # 会顺手把「这颗到底是不是 H&R」的核对也关掉——本地没标记的 H&R 种会被当成普通种删掉，
@@ -2551,7 +2576,7 @@ class QBTorrentService():
             else:
                 # 本轮核对配额用完：这颗先留着，下一轮再核。宁可晚删，不拿没核过的种子冒险
                 keep_hashes.add(t.hash)
-                kept_hr += 1
+                kept_pending += 1
                 deferred += 1
                 continue
 
@@ -2585,7 +2610,7 @@ class QBTorrentService():
                 _HR_VERIFY_FAILS[key] = fails
                 if fails < _HR_VERIFY_MAX_FAILS:
                     keep_hashes.add(t.hash)
-                    kept_hr += 1
+                    kept_pending += 1
                     deferred += 1
                     continue
                 logger.warning(f"H&R 复核连续 {fails} 次失败，本颗按原规则处理：{t.name}")
@@ -2626,6 +2651,8 @@ class QBTorrentService():
         extra = []
         if kept_hr:
             extra.append(f"站点确认为 H&R 保留 {kept_hr} 颗")
+        if kept_pending:
+            extra.append(f"H&R 还没核完先留着 {kept_pending} 颗")
         if deferred:
             extra.append(f"顺延到下一轮 {deferred} 颗")
         if extra:
