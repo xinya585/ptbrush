@@ -16,6 +16,7 @@ from abc import ABC, abstractmethod
 from http.cookies import SimpleCookie
 from time import sleep
 from typing import Any, Dict, Generator, Iterable, Optional
+from urllib.parse import urlsplit
 
 import requests
 from loguru import logger
@@ -307,8 +308,48 @@ class BaseSiteSpider(ABC):
             # 多等 30ms，避免刚好卡在边界上又被判一次超限
             sleep(delay + 0.03)
 
+    # 链接里「冒号前的协议」：正常是 http / https，站点写错时可能是 httpss / htps 等
+    _SCHEME_RE = re.compile(r"^[a-zA-Z][a-zA-Z0-9+.\-]*://")
+
+    def _normalize_url(self, url: str) -> str:
+        """把站点页面/接口里写坏的协议前缀修回来，别原样丢给 requests。
+
+        NexusPHP 的详情页链接在解析阶段已经修过一次（`_fix_link_scheme`），但那道
+        处理只盖得住 NexusPHP 的详情页：RSS 模式的直链是站点自己吐的 XML、M-Team
+        走 API 字段，两边都绕过它。彩虹岛（ptchdbits）详情页就会把 download.php
+        写成 `httpss://`，曾经因此整条加种路堵死。
+
+        抓页面、下种子最终都走 `fetch`，统一在这里兜一次：http / https 原样用；
+        其它写法一律按站点自己的协议重建；认不出的（javascript: 这类没有 ://）原样
+        返回，交给上层照旧判空 / 报错。
+        """
+        text = str(url or "").strip()
+        if not text or not self._SCHEME_RE.match(text):
+            return url
+        low = text.lower()
+        if low.startswith("http://") or low.startswith("https://"):
+            return url
+        try:
+            base_scheme = (urlsplit(self.base_url or "").scheme or "https").lower()
+        except ValueError:
+            base_scheme = "https"
+        if base_scheme not in ("http", "https"):
+            base_scheme = "https"
+        fixed = f"{base_scheme}://" + text.split("://", 1)[1]
+        # 一次会话只报一次，别让同一站每个请求都刷一条
+        if not getattr(self, "_bad_scheme_warned", False):
+            try:
+                self._bad_scheme_warned = True
+            except Exception:  # noqa: BLE001
+                pass
+            logger.warning(
+                f"[{self.site_name}] 站点给的地址协议写错了（{text[:28]}…），已按 {base_scheme} 修正后请求"
+            )
+        return fixed
+
     def fetch(self, url: str, method: str = "GET", data: Any = None, *args, **kwargs) -> requests.Response:
         """带重试和限速的请求。签名保持与老版本兼容。"""
+        url = self._normalize_url(url)
         kwargs.setdefault(
             "timeout",
             (self.timeout, self.timeout) if self.timeout > 0 else None,
