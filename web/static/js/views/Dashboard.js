@@ -779,54 +779,6 @@ export default defineComponent({
                 </div>
             </el-card>
 
-            <el-card v-if="unrecognizedView" class="mt-4 unrecognized-card" shadow="hover" style="margin-top:16px;">
-                <template #header>
-                    <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;">
-                        <span>未识别</span>
-                        <span style="color:#909399;font-size:12px;">
-                            {{ unrecognizedView.count }} 颗 · {{ unrecognizedView.sizeText }} GiB ｜ 不计入做种体积，也不参与自动删种
-                        </span>
-                    </div>
-                </template>
-                <div class="unrecognized-hint">
-                    这些种子在下载器的刷流分类里，但库里没有它们的站点归属（例如加种成功后正好重启，或种子被改过名），
-                    所以既不算「管理种子」、也不进做种体积。标签列是加种时写进下载器的站点名，仅供参考；
-                    要收回管理，到下载器里确认后手动删掉或重新加种即可。
-                </div>
-                <el-table :data="unrecognizedView.items" size="small" stripe max-height="320" class="unrecognized-table">
-                    <el-table-column label="种子名" min-width="300" show-overflow-tooltip>
-                        <template #default="{ row }"><span class="unrecognized-name">{{ row.name }}</span></template>
-                    </el-table-column>
-                    <el-table-column label="标签" width="110" prop="siteHint" />
-                    <el-table-column label="体积" width="110" align="right">
-                        <template #default="{ row }"><span class="num">{{ row.sizeText }}</span></template>
-                    </el-table-column>
-                    <el-table-column label="状态" width="96">
-                        <template #default="{ row }">{{ row.stateText }}</template>
-                    </el-table-column>
-                    <el-table-column label="加种时间" width="124">
-                        <template #default="{ row }"><span class="num">{{ row.addedText }}</span></template>
-                    </el-table-column>
-                    <el-table-column label="分享率" width="88" align="right">
-                        <template #default="{ row }"><span class="num">{{ row.ratio.toFixed(2) }}</span></template>
-                    </el-table-column>
-                </el-table>
-                <div class="brush-mobile-list">
-                    <div class="brush-mobile-item" v-for="row in unrecognizedView.items" :key="'u-' + row.hash">
-                        <div class="brush-mobile-head">
-                            <span class="brush-mobile-name">{{ row.name }}</span>
-                        </div>
-                        <div class="brush-mobile-grid">
-                            <div class="brush-mobile-kv"><span>标签</span><span>{{ row.siteHint }}</span></div>
-                            <div class="brush-mobile-kv"><span>体积</span><span>{{ row.sizeText }}</span></div>
-                            <div class="brush-mobile-kv"><span>状态</span><span>{{ row.stateText }}</span></div>
-                            <div class="brush-mobile-kv"><span>加种时间</span><span>{{ row.addedText }}</span></div>
-                            <div class="brush-mobile-kv"><span>分享率</span><span>{{ row.ratio.toFixed(2) }}</span></div>
-                        </div>
-                    </div>
-                </div>
-            </el-card>
-
             <div v-if="reportView" class="brush-report" :class="'tone-' + reportView.tone">
                 <div class="brush-report-main">
                     <div class="brush-report-head">
@@ -906,6 +858,54 @@ export default defineComponent({
                     </div>
                 </div>
             </div>
+
+            <el-card v-if="unrecognizedView" class="mt-4 unrecognized-card" shadow="hover" style="margin-top:16px;">
+                <template #header>
+                    <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;">
+                        <span>未识别</span>
+                        <span style="color:#909399;font-size:12px;">
+                            {{ unrecognizedView.count }} 颗 · {{ unrecognizedView.sizeText }} GiB ｜ 不计入做种体积，也不参与自动删种
+                        </span>
+                    </div>
+                </template>
+                <div class="unrecognized-hint">
+                    这些种子在下载器的刷流分类里，但库里没有它们的站点归属（例如加种成功后正好重启，或种子被改过名），
+                    所以既不算「管理种子」、也不进做种体积。标签列是加种时写进下载器的站点名，仅供参考；
+                    要收回管理，到下载器里确认后手动删掉或重新加种即可。
+                </div>
+                <el-table :data="unrecognizedView.items" size="small" stripe max-height="320" class="unrecognized-table">
+                    <el-table-column label="种子名" min-width="300" show-overflow-tooltip>
+                        <template #default="{ row }"><span class="unrecognized-name">{{ row.name }}</span></template>
+                    </el-table-column>
+                    <el-table-column label="标签" width="110" prop="siteHint" />
+                    <el-table-column label="体积" width="110" align="right">
+                        <template #default="{ row }"><span class="num">{{ row.sizeText }}</span></template>
+                    </el-table-column>
+                    <el-table-column label="状态" width="96">
+                        <template #default="{ row }">{{ row.stateText }}</template>
+                    </el-table-column>
+                    <el-table-column label="加种时间" width="124">
+                        <template #default="{ row }"><span class="num">{{ row.addedText }}</span></template>
+                    </el-table-column>
+                    <el-table-column label="分享率" width="88" align="right">
+                        <template #default="{ row }"><span class="num">{{ row.ratio.toFixed(2) }}</span></template>
+                    </el-table-column>
+                </el-table>
+                <div class="brush-mobile-list">
+                    <div class="brush-mobile-item" v-for="row in unrecognizedView.items" :key="'u-' + row.hash">
+                        <div class="brush-mobile-head">
+                            <span class="brush-mobile-name">{{ row.name }}</span>
+                        </div>
+                        <div class="brush-mobile-grid">
+                            <div class="brush-mobile-kv"><span>标签</span><span>{{ row.siteHint }}</span></div>
+                            <div class="brush-mobile-kv"><span>体积</span><span>{{ row.sizeText }}</span></div>
+                            <div class="brush-mobile-kv"><span>状态</span><span>{{ row.stateText }}</span></div>
+                            <div class="brush-mobile-kv"><span>加种时间</span><span>{{ row.addedText }}</span></div>
+                            <div class="brush-mobile-kv"><span>分享率</span><span>{{ row.ratio.toFixed(2) }}</span></div>
+                        </div>
+                    </div>
+                </div>
+            </el-card>
 
             <el-card class="mt-4 brush-deletions" shadow="hover" style="margin-top:16px;">
                 <template #header>
