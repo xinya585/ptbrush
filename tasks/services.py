@@ -4769,6 +4769,9 @@ class BrushService():
         "daily_cap": "站点每日加种配额已满",
         # 保种总量已达上限：等删种把存量降下来，否则加了也会被按最早的删掉
         "seed_volume_full": "保种总量已达上限",
+        # 有下载器读不到、总量算不全：不是超限也不是出错，但确实一颗没加，
+        # 不通知的话多下载器用户的那台机器掉线了也不知道刷流已经停了
+        "seed_pool_unknown": "保种总量统计不完整（有下载器读不到）",
     }
 
     def _notify_round(self, extra: Dict[str, object]) -> None:

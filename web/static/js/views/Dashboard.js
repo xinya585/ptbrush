@@ -423,6 +423,15 @@ export default defineComponent({
                 tone = 'warn';
                 head = r.message || '保种总量已达上限，本轮没有加种';
                 tail = '等这些种子做满保种时长、删种把总量降回上限以下后自动恢复';
+            } else if (result === 'quota_full' || result === 'daily_cap') {
+                // 站点配额拦住的：报告里已经写清是哪几个站、用了多少，直接用，
+                // 别再退回「本轮没有加到种子」这种要用户自己翻日志的说法
+                tone = 'warn';
+                head = r.message
+                    || (result === 'quota_full' ? '站点体积配额已满' : '站点每日加种配额已满');
+                tail = result === 'quota_full'
+                    ? '调高站点体积配额、或等下载器里的种子被删种回收后自动恢复'
+                    : '等最近 24 小时的加种数滑出窗口后自动恢复';
             } else if (added > 0) {
                 head = '本轮新增 ' + added + ' 个种子';
             } else {
