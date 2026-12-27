@@ -31,6 +31,11 @@ from web.presets import PRESETS, saved_custom_presets
 from web.runtime import reschedule_brush, reschedule_check
 
 _PROMO_LABELS = {item["value"]: item["label"] for item in PROMOTION_META}
+# 促销白名单是**无序集合**（filter_candidates 只用 `in` 判断要不要这种促销），
+# 但配置里是列表，顺序取决于用户当初勾选的先后 / 套餐文件的写法。显示时一律按
+# PROMOTION_META 的固定顺序排，比较时按集合比，否则「免费、2X免费」和
+# 「2X免费、免费」会被预览判成改了一项，当前套餐也认不出来。
+_PROMO_ORDER = {item["value"]: idx for idx, item in enumerate(PROMOTION_META)}
 
 # (配置键, 界面名)；slow_up_delete / black_car / slow_car / speed_gate / auto_reannounce
 # 是把「开关 + 阈值 + 分钟」合成一项展示
@@ -182,7 +187,13 @@ def _fmt_bool(value: Any) -> str:
 
 
 def _fmt_promotions(value: Any) -> str:
-    labels = [_PROMO_LABELS.get(str(v), str(v)) for v in (value or [])]
+    values = [str(v) for v in (value or [])]
+    if len(values) > 1:
+        # 顺序按 PROMOTION_META 固定：预览两侧排版一致，用户不会因为「免费在前 / 在后」
+        # 以为参数改了（真正生效的只有「包含哪种促销」）。
+        fallback = len(_PROMO_ORDER) + 1
+        values.sort(key=lambda v: _PROMO_ORDER.get(v, fallback))
+    labels = [_PROMO_LABELS.get(v, v) for v in values]
     return "、".join(labels) or "不限制"
 
 
@@ -451,7 +462,9 @@ def _normalize(key: str, value: Any) -> Any:
     if key in _BOOL_KEYS:
         return bool(value)
     if key in ("promotions",):
-        return [str(v) for v in (value or [])]
+        # 集合比：促销白名单没有「先后」含义，只有「包含哪些」。以前按列表比，
+        # 同一套参数换个勾选顺序就成了「改了一项」，matching_preset_id 也认不出来。
+        return frozenset(str(v) for v in (value or []))
     # 兜底：套餐文件里的数字可能写成 5 / 5.0 / "5"（手改过、别的版本导出过），
     # 只要是数字就按数值比，别退回字符串比（"5" != "5.0" 会被当成「改了这一项」）。
     if isinstance(value, bool):
