@@ -4110,12 +4110,18 @@ class BrushService():
             if site_of_title and row.site not in site_of_title:
                 return False, "其他站点同名种子未下完"
             # 站点每日加种配额：名额用完了这一轮就不再从该站选。
-            # 选中即扣一个名额，保证同一轮里也不会超发（配额 1 时不会一口气加 3 颗）。
+            # 这里只判不扣——扣减挪到「真的进 selected_db」那一刻（见 _commit_daily），
+            # 否则轮值分支先给每站预筛 count 个候选、最后只用掉一部分，
+            # 被丢掉的那部分也把名额吃掉了，limit 小时同一轮会白白少加。
             if row.site in daily_left:
                 if daily_left[row.site] <= 0:
                     return False, "站点每日配额已满"
-                daily_left[row.site] -= 1
             return True, ""
+
+        def _commit_daily(row) -> None:
+            """选中一颗就占掉一个名额，保证同一轮里不会超发（配额 1 时不会一口气加 3 颗）。"""
+            if row.site in daily_left:
+                daily_left[row.site] = max(0, daily_left[row.site] - 1)
 
         selected_db = []
         checked = 0
@@ -4141,7 +4147,13 @@ class BrushService():
                 for name in order:
                     if not buckets.get(name):
                         continue
-                    selected_db.append(buckets[name].pop(0))
+                    # 名额已经用完的站，剩下的候选不能再取——_commit_daily 只扣不判，
+                    # 少了这一道，站 A 有 3 个合格候选、每日配额只有 1 时会被连取 3 颗。
+                    if name in daily_left and daily_left[name] <= 0:
+                        continue
+                    row = buckets[name].pop(0)
+                    _commit_daily(row)
+                    selected_db.append(row)
                     moved = True
                     if len(selected_db) >= count:
                         break
@@ -4165,6 +4177,7 @@ class BrushService():
                     reasons[why] = reasons.get(why, 0) + 1
                     continue
                 selected_db.append(row)
+                _commit_daily(row)
                 if len(selected_db) >= count:
                     break
 
