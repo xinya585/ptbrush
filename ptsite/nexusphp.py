@@ -791,7 +791,14 @@ class NexusPhpSpider(BaseSiteSpider):
                 )
 
     def _detail_status(self, torrent_id: int, title: str = "") -> Optional[Dict[str, Any]]:
-        """读一次详情页，把这条种子的当前状态整包解析出来（带 10 分钟缓存）。"""
+        """读一次详情页，把这条种子的当前状态整包解析出来（带 10 分钟缓存）。
+
+        只有「确实拿到详情页」的解析结果才写缓存：HTTP 错误页、登录墙、2FA
+        拦截页解析出来是一包空状态（促销 none、体积 0、无 H&R），以前照样缓存
+        10 分钟——这 10 分钟里同站所有种子都按「体积 0 非免费」被判掉，抓种
+        静默 0 产出，比 RSS 元数据判断更差。这类页面直接返回 None，让调用方
+        退回 RSS 元数据，并且不缓存，下一轮重试。
+        """
         key = (self.domain_key, int(torrent_id))
         now = time.time()
         cached = _DETAIL_STATUS_CACHE.get(key)
@@ -805,6 +812,21 @@ class NexusPhpSpider(BaseSiteSpider):
             return None
         if not page.strip():
             logger.warning(f"[{self.site_name}] 详情页 {torrent_id} 返回空内容")
+            return None
+        status_code = int(getattr(resp, "status_code", 200) or 0)
+        if status_code and status_code >= 400:
+            logger.warning(
+                f"[{self.site_name}] 详情页 {torrent_id} 返回 HTTP {status_code}，"
+                f"本条按 RSS 元数据判断（不缓存）"
+            )
+            return None
+        if _LOGIN_WALL_RE.search(page) and len(page) < 40000:
+            if not getattr(self, "_loginwall_warned", False):
+                self._loginwall_warned = True
+                logger.warning(
+                    f"[{self.site_name}] 详情页被登录墙/二次验证拦截（Cookie 失效或站点要求 2FA），"
+                    f"本轮退回 RSS 元数据判断；请重新复制 Cookie"
+                )
             return None
         try:
             status = self._parse_detail_page(page, int(torrent_id), title)
@@ -826,15 +848,8 @@ class NexusPhpSpider(BaseSiteSpider):
         """
         h1 = page.find("<h1")
         body = page[h1:] if h1 >= 0 else page
-        # 高清杜比这类站开启 2FA 后，未完成验证的 Cookie 会被重定向到 take2fa.php，
-        # 详情页只剩壳子（没有促销/下载/做种），抓种会静默 0 产出。这里明确报出来。
-        if "take2fa.php" in page and len(page) < 30000:
-            if not getattr(self, "_twofa_warned", False):
-                self._twofa_warned = True
-                logger.warning(
-                    f"[{self.site_name}] 详情页被二次验证(2FA)拦截：请先在站点完成 2FA，"
-                    f"再重新复制 Cookie 填入，否则本站抓不到任何免费种"
-                )
+        # 2FA 拦截页（take2fa.php）已在 _detail_status 里统一拦掉、根本不进这里解析，
+        # 也就不必在这里再检测一遍——那条 warning 由 _detail_status 打。
         window = self._detail_window(page, torrent_id) or body[:4000]
         plain = strip_tags(window)
 
@@ -1180,7 +1195,11 @@ class NexusPhpSpider(BaseSiteSpider):
         """查详情页的 `H&R: Nday`，返回 (是否 H&R, 要求做种小时数)。
 
         结果按 (域名, 种子 id) 缓存 6 小时：一轮刷流里同一条种子会被重复解析，
-        跨轮也没必要重查。请求失败时当作「没有 HR」，宁可漏标也不要误判成 HR。
+        跨轮也没必要重查。**只缓存「真的拿到详情页」的结论**：请求失败、登录墙、
+        错误页一律不缓存——以前失败也把 (False, 0) 写进缓存，一次网络抖动就让这颗
+        H&R 种子在接下来 6 小时里被当成普通种：抓种不排除、库里记成非 H&R，
+        之后删种规则照删，站点那边照样记 H&R 处罚。请求失败时本次仍按「没有 HR」
+        返回（宁可漏标也不误判成 HR），但下一次会重新查。
         """
         key = (self.domain_key, int(torrent_id))
         now = time.time()
@@ -1189,23 +1208,31 @@ class NexusPhpSpider(BaseSiteSpider):
             return cached[0], cached[1]
 
         has_hr, hours = False, 0.0
+        trusted = False
         try:
             resp = self.fetch(self._detail_url(torrent_id))
-            text = resp.text or ""
-            m = HR_DETAIL_RE.search(text)
-            if m:
-                days = HR_DAYS_RE.search(m.group(1))
-                if days:
-                    hours = float(days.group(1)) * 24
-                    has_hr = hours > 0
-            if has_hr:
-                logger.debug(f"[{self.site_name}] 种子 {torrent_id} 详情页显示 H&R：{m.group(1).strip()}")
+            status = int(getattr(resp, "status_code", 200) or 0)
+            text = getattr(resp, "text", "") or ""
+            # 登录墙 / 2FA / 错误页：内容不可信，不能用来下「不是 H&R」的结论
+            if status and status < 400 and not (
+                _LOGIN_WALL_RE.search(text) and len(text) < 40000
+            ):
+                trusted = True
+                m = HR_DETAIL_RE.search(text)
+                if m:
+                    days = HR_DAYS_RE.search(m.group(1))
+                    if days:
+                        hours = float(days.group(1)) * 24
+                        has_hr = hours > 0
+                if has_hr:
+                    logger.debug(f"[{self.site_name}] 种子 {torrent_id} 详情页显示 H&R：{m.group(1).strip()}")
         except Exception as e:  # noqa: BLE001
-            logger.warning(f"[{self.site_name}] 查种子 {torrent_id} 详情页失败，按无 H&R 处理：{e}")
+            logger.warning(f"[{self.site_name}] 查种子 {torrent_id} 详情页失败，本轮按无 H&R 处理（不缓存）：{e}")
 
-        if len(_HR_DETAIL_CACHE) > 5000:
-            _HR_DETAIL_CACHE.clear()
-        _HR_DETAIL_CACHE[key] = (has_hr, hours, now)
+        if trusted:
+            if len(_HR_DETAIL_CACHE) > 5000:
+                _HR_DETAIL_CACHE.clear()
+            _HR_DETAIL_CACHE[key] = (has_hr, hours, now)
         return has_hr, hours
 
     def _clean_name(self, text: str) -> str:
