@@ -520,6 +520,15 @@ class QBittorrent:
                 continue
 
             left = self._still_present(targets)
+            if left is None:
+                # 删除请求本身没报错，但反查 qB 失败：不确定种子到底有没有真删掉。
+                # 以前这里把「查不动」当成「已经不在了」，顺手把 seedmeta 映射删了；
+                # 万一删除其实没生效，种子还在盘上却再没有归属，就成了永久「未识别」。
+                # 现在映射先留着、只记一条 WARNING：多留一行废记录没有成本，丢归属不可逆。
+                logger.warning(
+                    "删除种子已发出请求，但反查 qB 失败（无法确认是否真删掉）；hash 映射先保留，请稍后到下载器确认"
+                )
+                return True
             if not left:
                 logger.info(
                     f"已删除 {len(targets)} 个种子及其下载文件"
@@ -552,8 +561,13 @@ class QBittorrent:
                 out.append(p)
         return out
 
-    def _still_present(self, hashes: List[str]) -> List[str]:
-        """反查 qB，返回仍然存在的 hash。查询本身失败时按「已删除」处理，不阻塞清理流程。"""
+    def _still_present(self, hashes: List[str]) -> Optional[List[str]]:
+        """反查 qB，返回仍然存在的 hash；查询本身失败时返回 None（= 判断不了）。
+
+        以前查询失败返回空列表，等于告诉调用方「这些种子都删干净了」，调用方据此清掉
+        hash 映射 —— 判断不了和确认删干净必须分开，否则一次网络抖动就会让还在盘上的
+        种子失去归属（既不计做种体积，也不会被自动删种）。
+        """
         try:
             infos = self.qb.torrents_info(torrent_hashes=list(hashes))
             present = set()
@@ -563,8 +577,8 @@ class QBittorrent:
                     present.add(h.lower())
             return [h for h in hashes if h.lower() in present]
         except Exception as e:
-            logger.debug(f"删除后反查种子失败（忽略）: {e}")
-            return []
+            logger.debug(f"删除后反查种子失败（判断不了）: {e}")
+            return None
 
     def reannounce(self, hashes: List[str]) -> bool:
         """

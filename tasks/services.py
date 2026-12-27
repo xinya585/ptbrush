@@ -4431,10 +4431,18 @@ class BrushService():
                 logger.warning(f"按名字反查 infohash 失败: {e}")
         if not target_hash:
             if seeded_hash:
-                # 算出来的 v1 hash 校验不过（v2-only 等）又没兜住真正的 hash：
-                # 把抢先写的错映射删掉，别留一条永远对不上 qB 的脏行
-                self._drop_seed_meta(seeded_hash)
-            logger.warning(f"没能拿到种子的 infohash，这颗种子暂时按名字兜底识别: {torrent.name}")
+                # 这里以前会把「抢先写的映射」删掉，理由是「校验没过说明 hash 错了」。
+                # 但校验没过最常见的真实原因是 qB 还没来得及把种子列出来（大种子解析慢、
+                # qB 正在忙、容器刚重启），而 v1 种子的 hash 是从种子内容算出来的、本来就是对
+                # 的：删掉之后这颗种子就彻底失去归属——不计做种体积、也不会被自动删种，
+                # 只能在下载器里看着它占盘（生产上就这么攒出过一堆「未识别」）。
+                # 现在只在「查到了另一个真 hash」时才删旧行（见下面的 seeded_hash != target_hash），
+                # 什么都没查到时保留映射：多一行没人用的记录没成本，丢一行归属是不可逆的。
+                logger.warning(
+                    f"qB 暂时没列出这颗种子，先保留已写入的 hash 映射（收录后自动认回）: {torrent.name}"
+                )
+            else:
+                logger.warning(f"没能拿到种子的 infohash，这颗种子暂时按名字兜底识别: {torrent.name}")
             return ""
         if seeded_hash and seeded_hash != target_hash:
             # 真正的 hash 跟先写的那个不一样：删掉旧行，下面重写正确的一条

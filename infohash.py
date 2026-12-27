@@ -63,12 +63,39 @@ def _info_range(data: bytes) -> tuple[int, int]:
     raise TorrentHashError("种子文件里没有 info 字段")
 
 
+def _info_has_pieces(info: bytes) -> bool:
+    """info 字典里有没有 `pieces`：v1 / 混合种子一定有，v2-only 种子一定没有。
+
+    分不清（解析异常）时按「有」处理，保持老行为，不让异常把 hash 变成空。
+    """
+    try:
+        i = 1
+        while i < len(info) and info[i:i + 1] != b"e":
+            key_start = i
+            i = _skip(info, i)
+            key = _blob(info, key_start)
+            i = _skip(info, i)
+            if key == b"pieces":
+                return True
+        return False
+    except Exception:
+        return True
+
+
 def infohash_v1(data: bytes) -> str:
-    """算 BT v1 infohash（40 位 hex）。算不出来返回空串，调用方按名字兜底。"""
+    """算 BT v1 infohash（40 位 hex）。算不出来返回空串，调用方按名字兜底。
+
+    v2-only 种子（info 里没有 pieces）直接返回空串：这类种子的 info 字典照样能算出一个
+    SHA1，但客户端认的是截断的 v2 hash，拿这个 SHA1 当 infohash 记进映射表，永远对不上
+    qB —— 以前这里照算不误，于是映射表里躺着一批「看起来有归属、实际认不出」的废行。
+    """
     if not data:
         return ""
     try:
         start, end = _info_range(data)
     except Exception:
         return ""
+    if not _info_has_pieces(data[start:end]):
+        return ""
     return hashlib.sha1(data[start:end]).hexdigest()
+
