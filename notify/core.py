@@ -90,6 +90,70 @@ def _save_pending(items: Optional[List[dict]] = None) -> None:
         logger.debug(f"保存待发通知队列失败（不影响发送）: {e}")
 
 
+def _normalize_pending_item(item) -> Optional[dict]:
+    """把落盘的条目对齐成内部结构：缺字段的补默认值，类型不对的纠正。
+
+    以前只校验 event/at，_compose 里直接 `it["title"]` 取键。文件里只要有一条缺字段
+    的旧条目（换过版本写下的队列、手改过、写到一半断电），整个 `_flush_due()` 就会抛
+    KeyError 中断——而这一批条目此时已经从队列里摘掉了，于是一整批通知（包括格式完全
+    正常的那几条）一起静默消失，只有日志里一行异常。
+    """
+    if not isinstance(item, dict):
+        return None
+    event = str(item.get("event") or "").strip()
+    if event not in NOTIFY_EVENT_VALUES:
+        return None
+    try:
+        at = float(item.get("at") or 0)
+    except (TypeError, ValueError):
+        return None
+    if at <= 0:
+        return None
+    title = str(item.get("title") or "").strip() or NOTIFY_EVENT_LABELS.get(event, event)
+    fields = item.get("fields")
+    if isinstance(fields, dict):
+        fields = {str(k): str(v) for k, v in fields.items() if v is not None}
+    else:
+        fields = {}
+    blocks = item.get("blocks")
+    if isinstance(blocks, list):
+        blocks = [str(x) for x in blocks if str(x).strip()][:40]
+    else:
+        blocks = []
+    level = str(item.get("level") or "info")
+    if level not in ("info", "warn", "error"):
+        level = "info"
+    try:
+        attempt = max(0, int(item.get("attempt") or 0))
+    except (TypeError, ValueError):
+        attempt = 0
+    retry_at = item.get("retry_at")
+    if retry_at is not None:
+        try:
+            retry_at = float(retry_at or 0)
+        except (TypeError, ValueError):
+            retry_at = None
+    out = dict(item)
+    out.update({
+        "event": event,
+        "title": title,
+        "fields": fields,
+        "blocks": blocks,
+        "level": level,
+        "at": at,
+        "attempt": attempt,
+        "retry_at": retry_at,
+        "single": bool(item.get("single")),
+        "dedup_key": str(item.get("dedup_key") or ""),
+        "dedup_at": 0.0,
+    })
+    try:
+        out["dedup_at"] = float(item.get("dedup_at") or 0)
+    except (TypeError, ValueError):
+        out["dedup_at"] = 0.0
+    return out
+
+
 def _load_pending() -> List[dict]:
     """启动时读回上次没发完的队列，丢掉太旧的与结构不对的条目。"""
     path = _pending_path()
@@ -103,15 +167,12 @@ def _load_pending() -> List[dict]:
     now = time.time()
     keep = []
     for item in rows if isinstance(rows, list) else []:
-        if not isinstance(item, dict) or not item.get("event"):
+        row = _normalize_pending_item(item)
+        if row is None:
             continue
-        try:
-            at = float(item.get("at") or 0)
-        except (TypeError, ValueError):
+        if now - float(row["at"]) > PENDING_MAX_AGE:
             continue
-        if now - at > PENDING_MAX_AGE:
-            continue
-        keep.append(item)
+        keep.append(row)
     return keep[:500]
 
 
@@ -517,6 +578,17 @@ def _loop() -> None:
             time.sleep(1)
 
 
+def _save_inflight(queue_snapshot: List[dict], rows: List[dict]) -> None:
+    """把「正在发送的这一批」也写进队列文件：at-least-once 兜底。
+
+    出队 → 发送 → 记录历史之间，这批条目只活在内存里。启动后马上被 docker restart
+    掐掉、或者断电，它们既不在内存队列里、也不在文件里，等于凭空消失（以前就是这样）。
+    所以发送前先按「60 秒后补发」的形态写一份，每处理完一组就把它从这份里摘掉重写：
+    真在发送中途挂掉，重启后读回来的就是还没发完的那几组（极端情况下会重发一条）。
+    """
+    _save_pending(list(queue_snapshot) + list(rows))
+
+
 def _flush_due() -> None:
     cfg, proxy = _config()
     if cfg is None:
@@ -531,7 +603,10 @@ def _flush_due() -> None:
             # 不能再拿合并窗口去算，否则「1 分钟后补发」会被 5 分钟窗口再加一层延迟
             retry_at = item.get("retry_at")
             if retry_at is not None:
-                ready = now >= float(retry_at or 0)
+                try:
+                    ready = now >= float(retry_at or 0)
+                except (TypeError, ValueError):
+                    ready = True
             else:
                 limit = window if item["event"] in MERGE_WINDOW_EVENTS else 0
                 ready = now - float(item["at"] or 0) >= limit
@@ -540,11 +615,33 @@ def _flush_due() -> None:
             else:
                 keep.append(item)
         _PENDING[:] = keep
-    if due:
-        # 同样按「当前队列」落盘：这行之后别的线程可能又入队一条，写旧快照会把它抹掉
-        _save_pending()
+        queue_snapshot = list(_PENDING)
     if not due:
         return
+    # 出队即落盘：这行之后别的线程可能又入队一条，写旧快照会把它抹掉
+    _save_pending(queue_snapshot)
+
+    # 正在发送的这一批带上临时 token，做「崩溃也能补发」的兜底落盘
+    # 补发节奏被清空（RETRY_DELAYS=()，等于关掉补发）时也要有个落点，不能在这步炸掉
+    retry_hint = float(RETRY_DELAYS[0]) if RETRY_DELAYS else 60.0
+    inflight: Dict[int, dict] = {}
+    for token, item in enumerate(due, 1):
+        item["_inflight"] = token
+        row = {k: v for k, v in item.items() if k != "_inflight"}
+        row["retry_at"] = now + retry_hint
+        inflight[token] = row
+    _save_inflight(queue_snapshot, list(inflight.values()))
+
+    def _finish(items_done: List[dict]) -> None:
+        """这一组已经有结论（发出/丢弃/重新入队）了：把它从「正在发送」里摘掉重写。"""
+        for it in items_done:
+            try:
+                inflight.pop(int(it.get("_inflight") or 0), None)
+            except (TypeError, ValueError):
+                continue
+        with _LOCK:
+            snapshot = list(_PENDING)
+        _save_inflight(snapshot, list(inflight.values()))
 
     # 分组：默认同一事件合并成一条；打了 single 的条目各自成组。
     # 每日汇总就是「一站点一条」，合并成「每日汇总（12 条）」会把各站的数字混在一起。
@@ -570,15 +667,20 @@ def _flush_due() -> None:
             skipped="通知总开关已关闭，未发送",
         )
         _clear_dedup(due)
+        _finish(due)
         return
 
     # 入队时不在静默、出队时已经进入静默：这条也不能发（否则静默时段照样响）
     if cfg.quiet_now():
         for event, items in grouped:
+            try:
+                title = _compose(event, items).title
+            except Exception:  # noqa: BLE001
+                title = NOTIFY_EVENT_LABELS.get(event, event)
             _record(
                 NotifyMessage(
                     event=event,
-                    title=_compose(event, items).title,
+                    title=title,
                     fields={"条数": f"{len(items)} 条"},
                     level="info",
                     at=float(items[-1].get("at") or time.time()),
@@ -587,10 +689,29 @@ def _flush_due() -> None:
                 skipped="静默时段内，未发送",
             )
         _clear_dedup(due)
+        _finish(due)
         return
 
     for event, items in grouped:
-        msg = _compose(event, items)
+        # 单组出错不能拖累同批的其它组：以前 _compose 抛一次异常，剩下的组就永远
+        # 发不出去了（它们已经从队列里摘掉），而日志里只有一行「队列处理异常」。
+        try:
+            msg = _compose(event, items)
+        except Exception as e:  # noqa: BLE001
+            logger.exception(f"拼装通知失败，丢弃 {len(items)} 条（{event}）")
+            _record(
+                NotifyMessage(
+                    event=event,
+                    title=f"通知拼装失败，{len(items)} 条未发送",
+                    fields={"原因": f"{type(e).__name__}: {e}"[:200]},
+                    level="error",
+                    at=time.time(),
+                ),
+                [],
+                skipped="消息拼装失败，未发送",
+            )
+            _finish(items)
+            continue
         try:
             sent, retryable = _dispatch(cfg, proxy, msg)
         except Exception:  # noqa: BLE001
@@ -598,22 +719,25 @@ def _flush_due() -> None:
             # 分发本身炸了（DNS、代理库、拼包）也当「渠道暂时不行」，给补发机会
             sent, retryable = False, True
         if sent:
+            _finish(items)
             continue
         delay = _retry_delay(items) if retryable else None
         if delay is None:
             # 被每小时上限挡掉、没有渠道订阅、或者补发次数用尽：把去重键还回去，
             # 否则下一次真的出问题时会因为「6 小时内报过」而不吭声
             _clear_dedup(items)
+            _finish(items)
             continue
         requeued = []
         for it in items:
             it = dict(it)
+            it.pop("_inflight", None)
             it["attempt"] = int(it.get("attempt") or 0) + 1
             it["retry_at"] = time.time() + delay
             requeued.append(it)
         with _LOCK:
             _PENDING.extend(requeued)
-        _save_pending()
+        _finish(items)
         logger.warning(
             f"通知没发出去，{int(delay)} 秒后补发（本条第 {requeued[0]['attempt']} 次重试，"
             f"共 {len(RETRY_DELAYS)} 次机会）：{msg.title}")

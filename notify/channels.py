@@ -15,7 +15,7 @@ import hmac
 import threading
 import time
 import urllib.parse
-from typing import Dict, Optional, Tuple
+from typing import Dict, List, Optional, Tuple
 
 import requests
 from loguru import logger
@@ -105,10 +105,14 @@ def _send_telegram(params, msg, proxies) -> Tuple[bool, str]:
 def _send_wechat(params, msg, proxies) -> Tuple[bool, str]:
     url = str(params.get("webhook") or "").strip()
     # 群机器人 markdown 正文上限 4096 字节，超了整个请求会被平台直接拒掉（errcode 40058），
-    # 日报这种长消息尤其容易踩到——截断发出去，总比整条发不出好
-    content = _bytes_cut(msg.markdown, 4000)
-    resp = _post(url, proxies=proxies, json={"msgtype": "markdown", "markdown": {"content": content}})
-    return _http_ok(resp)
+    # 日报这种长消息尤其容易踩到——以前截断发出去，后半段内容就没了；现在按行拆成几条。
+    parts = _split_markdown(msg.markdown, 3900)
+    for idx, part in enumerate(parts, 1):
+        resp = _post(url, proxies=proxies, json={"msgtype": "markdown", "markdown": {"content": part}})
+        ok, detail = _http_ok(resp)
+        if not ok:
+            return False, (f"第 {idx}/{len(parts)} 段：{detail}" if len(parts) > 1 else detail)
+    return True, _join_note(parts)
 
 
 # 企业微信应用消息：access_token 有效期 7200s、有调用频次限制，
@@ -125,6 +129,44 @@ def _bytes_cut(text: str, limit: int = 2048) -> str:
         return str(text or "")
     # 留出省略号和一点余量，保证截断后仍然在上限内
     return raw[: max(0, limit - 40)].decode("utf-8", "ignore") + "…"
+
+
+def _split_markdown(text: str, limit: int = 2000, max_parts: int = 4) -> List[str]:
+    """按行把正文拆成若干段，每段不超过 limit 字节（企业微信按字节算，中文 3 字节）。
+
+    企业微信应用消息的 markdown 上限是 2048 字节、群机器人是 4096 字节，超了整个请求
+    会被平台拒掉。以前是硬截断：合并了十几条删种、或者字段多一些的每日汇总，后半段
+    连同一整行时间都会被切掉，用户以为看到的就是全部。改成拆成多条发，条数封顶
+    max_parts 段，真超了才在最后一段末尾标一句「后面的未发送」。
+    """
+    text = str(text or "")
+    if len(text.encode("utf-8")) <= limit:
+        return [text]
+    parts: List[str] = []
+    buf: List[str] = []
+    size = 0
+    for line in text.splitlines():
+        if len(line.encode("utf-8")) > limit:
+            line = _bytes_cut(line, limit)
+        need = len(line.encode("utf-8")) + (1 if buf else 0)
+        if buf and size + need > limit:
+            parts.append("\n".join(buf))
+            buf = []
+            size = 0
+            need = len(line.encode("utf-8"))
+        buf.append(line)
+        size += need
+    if buf:
+        parts.append("\n".join(buf))
+    if len(parts) > max_parts:
+        parts = parts[:max_parts]
+        parts[-1] += "\n…（内容过长，后面的未发送）"
+    return parts
+
+
+def _join_note(parts: List[str], ok_note: str = "已发送") -> str:
+    """分段发送时把「分了几条」写进结果，页面的发送记录能看出来。"""
+    return ok_note if len(parts) <= 1 else f"内容较长，已分 {len(parts)} 条发送"
 
 
 def _wecom_token(corpid: str, secret: str, api: str, proxies) -> Tuple[str, str]:
@@ -198,37 +240,42 @@ def _send_wecom_app(params, msg, proxies) -> Tuple[bool, str]:
     touser = str(params.get("touser") or "").strip() or "@all"
     api = (str(params.get("api_url") or "").strip() or WECOM_API).rstrip("/")
 
-    body = {
-        "touser": touser,
-        "msgtype": "markdown",
-        "agentid": agentid,
-        "markdown": {"content": _bytes_cut(msg.markdown)},
-    }
+    # 应用消息的 markdown 上限是 2048 字节：超了不是拒收，而是被我们截掉——合并十几条
+    # 删种的通知正好会踩到，后半段和整行时间一起消失。按行拆成几条发（最多 4 条）。
+    parts = _split_markdown(msg.markdown, 2000)
     token, err = _wecom_token(corpid, secret, api, proxies)
     if not token:
         return False, err
-    resp = _post(f"{api}/cgi-bin/message/send", proxies=proxies, params={"access_token": token}, json=body)
-    ok, detail = _http_ok(resp)
-    if ok:
-        bad = _wecom_invalid_receivers(resp)
-        if bad:
-            return False, "平台接受了请求，但这些接收人不存在或已停用：" + bad
-        return True, "已发送"
-    # 42001 token 过期 / 40014 非法 token：清缓存重取一次（平台侧提前失效很常见）
-    if "42001" in detail or "40014" in detail:
-        with _WECOM_LOCK:
-            _WECOM_TOKENS.pop(f"{api}|{corpid}|{secret}", None)
-        token, err = _wecom_token(corpid, secret, api, proxies)
-        if not token:
-            return False, err
+    refreshed = False
+    bad_receivers: List[str] = []
+    for idx, part in enumerate(parts, 1):
+        body = {
+            "touser": touser,
+            "msgtype": "markdown",
+            "agentid": agentid,
+            "markdown": {"content": part},
+        }
         resp = _post(f"{api}/cgi-bin/message/send", proxies=proxies, params={"access_token": token}, json=body)
         ok, detail = _http_ok(resp)
-        if ok:
-            bad = _wecom_invalid_receivers(resp)
-            if bad:
-                return False, "平台接受了请求，但这些接收人不存在或已停用：" + bad
-        return ok, detail
-    return False, detail
+        # 42001 token 过期 / 40014 非法 token：清缓存重取一次（平台侧提前失效很常见）
+        if not ok and not refreshed and ("42001" in detail or "40014" in detail):
+            refreshed = True
+            with _WECOM_LOCK:
+                _WECOM_TOKENS.pop(f"{api}|{corpid}|{secret}", None)
+            token, err = _wecom_token(corpid, secret, api, proxies)
+            if not token:
+                return False, err
+            resp = _post(f"{api}/cgi-bin/message/send", proxies=proxies,
+                         params={"access_token": token}, json=body)
+            ok, detail = _http_ok(resp)
+        if not ok:
+            return False, (f"第 {idx}/{len(parts)} 段：{detail}" if len(parts) > 1 else detail)
+        bad = _wecom_invalid_receivers(resp)
+        if bad and bad not in bad_receivers:
+            bad_receivers.append(bad)
+    if bad_receivers:
+        return False, "平台接受了请求，但这些接收人不存在或已停用：" + "；".join(bad_receivers)
+    return True, _join_note(parts)
 
 
 def _send_feishu(params, msg, proxies) -> Tuple[bool, str]:
