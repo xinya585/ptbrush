@@ -12,10 +12,51 @@
 - 提交 cookie / api_key / token 为 "***" 或空时，沿用原值（前端本来就没拿到明文）
 """
 from typing import Any, Dict, List, Optional
+from urllib.parse import urlsplit
 
 from config.config import SiteModel, site_domain_of
 from web.config_io import atomic_write, read_raw, with_config_lock
 from web.config_serializer import is_masked
+
+# 主机名里绝不可能出现的字符（含空格、括号、引号）：从聊天记录里粘地址时常带进来，
+# 存下来以后每个请求都抛 InvalidURL，站点永远抓不到种
+_BAD_HOST_CHARS = set(" \t\r\n\u3000()<>\"'`,;\\|")
+
+
+def _check_base_url(site: SiteModel) -> None:
+    """站点地址可用性校验（只作用于「新增/编辑站点」这条写路径）。
+
+    规范化（补协议头、收多余斜杠）已经在 SiteModel 里做过了，这里只挡住「规范化之后
+    依然不可能是网址」的输入：没有主机名（https://、http:///x）、主机名带空格/括号、
+    端口不是数字。以前这些值会原样存进 config.toml，界面上一句提示都没有，
+    用户只会看到「抓取失败」，以为是站点的问题。
+    """
+    raw = str(getattr(site, "base_url", "") or "")
+    url = raw.strip()
+    name = str(getattr(site, "name", "") or "")
+    if not url:
+        if raw:
+            # 只填了空格：不算「没填」，否则会绕过 nexusphp 的必填校验存成没地址的站点
+            raise SiteStoreError(f"站点「{name}」的地址只有空格，请填写网址或留空")
+        # 真的没填：是否合法由 SiteModel 按解析器类型决定（rss 站点不需要 base_url）
+        return
+    parts = urlsplit(url)
+    if parts.scheme not in ("http", "https"):
+        raise SiteStoreError(f"站点「{name}」的地址只支持 http/https：{url}")
+    netloc = parts.netloc
+    host = parts.hostname or ""
+    if not netloc or not host:
+        raise SiteStoreError(
+            f"站点「{name}」的地址缺少主机名（{url}），应填成 https://pt.example.com 这种形式"
+        )
+    if set(netloc) & _BAD_HOST_CHARS:
+        raise SiteStoreError(
+            f"站点「{name}」的地址里有空格或非法字符（{url}），请检查后再保存"
+        )
+    try:
+        parts.port
+    except ValueError:
+        raise SiteStoreError(f"站点「{name}」的地址端口不是数字（{url}），应填成 https://pt.example.com:8443 这种形式") from None
 
 
 class SiteStoreError(Exception):
@@ -143,11 +184,13 @@ def build_site(payload: Dict[str, Any], base: Optional[Dict[str, Any]] = None) -
         merged["domain"] = _domain_of(merged)
 
     try:
-        return SiteModel(**merged)
+        site = SiteModel(**merged)
     except Exception as exc:
         # pydantic 的 ValidationError 带结构化 errors()，其它异常直接给原文
         detail = exc.errors() if hasattr(exc, "errors") else exc
         raise SiteStoreError(f"站点配置校验失败：{detail}") from exc
+    _check_base_url(site)
+    return site
 
 
 def _dump(site: SiteModel) -> Dict[str, Any]:

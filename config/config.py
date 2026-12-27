@@ -181,10 +181,24 @@ class SiteModel(BaseModel):
             self.name_source = ""
 
         # 站点地址没写协议时补 https://：requests 不做协议推断，裸域名会直接报
-        # Invalid URL 'xxx/index.php': No scheme supplied，抓账号、抓种、下载全挂
+        # Invalid URL 'xxx/index.php': No scheme supplied，抓账号、抓种、下载全挂。
+        # 同时要把「协议头后面多余的斜杠」收干净：从浏览器地址栏复制过来常带 //，
+        # 拼成 https:////pt.example.com，requests 报 Invalid URL ... No host supplied，
+        # 站点抓不到种、图标也抓不到，界面上却看不出哪里填错了。
         raw_base = (self.base_url or "").strip()
         if raw_base:
-            self.base_url = raw_base if "://" in raw_base else "https://" + raw_base
+            if "://" not in raw_base:
+                raw_base = "https://" + raw_base
+            scheme, _, rest = raw_base.partition("://")
+            rest = rest.lstrip("/")
+            head, sep, tail = rest.partition("/")
+            tail = tail.strip("/")
+            self.base_url = f"{scheme}://{head}" + (f"/{tail}" if sep and tail else "")
+        else:
+            # 只剩空格时原样留着（不改成空串）：config.toml 里已经存着这种脏值的用户，
+            # 改成空串会让「必须填写 base_url」的校验在**加载配置**时抛错，整个应用打不开。
+            # 「地址只有空格」由写入口（web.site_store._check_base_url）拦下来。
+            self.base_url = self.base_url or ""
 
         # 域名键：显式填了就归一化，没填就从站点地址推导
         raw_domain = self.domain or self.base_url or (self.options or {}).get("rss_url") or ""
