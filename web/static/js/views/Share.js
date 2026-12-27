@@ -121,26 +121,57 @@ export default defineComponent({
         const items = ref([]);
         const total = ref(0);
         const loading = ref(false);
+        const loadingMore = ref(false);
         const sort = ref('new');
         const keyword = ref('');
         const failed = ref('');
+        const hasMore = computed(() => items.value.length < total.value);
+        const PAGE_SIZE = 48;
+
+        function fetchPage(offset) {
+            const q = encodeURIComponent(keyword.value.trim());
+            const site = encodeURIComponent(domain.value);
+            return api.get(`/api/share/list?site=${site}&sort=${sort.value}&q=${q}&limit=${PAGE_SIZE}&offset=${offset}`);
+        }
 
         async function loadList() {
             if (isSites.value) return;
             loading.value = true;
             failed.value = '';
             try {
-                const q = encodeURIComponent(keyword.value.trim());
-                const site = encodeURIComponent(domain.value);
-                const data = await api.get(`/api/share/list?site=${site}&sort=${sort.value}&q=${q}&limit=48`);
+                const data = await fetchPage(0);
                 items.value = data.items || [];
-                total.value = data.total || 0;
+                total.value = Number(data.total || 0);
             } catch (e) {
                 failed.value = e.message || '连不上参数广场';
                 items.value = [];
                 total.value = 0;
             } finally {
                 loading.value = false;
+            }
+        }
+
+        // 一页 48 条，看完再点「加载更多」接着拉。以前写死 limit=48 且不翻页：
+        // 页面顶上写着「共 120 套」，下面永远只有 48 张卡，剩下的谁也看不到。
+        async function loadMore() {
+            if (loadingMore.value || loading.value) return;
+            if (items.value.length >= total.value) return;
+            loadingMore.value = true;
+            try {
+                const data = await fetchPage(items.value.length);
+                // 翻页期间广场上有人发布/下架会让 offset 错位，按 id 去重：宁少一条，不重复渲染
+                const seen = new Set(items.value.map((it) => it.id));
+                (data.items || []).forEach((it) => {
+                    if (it.id && !seen.has(it.id)) {
+                        seen.add(it.id);
+                        items.value.push(it);
+                    }
+                });
+                total.value = Number(data.total || total.value);
+            } catch (e) {
+                ElMessage.error(e.message || '加载更多失败');
+            } finally {
+                loadingMore.value = false;
             }
         }
 
@@ -256,7 +287,16 @@ export default defineComponent({
                     share_id: item.id,
                 });
                 const changed = res.changed ? `更新 ${res.changed} 项` : '当前配置本来就一致';
-                ElMessage.success(`已套用「${item.name}」：${changed}（共 ${res.total} 组）`);
+                // 广场参数同样会过 validate_config_dict：越界值被夹到边界（刷流间隔 1 → 5）、
+                // 文本值被规范化（做种人数 0 → 不限制），这里必须和「快速开始」套用套餐一样说清，
+                // 否则用户以为填进去的就是生效值
+                const clampNote = res.clamped && res.clamped.length
+                    ? `；${res.clamped.join('、')} 超出允许范围，已按边界执行`
+                    : '';
+                const normNote = res.normalized && res.normalized.length
+                    ? `；以下参数按规则规范化：${res.normalized.join('、')}`
+                    : '';
+                ElMessage.success(`已套用「${item.name}」：${changed}（共 ${res.total} 项）${clampNote}${normNote}`);
                 detailVisible.value = false;
                 await Promise.all([loadList(), loadPresets()]);
             } catch (e) {
@@ -427,6 +467,7 @@ export default defineComponent({
             sites, general, sitesLoading, sitesError, siteKeyword, onlyConfigured, iconMiss, onIconError,
             visibleSites, siteTotal, shareTotal, loadSites, openSite,
             items, total, loading, sort, keyword, failed, loadList,
+            loadingMore, hasMore, loadMore,
             detailVisible, detailItem, preview, detailLoading, applying, saving, slot, customSlots,
             presets, currentSlotName, loadPresets,
             publishVisible, publishSlot, publishSite, publishName, publishNote, publishIpPublic, publishing,
@@ -542,6 +583,10 @@ export default defineComponent({
                             <el-button size="small" type="primary" plain @click.stop="openDetail(it)">看参数</el-button>
                         </div>
                     </div>
+                </div>
+
+                <div v-if="hasMore" class="sh-more">
+                    <el-button :loading="loadingMore" @click="loadMore">加载更多（还有 {{ total - items.length }} 套）</el-button>
                 </div>
             </template>
 
