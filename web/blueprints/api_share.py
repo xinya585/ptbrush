@@ -33,7 +33,6 @@ from web.auth import login_required
 from web.preset_config import SHARE_KEYS, apply_preset, preview_preset
 from web.presets import (
     CUSTOM_SLOT_COUNT,
-    export_custom_preset,
     get_preset,
     save_custom_preset,
 )
@@ -709,28 +708,6 @@ def api_share_delete(share_id: str):
 @login_required
 def api_share_mine():
     return jsonify({"ok": True, "items": _read_mine()})
-
-
-@api_share_bp.route("/api/share/export/<int:slot>", methods=["GET"])
-@login_required
-def api_share_export(slot: int):
-    """给「分享到广场」弹窗预填用：拿到这个自定义位清洗后的参数。"""
-    pack = get_preset("custom-%s" % slot)
-    if not pack:
-        return _err(ValueError("这个自定义位还没有保存参数"), 404)
-    try:
-        brush = _sanitize_brush(pack.get("brush") or {})
-    except ValueError as exc:
-        return _err(exc)
-    return jsonify(
-        {
-            "ok": True,
-            "name": pack.get("name"),
-            "brush": brush,
-            "params": len(brush),
-            "export": export_custom_preset(slot),
-        }
-    )
 
 
 def _version() -> str:
