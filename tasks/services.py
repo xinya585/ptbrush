@@ -4443,13 +4443,29 @@ class BrushService():
                     f"成功添加种子到QB: {torrent.name} (大小:{torrent.size/1024/1024:.2f} MiB, "
                     f"保存路径:{target_path or 'qB默认(_ptbrush)'})"
                 )
-                self._set_brushed(torrent)
-                new_hash = self._remember_hash(qb, torrent, torrent_content, end_time, before_hashes)
-                # 配额流水：加种成功这一刻就记，删种不回收名额（口径见 record_brush_add）
+                # 到这里「加种」已经成功了：后面的记账、补限速、写 hash 映射每一步都可能抛
+                # （SQLite 写锁、qB 忙时暂时不响应、库行被别的任务删掉），以前整段裸奔，
+                # 一次异常就冒泡出 add_brush_torrent，本轮剩下的候选一颗都不处理、
+                # 连诊断报告和通知都不写 —— 界面上看起来就是「刷流突然停了」。
+                # 现在每步单独兜：这一步失败只影响这一颗的账，下一轮还能自愈。
+                new_hash = ""
+                try:
+                    new_hash = self._remember_hash(qb, torrent, torrent_content, end_time, before_hashes)
+                except Exception as e:  # noqa: BLE001
+                    logger.warning(f"记录种子 hash 映射失败（不影响本轮继续）: {torrent.name} -> {e}")
+                # 配额流水：加种成功这一刻就记，删种不回收名额（口径见 record_brush_add）。
+                # 放在 _remember_hash 之后但自身有 try，hash 拿不到也照样计数。
                 record_brush_add(torrent.site, torrent.id, new_hash)
+                try:
+                    self._set_brushed(torrent)
+                except Exception as e:  # noqa: BLE001
+                    logger.warning(f"标记种子已处理失败（不影响本轮继续）: {torrent.name} -> {e}")
                 # 加种时已带 upLimit；对忽略该参数的老 qB 再补写一次，幂等
                 if new_hash:
-                    qb.set_upload_limit(new_hash, site_limit)
+                    try:
+                        qb.set_upload_limit(new_hash, site_limit)
+                    except Exception as e:  # noqa: BLE001
+                        logger.warning(f"补写上传限速失败（不影响本轮继续）: {torrent.name} -> {e}")
                     if bool(getattr(self._config.brush, "auto_reannounce", True)):
                         new_by_qb.append((qb, new_hash))
                 self.last_stats["added"] = int(self.last_stats.get("added") or 0) + 1
