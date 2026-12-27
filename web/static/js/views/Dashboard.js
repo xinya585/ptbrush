@@ -454,6 +454,13 @@ export default defineComponent({
                     ? r.seed_volume_gb + ' / ' + r.seed_volume_limit_gb + ' GiB'
                     : r.seed_volume_gb + ' GiB');
             }
+            if (Array.isArray(r.seed_pool_ignored) && r.seed_pool_ignored.length) {
+                // 这些下载器掉线够久、按「掉线下载器忽略时长」被排除：上面的保种总量不含它们
+                const detail = r.seed_pool_ignored
+                    .map(x => (x.hours ? x.hours + ' 小时' : '掉线'))
+                    .join('、');
+                put('掉线忽略', r.seed_pool_ignored.length + ' 台（' + detail + '）');
+            }
             if (r.size_range) {
                 // 单值是上限，区间是两端都卡：直接标出来，避免把「100」读成下限
                 const raw = String(r.size_range).trim();

@@ -729,6 +729,7 @@ def _seed_volume_preview(old_dict, new_dict):
                 break
             hit += 1
             freed += size
+        ignored = getattr(svc, "_pool_ignored", None) or []
         return {
             "seed_volume_gb": new_gb,
             "over_gb": round((total - limit_bytes) / 1024 ** 3, 1),
@@ -736,6 +737,8 @@ def _seed_volume_preview(old_dict, new_dict):
             "freed_gb": round(freed / 1024 ** 3, 1),
             "keep_blocked": blocked,
             "per_round": per_round,
+            # 有下载器掉线被忽略时，上面这些数字都没算它，提示里要讲明
+            "ignored_count": len(ignored),
         }
     except Exception as e:  # noqa: BLE001
         logger.warning(f"保种总量预览不可用：{e}")

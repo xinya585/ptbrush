@@ -341,8 +341,11 @@ export default defineComponent({
                     const keep = vp.keep_blocked > 0
                         ? `；另有 ${vp.keep_blocked} 颗还没做满保种时长，先留着不删`
                         : '';
+                    const off = vp.ignored_count > 0
+                        ? `；有 ${vp.ignored_count} 台下载器掉线被忽略，上面的数字不含它们`
+                        : '';
                     ElMessage.warning({
-                        message: `保种总量改成 ${vp.seed_volume_gb} GiB 后超出 ${vp.over_gb} GiB，当前有 ${vp.hit} 颗可回收（约 ${vp.freed_gb} GiB）：${vcap}${keep}。`,
+                        message: `保种总量改成 ${vp.seed_volume_gb} GiB 后超出 ${vp.over_gb} GiB，当前有 ${vp.hit} 颗可回收（约 ${vp.freed_gb} GiB）：${vcap}${keep}${off}。`,
                         duration: 9000,
                     });
                 }

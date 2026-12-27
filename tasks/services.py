@@ -1164,6 +1164,12 @@ def _notify_all_downloaders_down(failures: List[Tuple[str, str, str]]) -> None:
         logger.debug(f"发送「下载器全连不上」通知失败（不影响任务）: {e}")
 
 
+# 掉线下载器 WARNING 去重：一轮刷流里 seeding_pool 会被调用多次（删种 / 加种闸门 / 预览），
+# 同一段掉线只报一次，否则一台长期关机的机器会把日志刷满同样的告警。
+# 键是下载器地址 + 这一段的掉线起点，起点变了（恢复后又掉）会重新报一条。
+_OFFLINE_WARNED = {}
+
+
 # 从qb获取种子状态、以及下载器状态、 清理临近过期的种子
 class QBTorrentService():
 
@@ -2818,10 +2824,12 @@ class QBTorrentService():
                 if ignore_hours > 0 and since > 0 and hours >= ignore_hours:
                     # 掉线够久：先不计入它，别让一台长期关机的机器把加种一直卡住
                     self._pool_ignored.append({"url": key, "hours": round(hours, 1)})
-                    logger.warning(
-                        f"下载器 {key} 已连续 {hours:.1f} 小时读不到，超过「掉线下载器忽略时长」"
-                        f"{ignore_hours:g} 小时，保种总量统计先不计入它: {e}"
-                    )
+                    if _OFFLINE_WARNED.get(key) != since:
+                        _OFFLINE_WARNED[key] = since
+                        logger.warning(
+                            f"下载器 {key} 已连续 {hours:.1f} 小时读不到，超过「掉线下载器忽略时长」"
+                            f"{ignore_hours:g} 小时，保种总量统计先不计入它: {e}"
+                        )
                     continue
                 logger.warning(f"统计保种总量时读取下载器失败，该下载器未计入（总量不完整）: {e}")
                 self._pool_partial = True
@@ -2830,6 +2838,7 @@ class QBTorrentService():
                 # 读得到了：立刻清掉掉线起点，重新计入
                 offline.pop(key, None)
                 offline_changed = True
+                _OFFLINE_WARNED.pop(key, None)
             for t in torrents:
                 if not getattr(t, "completed", False):
                     continue
@@ -5185,6 +5194,13 @@ class BrushService():
             "seed_volume_gb": round(seeding_gb, 1),
             "seed_volume_limit_gb": round(volume_limit_gb, 1),
         }
+        ignored = getattr(cleaner, "_pool_ignored", None) or []
+        if ignored:
+            # 有下载器掉线够久、被排除在统计外：这个「已用」比真实存量小，
+            # 必须在界面上标出来，否则用户会把 60 / 5120 当成真实总量。
+            snapshot["seed_pool_ignored"] = [
+                {"url": str(item.get("url") or ""), "hours": item.get("hours")} for item in ignored
+            ]
         if getattr(cleaner, "_pool_partial", False):
             return (
                 "seed_pool_unknown",
