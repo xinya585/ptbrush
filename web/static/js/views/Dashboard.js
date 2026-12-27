@@ -15,7 +15,8 @@ export default defineComponent({
             timestamp: '',
         });
         const torrents = ref([]);
-        const totalActive = ref(0);
+        // 活跃种子数：qB 连不上时为 null（卡片显示「—」），和做种体积/管理种子保持同一口径
+        const totalActive = ref(null);
         const managedCount = ref(null);
         // 做种体积（字节）：qB 连不上时为 null，卡片显示「—」
         const seedVolume = ref(null);
@@ -32,7 +33,7 @@ export default defineComponent({
                 statsStale.value = !!data.stale;
                 Object.assign(stats, data.status);
                 torrents.value = data.torrents;
-                totalActive.value = data.total_active;
+                totalActive.value = typeof data.total_active === 'number' ? data.total_active : null;
                 managedCount.value = typeof data.total_managed === 'number' ? data.total_managed : null;
                 seedVolume.value = typeof data.seed_volume === 'number' ? data.seed_volume : null;
                 unrecognized.value = data.unrecognized && typeof data.unrecognized === 'object'
@@ -47,7 +48,14 @@ export default defineComponent({
         const statCards = computed(() => [
             { label: '上传速度', unit: 'MiB/s', val: formatSpeed(stats.upspeed) },
             { label: '下载速度', unit: 'MiB/s', val: formatSpeed(stats.dlspeed) },
-            { label: '活跃种子数', unit: '', val: totalActive.value },
+            {
+                label: '活跃种子数',
+                unit: '',
+                // qB 连不上时后端回 null：显示「—」，别把空值渲染成 "null"
+                val: totalActive.value === null || totalActive.value === undefined
+                    ? '—'
+                    : String(totalActive.value),
+            },
             {
                 label: '管理种子',
                 unit: '个',

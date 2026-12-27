@@ -155,13 +155,10 @@ def get_stats():
                     latest[bt.torrent_id] = bt
                 if len(latest) >= len(need):
                     break
-            total_active = (
-                BrushTorrent.select(BrushTorrent.torrent)
-                .where((BrushTorrent.upspeed > 0) | (BrushTorrent.dlspeed) > 0)
-                .where(BrushTorrent.created_time >= datetime.now() - timedelta(minutes=5))
-                .distinct()
-                .count()
-            )
+            # 这里以前还会按 BrushTorrent 最近 5 分钟的快照数算 total_active。qB 连不上时
+            # 那个数看着像真的，却和「做种体积 / 管理种子 / 未识别」几张卡的「—」对不上，
+            # 用户会以为还有一批种在跑。活跃数改为 None（卡片显示「—」），种子列表仍用库采样。
+            total_active = None
             for row in brushed:
                 bt = latest.get(row.id)
                 torrent_model = TorrentModel.model_validate(row, from_attributes=True)

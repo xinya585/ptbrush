@@ -2823,6 +2823,22 @@ class QBTorrentService():
                 deferred_fail += len(torrents)
                 failed_bytes += qb_bytes
                 continue
+            # 同一批里「部分有 hash、部分没有」是最容易出错的一档：能指名删的只有有 hash 的，
+            # 没 hash 的那几颗既不会被删、也不该算成腾出了体积。以前只兜了「整批都没有 hash」，
+            # 部分缺失时那几颗被当成删成功 —— 汇总会宣称「已在上限以下」，盘上其实还堆着，
+            # 删种记录里也会多出一条从没真删过的种子。
+            missing = [t for t in torrents if not t.hash]
+            if missing:
+                missing_bytes = sum(
+                    int(getattr(t, "size", 0) or 0) or int(getattr(t, "total_size", 0) or 0)
+                    for t in missing
+                )
+                deferred_fail += len(missing)
+                failed_bytes += missing_bytes
+                logger.warning(
+                    f"保种总量删种：{len(missing)} 颗种子拿不到 infohash，没法指名删除，"
+                    f"约 {missing_bytes / 1024 ** 3:.2f} GiB 仍占着盘（下一轮重试）"
+                )
             try:
                 # 和其它删种分支一致：删前先汇报一次，让站点尽快记下这一轮做种数据
                 qb.reannounce(hashes)
@@ -2837,6 +2853,9 @@ class QBTorrentService():
                 continue
             deleted += len(hashes)
             for t in torrents:
+                if not t.hash:
+                    # 没 hash 的没删成（见上面 missing 那段），别在「删种记录」里记成已删
+                    continue
                 self._record_deletion(
                     t,
                     f"保种总量 {total / 1024 ** 3:.1f} GiB 超过 {limit_gb:g} GiB，删最早的",
