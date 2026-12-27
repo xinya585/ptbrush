@@ -28,6 +28,36 @@ database = peewee.SqliteDatabase(
     })
 
 
+def hash_key(value) -> str:
+    """infohash 的统一比较键（小写去空白）。
+
+    qB 返回的 hash 是大写十六进制，而 seedmeta 里有的行是加种时按原样写的、有的行是
+    后来按小写归一后写的，同一颗种子在两边可能大小写不同。凡是要「按 hash 对上同一颗种」
+    的地方，比较前都过一次这里，别再各写各的 `.lower()`。
+    """
+    return str(value or "").strip().lower()
+
+
+def hash_variants(values) -> list:
+    """给 `SeedMeta.hash.in_()` 用的「原值 + 全小写 + 全大写」三种形态。
+
+    库里 hash 大小写不统一（见 hash_key），直接 `in_(原值)` 只匹配得上其中一半，
+    另一半会被当成「没有映射」——种子的归属、免费期、H&R 标记全丢掉，还会被重复补记一行。
+    三种形态一起 IN 能吃掉两种写法；不用 `LOWER(hash)` 是为了别把 hash 上的索引废掉。
+    """
+    out = []
+    seen = set()
+    for value in values or ():
+        raw = str(value or "").strip()
+        if not raw:
+            continue
+        for variant in (raw, raw.lower(), raw.upper()):
+            if variant not in seen:
+                seen.add(variant)
+                out.append(variant)
+    return out
+
+
 class BaseModel(peewee.Model):
     created_time = peewee.DateTimeField(default=datetime.now)
     updated_time = peewee.DateTimeField(default=datetime.now)

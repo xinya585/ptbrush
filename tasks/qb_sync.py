@@ -27,7 +27,7 @@ from urllib.parse import urlsplit
 from loguru import logger
 
 from config.config import PTBrushConfig, site_domain_of
-from db import SeedMeta, Torrent as TorrentDB
+from db import SeedMeta, Torrent as TorrentDB, hash_key
 from ptsite import TorrentFetch
 
 # comment / 页面里出现的 URL；中文标点、括号、引号都当边界
@@ -399,8 +399,10 @@ def _persist(qb_hash: str, site_name: str, torrent_id: str, name: str,
     seeders = int(detail.get("seeders") or 0)
     leechers = int(detail.get("leechers") or 0)
 
+    # 写库统一用 `hash_key`（小写去空白）：seedmeta 的 hash 上有唯一索引，而 SQLite 的
+    # 唯一约束按字节比较，大小写不同的同一颗种会各占一行；统一小写后新数据不会再分裂。
     SeedMeta.insert(
-        hash=qb_hash,
+        hash=hash_key(qb_hash),
         site=site_name,
         torrent_id=str(torrent_id),
         name=name,

@@ -346,6 +346,8 @@ from db import (
     TorrentDayDl,
     BrushDelRecord,
     database,
+    hash_key,
+    hash_variants,
 )
 from qbittorrent import QBittorrent
 from infohash import infohash_v1
@@ -1346,13 +1348,17 @@ class QBTorrentService():
         return {x.strip() for x in raw.split(",") if x.strip()}
 
     def _site_by_hash(self, hashes: List[str]) -> Dict[str, str]:
-        """infohash → 站点名。优先 seedmeta（加种时写的最准），查不到再按种子名兜底。"""
+        """infohash → 站点名。优先 seedmeta（加种时写的最准），查不到再按种子名兜底。
+
+        返回的键统一是小写（`hash_key`）：seedmeta 里 hash 的大小写不统一，查询按
+        「原值 + 小写 + 大写」三种形态一起 IN，取值一律用 `hash_key(键)`，调用方也一样。
+        """
         mapping: Dict[str, str] = {}
         for chunk in [hashes[i:i + 200] for i in range(0, len(hashes), 200)]:
             try:
-                for row in SeedMeta.select().where(SeedMeta.hash.in_(chunk)):
+                for row in SeedMeta.select().where(SeedMeta.hash.in_(hash_variants(chunk))):
                     if row.site:
-                        mapping[str(row.hash)] = str(row.site)
+                        mapping[hash_key(row.hash)] = str(row.site)
             except Exception as e:  # noqa: BLE001
                 logger.warning(f"按 hash 读站点映射失败（补标签继续）: {e}")
         return mapping
@@ -1467,7 +1473,7 @@ class QBTorrentService():
                 tagged[h] = tags
                 if tags & known_sites:
                     continue
-                site = hash_map.get(h) or by_name.get(str(i.get("name") or "").split("__meta.")[0]) or ""
+                site = hash_map.get(hash_key(h)) or by_name.get(str(i.get("name") or "").split("__meta.")[0]) or ""
                 if site:
                     site_of[h] = site
                 else:
@@ -3532,13 +3538,14 @@ class QBTorrentService():
         if not pending:
             return 0
 
-        # hash → (站点, 种子ID)：先查加种时记的映射，再用候选库按名字兜底
+        # hash → (站点, 种子ID)：先查加种时记的映射，再用候选库按名字兜底。
+        # 查询按三种大小写形态一起 IN、键统一小写，取值也用 hash_key（见 _site_by_hash 的说明）。
         hash_map: Dict[str, tuple] = {}
         hashes = [h for _, _, h in pending]
         try:
             for chunk in [hashes[i:i + 200] for i in range(0, len(hashes), 200)]:
-                for row in SeedMeta.select().where(SeedMeta.hash.in_(chunk)):
-                    hash_map[str(row.hash)] = (str(row.site or ""), str(row.torrent_id or ""))
+                for row in SeedMeta.select().where(SeedMeta.hash.in_(hash_variants(chunk))):
+                    hash_map[hash_key(row.hash)] = (str(row.site or ""), str(row.torrent_id or ""))
         except Exception as e:  # noqa: BLE001
             logger.warning(f"按 hash 读取站点映射失败（Tracker 核对继续）: {e}")
         by_name: Dict[str, tuple] = {}
@@ -3586,7 +3593,7 @@ class QBTorrentService():
             name = str(info.get("name") or "").split("__meta.")[0]
             err = self._tracker_error_text(info)
 
-            site, tid = hash_map.get(h) or by_name.get(name) or ("", "")
+            site, tid = hash_map.get(hash_key(h)) or by_name.get(name) or ("", "")
             site_cfg = sites.get(site) if site else None
             if site_cfg is None or not tid:
                 # 映射缺失（老种子、或库里记录被历史清理删掉）：先按 tracker 域名认站点，
@@ -4600,29 +4607,39 @@ class BrushService():
 
     @staticmethod
     def _put_seed_meta(hash_value, torrent: Torrent, end_time) -> str:
-        """把 hash → 站点/ID/免费期 写进 seedmeta，成功返回写入的 hash，失败返回空串。"""
+        """把 hash → 站点/ID/免费期 写进 seedmeta，成功返回写入的 hash，失败返回空串。
+
+        写库统一用 `hash_key`（小写去空白）：hash 上有唯一索引，而 SQLite 的唯一约束按
+        字节比较，大小写不同的同一颗种会各写一行；统一小写后不会再分裂。
+        """
         if not hash_value:
+            return ""
+        key = hash_key(hash_value)
+        if not key:
             return ""
         try:
             SeedMeta.insert(
-                hash=str(hash_value),
+                hash=key,
                 site=torrent.site,
                 torrent_id=str(torrent.id),
                 name=torrent.name,
                 free_end_time=end_time,
             ).on_conflict_replace().execute()
-            return str(hash_value)
+            return key
         except Exception as e:  # noqa: BLE001
             logger.warning(f"写入种子 hash 映射失败: {e}")
             return ""
 
     @staticmethod
     def _drop_seed_meta(hash_value) -> None:
-        """删掉一条 seedmeta 映射（校验没过时把抢写的脏行清掉）。"""
+        """删掉一条 seedmeta 映射（校验没过时把抢写的脏行清掉）。
+
+        按三种大小写形态一起删：只按原值精确匹配会漏掉大小写不同的同一颗种子的行。
+        """
         if not hash_value:
             return
         try:
-            SeedMeta.delete().where(SeedMeta.hash == str(hash_value)).execute()
+            SeedMeta.delete().where(SeedMeta.hash.in_(hash_variants([hash_value]))).execute()
         except Exception as e:  # noqa: BLE001
             logger.warning(f"清理种子 hash 映射失败: {e}")
 

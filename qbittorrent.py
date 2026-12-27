@@ -15,7 +15,7 @@ import qbittorrentapi
 from loguru import logger
 from pydantic import BaseModel
 
-from db import SeedMeta, Torrent as TorrentDB
+from db import SeedMeta, Torrent as TorrentDB, hash_key, hash_variants
 
 
 def _chunks(items, size: int):
@@ -198,8 +198,11 @@ class QBittorrent:
         try:
             hashes = [i.get('hash') for i in infos]
             for chunk in _chunks(hashes, 200):
-                for row in SeedMeta.select().where(SeedMeta.hash.in_(chunk)):
-                    rows[row.hash] = row
+                # 「原值 + 小写 + 大写」都查一遍，再按小写键存进 rows（下面查找也用小写键）：
+                # seedmeta 里 hash 的大小写并不统一，只按 qB 给的写法精确匹配，
+                # 大小写不同的那批会被当成「没有映射」→ 判未识别、白导一次 .torrent、白读一次详情页。
+                for row in SeedMeta.select().where(SeedMeta.hash.in_(hash_variants(chunk))):
+                    rows[hash_key(row.hash)] = row
         except Exception as e:  # noqa: BLE001
             logger.warning(f"按 hash 读取种子映射失败，改用名字兜底: {e}")
 
@@ -226,7 +229,7 @@ class QBittorrent:
         now_ts = int(datetime.now().timestamp())
         for i in infos:
             raw_name = i.get('name') or ''
-            row = rows.get(i.get('hash') or '')
+            row = rows.get(hash_key(i.get('hash')))
             if row is not None:
                 site = row.site
                 torrent_id = row.torrent_id
@@ -336,7 +339,7 @@ class QBittorrent:
                     if not thash:
                         continue
                     SeedMeta.insert(
-                        hash=thash,
+                        hash=hash_key(thash),
                         site=site_key,
                         torrent_id=tid,
                         name=sname or "",
@@ -542,9 +545,11 @@ class QBittorrent:
                     f"已删除 {len(targets)} 个种子及其下载文件"
                     + (f"（{', '.join(contents[:5])}{' 等' if len(contents) > 5 else ''}）" if contents else "")
                 )
-                # 种子没了，对应的 hash 映射也没用了，顺手清掉，别让 seedmeta 无限长大
+                # 种子没了，对应的 hash 映射也没用了，顺手清掉，别让 seedmeta 无限长大；
+                # 按三种大小写形态一起删：只按原值精确匹配会漏掉大小写不同的那批，
+                # 那些行留下来就成了永远对不上的废记录（还会被当成「qB 未收录」长期留驻）。
                 try:
-                    SeedMeta.delete().where(SeedMeta.hash.in_(all_targets)).execute()
+                    SeedMeta.delete().where(SeedMeta.hash.in_(hash_variants(all_targets))).execute()
                 except Exception as e:  # noqa: BLE001
                     logger.warning(f"清理种子 hash 映射失败: {e}")
                 return True
