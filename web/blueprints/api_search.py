@@ -771,6 +771,42 @@ def _score_name(name: str, tokens: list) -> int:
     return sum(1 for t in tokens if t in low)
 
 
+# 判定「这一页结果是不是同一部作品」时忽略的虚词/结构词，免得所有标题都算成同一部
+_LEAD_STOP = {
+    "the", "a", "an", "of", "and", "or", "in", "on", "to", "for", "with", "at", "by",
+    "part", "vol", "season", "movie", "film", "collection", "trilogy", "series",
+}
+
+
+def _lead_word(name: str) -> str:
+    """标题里的「第一个实词」，当作片名标识（Dune Part Two -> dune）。"""
+    for word in re.findall(r"[A-Za-z][A-Za-z0-9']+", str(name or "")):
+        low = word.lower().strip("'")
+        if len(low) >= 2 and low not in _LEAD_STOP:
+            return low
+    return ""
+
+
+def _same_work_ratio(names: list) -> float:
+    """一批标题里最高频「片名首词」的占比，用来判断站点是不是真的按关键词命中了。
+
+    站内搜索命中后返回的标题往往是外文原名：用中文关键词「沙丘」去搜，天空/憨憨/我堡
+    回来的 40 条全是 `Dune ...`，标题里一个汉字都没有。以前按「标题必须含关键词 token」
+    硬过滤，这种站全部被判成 0 条——用户看到的是「天空 0 条」，其实站点已经给了他 40 条
+    正确的候选。而真正忽略关键词、直接回「最新发布」的站（TTG/观众实测），首词是散的
+    （占比 0.07~0.10），不会被这条判据误放行。
+    """
+    leads = [_lead_word(n) for n in (names or [])]
+    leads = [x for x in leads if x]
+    if len(leads) < 5:
+        return 0.0
+    counter = {}
+    for x in leads:
+        counter[x] = counter.get(x, 0) + 1
+    return max(counter.values()) / float(len(leads))
+
+
+
 def _to_int(value, default: int = 0) -> int:
     """做种数可能是 int、也可能带千分位的字符串，排序时不能因为一条脏数据整页 500。"""
     if isinstance(value, bool):
@@ -885,6 +921,54 @@ def _search_one_site(key: str, site, keywords: list) -> dict:
     return payload
 
 
+def _apply_relevance(sp: dict, tokens: list, strict: bool, keywords: list) -> int:
+    """把某站的原始结果按相关性裁剪+排序，回填 results/count，返回留下的条数。
+
+    规则（和用户实际看到的效果一一对应）：
+    1. 标题/副标题含关键词 token 的留下，命中数用于排序；
+    2. 切不出 token（关键词太短）时不做过滤——站点已经按关键词搜过；
+    3. 整个站点 0 命中、但返回的这一页明显集中在同一部作品（首词占比 ≥ 0.6）时，
+       认为站点是按关键词命中的、只是标题用了外文原名，保留该作品的条目；
+    4. 既 0 命中又不集中（站点忽略关键词、回的是最新发布列表）时清空，并写一句 note。
+    """
+    raw_items = sp.get("results") or []
+    sp["raw_count"] = len(raw_items)
+    same_work = strict and _same_work_ratio([str(i.get("name") or "") for i in raw_items]) >= 0.6
+    alias_lead = ""
+    if same_work:
+        leads = {}
+        for it in raw_items:
+            w = _lead_word(str(it.get("name") or ""))
+            if w:
+                leads[w] = leads.get(w, 0) + 1
+        alias_lead = max(leads, key=leads.get) if leads else ""
+    kept = []
+    for item in raw_items:
+        subtitle = str(item.get("subtitle") or "")
+        # 副标题里常写中文片名/别名，纳入匹配能把「英文主标题 + 中文副标题」这类行救回来
+        score = _score_name(f"{item.get('name') or ''} {subtitle}", tokens)
+        item["match"] = score
+        item.update(_sub_flags(str(item.get("name") or ""), subtitle, str(item.get("tags") or "")))
+        item.update(_media_tags(str(item.get("name") or ""), subtitle))
+        item["promo"] = _promo_bucket(str(item.get("promotion") or ""))
+        # 外文原名命中的站：只留同一部作品的那些行（同页常混着几颗别的片子）
+        alias_ok = same_work and _lead_word(str(item.get("name") or "")) == alias_lead
+        if score > 0 or not strict or alias_ok:
+            kept.append(item)
+    if same_work:
+        sp["alias_match"] = True
+        sp["alias_lead"] = alias_lead
+    elif strict and raw_items and not kept:
+        # 站点回了满页、但这一页跟关键词毫无关系（实测 TTG/观众：默认回最新发布），
+        # 把这句写进结果里，界面上「0 条」才有解释，不至于让人以为站点坏了
+        sp["note"] = "站点返回的是最新发布列表，没有匹配该关键词的种子"
+        logger.info(f"[{sp.get('name')}] 站内搜索 {keywords} 未命中，返回的整页都是无关条目")
+    kept.sort(key=lambda x: (-x["match"], -_to_int(x.get("seeders"))))
+    sp["results"] = kept
+    sp["count"] = len(kept)
+    return len(kept)
+
+
 @api_search_bp.route("/api/search/resources", methods=["GET"])
 @login_required
 def search_resources():
@@ -928,25 +1012,7 @@ def search_resources():
     total = 0
     strict = bool(tokens)
     for sp in site_payloads:
-        raw_items = sp.get("results") or []
-        sp["raw_count"] = len(raw_items)
-        kept = []
-        for item in raw_items:
-            subtitle = str(item.get("subtitle") or "")
-            # 副标题里常写中文片名/别名，纳入匹配能把「英文主标题 + 中文副标题」这类行救回来
-            score = _score_name(f"{item.get('name') or ''} {subtitle}", tokens)
-            item["match"] = score
-            item.update(_sub_flags(str(item.get("name") or ""), subtitle,
-                                   str(item.get("tags") or "")))
-            item.update(_media_tags(str(item.get("name") or ""), subtitle))
-            item["promo"] = _promo_bucket(str(item.get("promotion") or ""))
-            # 关键词太短切不出 token 时不做命中过滤：站点已经按关键词搜过了
-            if score > 0 or not strict:
-                kept.append(item)
-        kept.sort(key=lambda x: (-x["match"], -_to_int(x.get("seeders"))))
-        sp["results"] = kept
-        sp["count"] = len(kept)
-        total += len(kept)
+        total += _apply_relevance(sp, tokens, strict, keywords)
     site_payloads.sort(key=lambda x: (-x.get("count", 0), str(x.get("name"))))
 
     data = {"keywords": keywords, "sites": site_payloads, "total": total}
