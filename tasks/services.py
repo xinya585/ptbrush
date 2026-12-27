@@ -2248,75 +2248,87 @@ class QBTorrentService():
         # 不能拿全局白名单去判——站点配了「2X 也下」的话，全局没勾 2X 会把刚加进来的种误删。
         site_promos: Dict[str, list] = {}
         site_allow_all: Dict[str, bool] = {}
-        for qb in self._qbs:
-            try:
-                torrents = qb.torrents
-            except Exception as e:  # noqa: BLE001
-                # 一台下载器连不上不该让整条规则（甚至整轮刷流）跟着停：只跳过这一台
-                logger.warning(f"读取下载器种子失败，促销复核跳过该下载器: {e}")
-                continue
-            for torrent in torrents:
-                if torrent.completed:
-                    continue
-                # 保护名单：连「促销失效」也不删，用户明确标了要留
-                if self._is_protected(torrent, keep):
-                    continue
-                site = site_map.get(str(getattr(torrent, "site", "") or ""))
-                if site is None or not getattr(torrent, "torrent_id", None):
-                    continue
-                if site.name not in site_promos:
-                    promos = self._promo_allowed_of(site)
-                    site_promos[site.name] = promos
-                    site_allow_all[site.name] = "all" in promos
-                allowed_site = site_promos[site.name]
-                if not allowed_site and not allow_all:
-                    # 该站没有可用白名单：判不了「是否仍免费」，按不动处理
-                    continue
-                keep_this_site = allow_all or site_allow_all[site.name]
-                client = clients.get(site.name)
-                if client is None:
-                    try:
-                        client = TorrentFetch(site, promotions=None, exclude_hr=False, min_free_hours=0)
-                    except Exception as e:  # noqa: BLE001
-                        logger.warning(f"[{site.name}] 建站点客户端失败，跳过促销复核: {e}")
-                        client = False
-                    clients[site.name] = client
-                if client is False or not hasattr(client, "promotion_of_torrent"):
-                    continue
+        try:
+            for qb in self._qbs:
                 try:
-                    promo = client.promotion_of_torrent(torrent.torrent_id)
+                    torrents = qb.torrents
                 except Exception as e:  # noqa: BLE001
-                    logger.warning(f"[{site.name}] 促销复核异常: {e}")
+                    # 一台下载器连不上不该让整条规则（甚至整轮刷流）跟着停：只跳过这一台
+                    logger.warning(f"读取下载器种子失败，促销复核跳过该下载器: {e}")
                     continue
-                if promo is None:
-                    # 详情页没取到（网络/解析问题），不下结论，避免误删
-                    continue
-                # 当日「免费/计费」分桶只认促销本身是不是免费（free / free_2x）。
-                # 以前这里传的是「命中白名单 / 允许任意促销」，等于把 promotions 当免费判定：
-                # 勾了 2X、半价或「不限制」的站，计费下载会被记进「今日免费下载」，
-                # 仪表盘的免费/计费两个数一起失真。白名单只管「能不能下」，不管「收不收费」。
-                self._set_day_promo(
-                    torrent.hash, torrent.site,
-                    _promo_is_free(promo),
-                    int(getattr(torrent, "dl_total_size", 0) or 0),
-                )
-                if keep_this_site or promo in allowed_site:
-                    continue
-                # 其余情况（none / half_down / 2x 等）都视为不再免费
-                logger.info(
-                    f"站点已不再免费（当前促销: {promo}），删除种子止损: {torrent.name}")
-                try:
-                    qb.reannounce([torrent.hash])
-                    if not qb.delete_torrents([torrent.hash]):
-                        logger.warning(f"删除非免费种子未成功（下载器返回失败），下一轮重试: {torrent.name}")
+                for torrent in torrents:
+                    if torrent.completed:
                         continue
-                    self._record_deletion(
-                        torrent, "促销已经结束，再下要计入下载量", rule="促销失效",
-                        detail=f"详情页当前促销：{promo}",
+                    # 保护名单：连「促销失效」也不删，用户明确标了要留
+                    if self._is_protected(torrent, keep):
+                        continue
+                    site = site_map.get(str(getattr(torrent, "site", "") or ""))
+                    if site is None or not getattr(torrent, "torrent_id", None):
+                        continue
+                    if site.name not in site_promos:
+                        promos = self._promo_allowed_of(site)
+                        site_promos[site.name] = promos
+                        site_allow_all[site.name] = "all" in promos
+                    allowed_site = site_promos[site.name]
+                    if not allowed_site and not allow_all:
+                        # 该站没有可用白名单：判不了「是否仍免费」，按不动处理
+                        continue
+                    keep_this_site = allow_all or site_allow_all[site.name]
+                    client = clients.get(site.name)
+                    if client is None:
+                        try:
+                            client = TorrentFetch(site, promotions=None, exclude_hr=False, min_free_hours=0)
+                        except Exception as e:  # noqa: BLE001
+                            logger.warning(f"[{site.name}] 建站点客户端失败，跳过促销复核: {e}")
+                            client = False
+                        clients[site.name] = client
+                    if client is False or not hasattr(client, "promotion_of_torrent"):
+                        continue
+                    try:
+                        promo = client.promotion_of_torrent(torrent.torrent_id)
+                    except Exception as e:  # noqa: BLE001
+                        logger.warning(f"[{site.name}] 促销复核异常: {e}")
+                        continue
+                    if promo is None:
+                        # 详情页没取到（网络/解析问题），不下结论，避免误删
+                        continue
+                    # 当日「免费/计费」分桶只认促销本身是不是免费（free / free_2x）。
+                    # 以前这里传的是「命中白名单 / 允许任意促销」，等于把 promotions 当免费判定：
+                    # 勾了 2X、半价或「不限制」的站，计费下载会被记进「今日免费下载」，
+                    # 仪表盘的免费/计费两个数一起失真。白名单只管「能不能下」，不管「收不收费」。
+                    self._set_day_promo(
+                        torrent.hash, torrent.site,
+                        _promo_is_free(promo),
+                        int(getattr(torrent, "dl_total_size", 0) or 0),
                     )
-                    count += 1
-                except Exception as e:  # noqa: BLE001
-                    logger.warning(f"删除非免费种子失败: {e}")
+                    if keep_this_site or promo in allowed_site:
+                        continue
+                    # 其余情况（none / half_down / 2x 等）都视为不再免费
+                    logger.info(
+                        f"站点已不再免费（当前促销: {promo}），删除种子止损: {torrent.name}")
+                    try:
+                        qb.reannounce([torrent.hash])
+                        if not qb.delete_torrents([torrent.hash]):
+                            logger.warning(f"删除非免费种子未成功（下载器返回失败），下一轮重试: {torrent.name}")
+                            continue
+                        self._record_deletion(
+                            torrent, "促销已经结束，再下要计入下载量", rule="促销失效",
+                            detail=f"详情页当前促销：{promo}",
+                        )
+                        count += 1
+                    except Exception as e:  # noqa: BLE001
+                        logger.warning(f"删除非免费种子失败: {e}")
+        finally:
+            # 每站一个 TorrentFetch，里面挂着 requests.Session：本轮用完必须关掉。
+            # 以前这里直接 return count，会话靠 GC 收，同时开着的连接和站点流控状态都留在内存里，
+            # 10 分钟一轮的检查任务跑久了就是一路漏。
+            for _cli in clients.values():
+                if not _cli:
+                    continue
+                try:
+                    _cli.close()
+                except Exception:  # noqa: BLE001
+                    pass
         if count:
             logger.info(f"促销复核完成，本轮因「不再免费」删除 {count} 个种子")
         return count
@@ -2356,6 +2368,7 @@ class QBTorrentService():
             _HR_VERIFY_CACHE[key] = (now_ts, "unsupported")
             return "unsupported"
 
+        client = None
         try:
             client = TorrentFetch(site, promotions=None, exclude_hr=False, min_free_hours=0)
             reader = getattr(getattr(client, "_spider", None), "_detail_status", None)
@@ -2367,6 +2380,14 @@ class QBTorrentService():
         except Exception as e:  # noqa: BLE001
             logger.warning(f"H&R 复核失败（{key[0]}.{key[1]}）：{e}")
             return "failed"
+        finally:
+            # 适配器里挂着一个 requests.Session（连接池），不关就等于每次复核漏一个会话；
+            # 这条规则每轮最多核 3 颗、10 分钟一轮，跑一天就是几百个没关的会话。
+            if client is not None:
+                try:
+                    client.close()
+                except Exception:  # noqa: BLE001
+                    pass
         if not detail:
             return "failed"
 
@@ -2670,11 +2691,28 @@ class QBTorrentService():
                     break
                 still -= size
                 deferred += 1
+        # 删后到底回没回到上限以下，要按真实数字说：以前只要没撞到每轮上限就写
+        # 「删后已回到上限以下」，可池子里可能有一大批没做满保种时长的种子被时长优先挡住，
+        # 把这些合格的种子全删完仍然超上限——那时日志一边说「已回到上限以下」、
+        # 一边又说「另有 N 颗还没做满时长保留」，两句自相矛盾，用户会以为容量已经回落，
+        # 其实下一轮也不会再删（可删的都删完了），盘一直超着。
+        after = total - freed
+        if after <= limit_bytes:
+            tail = f"，删后回到 {after / 1024 ** 3:.2f} GiB，已在上限以下"
+        elif blocked:
+            tail = (
+                f"，删完仍超出 {after / 1024 ** 3:.2f} GiB：剩下 {blocked} 颗都没做满保种时长 "
+                f"{seed_time_h:g} 小时（时长优先，等它们做满后自然进回收队列）"
+            )
+        else:
+            tail = (
+                f"，删完仍超出 {after / 1024 ** 3:.2f} GiB（池子里已经没有可删的种子，"
+                f"可放宽「保种总量」上限或调小「做种时长」）"
+            )
         logger.info(
             f"保种总量 {total / 1024 ** 3:.2f} GiB 超过上限 {limit_gb:g} GiB，"
             f"本轮按做种时长从长到短删 {len(picked)} 颗（约 {freed / 1024 ** 3:.2f} GiB）"
-            + (f"，撞到每轮上限，下一轮预计再删 {deferred} 颗" if capped else "，删后已回到上限以下")
-            + (f"（另有 {blocked} 颗还没做满保种时长 {seed_time_h:g} 小时，保留）" if blocked else "")
+            + (f"，撞到每轮上限，下一轮预计再删 {deferred} 颗" if capped else tail)
         )
 
         # 按下载器分组批量删：同一台只汇报一次、只发一次删除请求
@@ -2709,6 +2747,11 @@ class QBTorrentService():
                 )
 
         summary = f"保种总量删种完成，本次共删除 {deleted} 个种子"
+        if total - freed > limit_bytes and not capped:
+            summary += (
+                f"（删后总量仍约 {(total - freed) / 1024 ** 3:.2f} GiB，"
+                f"高于上限 {limit_gb:g} GiB：可删的这批已经删完，剩下的要等它们做满保种时长）"
+            )
         if deferred:
             summary += f"（受每轮上限限制，下一轮预计再删 {deferred} 颗）"
         if deferred_fail:
