@@ -457,13 +457,28 @@ class MTeamSpider(BaseSiteSpider):
 
     def download_torrent_content(self, torrent_link:str)->Optional[bytes]:
         """
-        获取种子内容
+        获取种子内容。
+
+        失败一律返回 None，不往外抛：`add_brush_torrent` 是逐个种子调它的，
+        这里抛异常会连带把整轮刷流打断（连诊断报告和通知都写不出来）。
+        `fetch` 自己重试用尽后是 raise 而不是返回 None，所以必须在这里兜住；
+        返回非 JSON 才说明拿到的是真种子，JSON 一律当错误页处理。
         """
-        torrent_download_res = self.fetch(torrent_link, verify=False)
         try:
-            text = torrent_download_res.text
-            json.loads(text)
-            logger.error(f"mt download torrent link error:{text} link:{torrent_link}")
+            torrent_download_res = self.fetch(torrent_link, verify=False)
+        except Exception as e:  # noqa: BLE001
+            logger.error(f"[{self.site_name}] 下载种子失败：{e}（link:{torrent_link}）")
             return None
-        except:
-            return torrent_download_res.content
+        if torrent_download_res is None:
+            logger.error(f"[{self.site_name}] 下载种子没有响应（link:{torrent_link}）")
+            return None
+        try:
+            json.loads(torrent_download_res.text or "")
+        except Exception:  # noqa: BLE001  非 JSON = 真的种子内容
+            content = torrent_download_res.content
+            if not content:
+                logger.error(f"[{self.site_name}] 下载种子拿到空内容（link:{torrent_link}）")
+                return None
+            return content
+        logger.error(f"mt download torrent link error:{torrent_download_res.text} link:{torrent_link}")
+        return None

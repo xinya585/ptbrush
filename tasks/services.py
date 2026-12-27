@@ -4258,6 +4258,13 @@ class BrushService():
                     logger.error(f"下载种子内容失败，跳过种子{torrent.name}")
                     self._record_failure(torrent.site, torrent.id, "下载种子内容失败")
                     continue
+            except Exception as e:  # noqa: BLE001
+                # 适配器抛异常（取链失败、站点详情页解析炸了、下载种子时 fetch 重试用尽……）
+                # 只影响这一颗：这里以前只有 finally，异常会一路冒到 _brush_once，
+                # 整轮刷流直接中断——连诊断报告和通知都不写，界面上看起来像「刷流停了」。
+                logger.error(f"处理种子异常，跳过这一颗: {torrent.name}（{torrent.site}）-> {e}")
+                self._record_failure(torrent.site, torrent.id, f"处理种子异常：{e}")
+                continue
             finally:
                 torrent_fetch.close()
             # 站点绑定哪个下载器就推给哪个；没绑定就用主下载器
