@@ -2589,6 +2589,10 @@ class QBTorrentService():
         - 与「做种时长 / 分享率」并存：那两条按「做够了没有」删，属于到期回收；这里按
           「盘上堆太多」删，属于容量回收。同一个检查周期里先跑条件删种，这条看到的是
           删完之后的总量，不会把同一颗种子重复算两次。
+        - 时长优先：还没做满「做种时长」的种子不进候选。它们还背着站点的做种义务，按容量
+          回收等于把到期回收那条路绕过去；它们照旧计入总量（确实占着盘），所以总量超限、
+          池子里全是没做满时长的种子时这一轮一颗都不删、也不加种，等它们做满时长后自然
+          进回收队列。`seed_time` 填 0 表示没有时长义务，不受此限。
         - 与 `site_quota` 不冲突：site_quota 管「加种闸门」（该站占用超了就不再抓种/加种），
           这条管「已经在保种的存量」；加种侧也会在读到这里超限时本轮不加种，避免边加边删。
         - 与保护名单 / 手动暂停 / H&R：这些种子既不计入总量、也不会被这条删掉（见 seeding_pool）。
@@ -2621,7 +2625,21 @@ class QBTorrentService():
             logger.info(f"保种总量 {total / 1024 ** 3:.2f} GiB，未超过上限 {limit_gb:g} GiB，跳过")
             return 0
 
+        # 时长优先：没做满「做种时长」的种子不进候选。它们仍然计入总量（确实占着盘），
+        # 只是不可删——否则盘一满就把才做种两小时的种子连文件删掉，把到期回收那条路绕过。
+        try:
+            seed_time_h = float(getattr(cfg, "seed_time", 0) or 0)
+        except (TypeError, ValueError):
+            seed_time_h = 0.0
+        need_seconds = int(seed_time_h * 3600) if seed_time_h > 0 else 0
+        eligible = [
+            item for item in seeding
+            if need_seconds <= 0 or int(getattr(item[0], "seeding_time", 0) or 0) >= need_seconds
+        ]
+        blocked = len(seeding) - len(eligible)
+
         # 最早的先走：seeding_time 越大 = 完成做种越早
+        seeding = eligible
         seeding.sort(key=lambda item: int(getattr(item[0], "seeding_time", 0) or 0), reverse=True)
         try:
             cap = int(getattr(cfg, "condition_delete_max_per_round", 20) or 0)
@@ -2640,6 +2658,12 @@ class QBTorrentService():
             picked.append((t, qb, size))
             freed += size
         if not picked:
+            if blocked:
+                logger.info(
+                    f"保种总量 {total / 1024 ** 3:.2f} GiB 超过上限 {limit_gb:g} GiB，"
+                    f"但其余 {blocked} 颗都还没做满保种时长 {seed_time_h:g} 小时，"
+                    f"本轮不删（时长优先）"
+                )
             return 0
         # 「还有几颗要删」只在被每轮上限截住时才存在：正常删到上限以下就是收工，
         # 剩下那些种子本来就该留着（以前把整池剩余都算成「留到下一轮」，日志会
@@ -2656,6 +2680,7 @@ class QBTorrentService():
             f"保种总量 {total / 1024 ** 3:.2f} GiB 超过上限 {limit_gb:g} GiB，"
             f"本轮按做种时长从长到短删 {len(picked)} 颗（约 {freed / 1024 ** 3:.2f} GiB）"
             + (f"，撞到每轮上限，下一轮预计再删 {deferred} 颗" if capped else "，删后已回到上限以下")
+            + (f"（另有 {blocked} 颗还没做满保种时长 {seed_time_h:g} 小时，保留）" if blocked else "")
         )
 
         # 按下载器分组批量删：同一台只汇报一次、只发一次删除请求
@@ -4946,7 +4971,8 @@ class BrushService():
                 if seeding_bytes >= volume_limit_gb * 1024 ** 3:
                     msg = (
                         f"保种总量 {seeding_gb:.1f} GiB 已达到上限 {volume_limit_gb:g} GiB，"
-                        f"本轮没有加种（等删种把存量降回上限以下）"
+                        f"本轮没有加种（等删种把存量降回上限以下；还没做满保种时长的种子不会被删，"
+                        f"要等它们做满）"
                     )
                     logger.info(msg)
                     self.last_stats = {"candidates": 0, "filtered": 0, "added": 0, "reasons": {}}
