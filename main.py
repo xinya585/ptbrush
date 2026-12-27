@@ -25,6 +25,11 @@ _cli.add_argument("--autostart", choices=["on", "off"], default=None, help="开�
 _cli.add_argument("--console", action="store_true", help="显示控制台窗口（默认隐藏，仅 Windows）")
 _cli.add_argument("--version", action="store_true", help="打印版本号后退出")
 _cli.add_argument("--check-update", action="store_true", help="打开检查更新窗口（Windows 桌面版），查完即退出")
+_cli.add_argument(
+    "--reset-password",
+    action="store_true",
+    help="清空 Web 登录密码并解除登录失败锁定（忘记密码时用），执行后退出",
+)
 ARGS, _ = _cli.parse_known_args()
 
 from paths import data_dir, hide_portable_internal, is_frozen, set_data_dir
@@ -270,6 +275,15 @@ def notify_job_error(event) -> None:
         logger.debug(f"发送任务异常通知失败（忽略）: {e}")
 
 def main():
+    # 忘记密码 / 被失败锁定卡住：清空 Web 登录密码并解除锁定，执行完就退出。
+    # 放在最前面：不需要数据库、不需要托盘、不需要打开任何界面。
+    if ARGS.reset_password:
+        from web.auth import reset_web_password
+
+        ok, message = reset_web_password()
+        print(message)
+        sys.exit(0 if ok else 1)
+
     # 便携版：把 _internal 藏起来，用户翻目录时不至于误删一堆运行库
     if hide_portable_internal():
         logger.info("已把 _internal 设为隐藏")

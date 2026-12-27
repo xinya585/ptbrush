@@ -422,7 +422,22 @@ def _save_history_locked(rows: List[dict]) -> None:
     _save_history(rows)
 
 
-def _record(msg: NotifyMessage, results: List[dict], skipped: str = "") -> None:
+def _merge_key_of(msg: NotifyMessage) -> str:
+    """同一条通知的「身份」：同一 msg 被补发多次时共用一个历史行。
+
+    用 event + at（入队时刻）+ title 生成：补发是拿同一个 NotifyMessage 重发，
+    三个值都不变；不同事件、不同标题、不同时刻都必然不同，不会误合并。
+    """
+    return "%s|%.3f|%s" % (str(msg.event or ""), float(msg.at or 0), str(msg.title or ""))
+
+
+def _record(msg: NotifyMessage, results: List[dict], skipped: str = "", merge_key: str = "") -> None:
+    """落一条发送历史。
+
+    merge_key 非空且已有同一行的记录时**原地更新**那一行（时间 / 结果 / 尝试次数），
+    而不是再插一条：否则「先失败记 ✗、补发成功记 ✓」会在页面上留下同一事件的两行，
+    用户会以为真的发了两条。首次失败到补发成功之间只有一行，最终状态就是那一行。
+    """
     global _HISTORY
     _load_history()  # 首次调用要先把磁盘上的历史读进内存，后面都基于内存那份改
     item = {
@@ -439,9 +454,30 @@ def _record(msg: NotifyMessage, results: List[dict], skipped: str = "") -> None:
     }
     if skipped:
         item["skipped"] = skipped
+    if merge_key:
+        item["merge_key"] = merge_key
     with _LOCK:
         # 一律基于「此刻内存里的最新列表」插入，不能拿锁外读到的旧快照覆盖
-        _HISTORY = ([item] + list(_HISTORY or []))[:HISTORY_LIMIT]
+        rows = list(_HISTORY or [])
+        if merge_key:
+            for idx, old in enumerate(rows):
+                if old.get("merge_key") != merge_key:
+                    continue
+                merged = dict(old)
+                merged["time"] = item["time"]
+                merged["channels"] = results
+                # 记录一共发了几轮（首轮 1，每补发一次 +1），页面上标「第 N 轮」
+                merged["attempts"] = int(old.get("attempts") or 1) + 1
+                if skipped:
+                    merged["skipped"] = skipped
+                else:
+                    merged.pop("skipped", None)
+                rows[idx] = merged
+                _HISTORY = rows[:HISTORY_LIMIT]
+                _save_history_locked(list(_HISTORY))
+                return
+        item["attempts"] = 1
+        _HISTORY = ([item] + rows)[:HISTORY_LIMIT]
         _save_history_locked(list(_HISTORY))
 
 
@@ -900,7 +936,8 @@ def _dispatch(cfg: NotifyConfig, proxy: Optional[dict], msg: NotifyMessage) -> T
                 f"通知已达每小时上限 {cfg.max_per_hour} 条，本条丢弃：{msg.title}"
                 f"（可在顶部「系统」菜单 → 通知页里调大上限）"
             )
-            _record(msg, [], skipped=f"超过每小时上限 {cfg.max_per_hour} 条，未发送")
+            _record(msg, [], skipped=f"超过每小时上限 {cfg.max_per_hour} 条，未发送",
+                    merge_key=_merge_key_of(msg))
             return False, False
         logger.warning(
             f"通知已达每小时上限 {cfg.max_per_hour} 条，但属于必送提醒（故障 / 每日汇总），照发：{msg.title}")
@@ -919,7 +956,7 @@ def _dispatch(cfg: NotifyConfig, proxy: Optional[dict], msg: NotifyMessage) -> T
         f"通知已处理：{msg.title} → "
         + "、".join(f"{r['name']}{'✓' if r['ok'] else '✗'}" for r in results)
     )
-    _record(msg, results)
+    _record(msg, results, merge_key=_merge_key_of(msg))
     if sent:
         _count_sent()
     if not sent and results:

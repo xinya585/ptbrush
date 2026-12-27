@@ -418,6 +418,9 @@ export default defineComponent({
                                 <span v-if="failDetail(row)" class="notify-fail-detail">
                                     {{ failDetail(row) }}
                                 </span>
+                                <span v-if="row.attempts > 1" style="color:#909399;font-size:12px;">
+                                    （补发后共 {{ row.attempts }} 轮）
+                                </span>
                             </span>
                         </template>
                     </el-table-column>
