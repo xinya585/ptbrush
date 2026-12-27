@@ -417,7 +417,7 @@ export default defineComponent({
                 // 保种总量已达上限：不是出错，是主动不加种，等删种把存量降下来
                 tone = 'warn';
                 head = r.message || '保种总量已达上限，本轮没有加种';
-                tail = '删种把保种总量降回上限以下后自动恢复';
+                tail = '等这些种子做满保种时长、删种把总量降回上限以下后自动恢复';
             } else if (added > 0) {
                 head = '本轮新增 ' + added + ' 个种子';
             } else {

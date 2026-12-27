@@ -623,7 +623,9 @@ def _seed_time_preview(old_dict, new_dict):
 
     只在「新值 > 0 且比旧值小」时算：这时候下一次删种检查就会开始清，
     页面上得让人知道会删多少、以及每轮最多删多少。
-    统计口径和删种一致：qB 分类内的种子、扣掉保护名单、按做种时长比较。
+    统计口径和条件删种一致：扣掉保护名单、逐颗走 `_delete_reason` 判，只数「做种时长」
+    这条命中的——H&R 种按站点时数单独回收、不受这里改小影响，以前把它一起数进去，
+    提示里的颗数会比实际删的多。H&R 名单读不到就不报数字。
     下载器读不到就返回 None（不挡保存，也不编数字）。
     """
     try:
@@ -641,14 +643,20 @@ def _seed_time_preview(old_dict, new_dict):
 
         svc = QBTorrentService()
         keep = svc._keep_tokens()
-        limit_seconds = new_t * 3600
+        # H&R 名单读不到就不报数字：这批种子留还是删取决于站点时数，拿本地标记硬数会把
+        # 「会被保留的」也算进命中数。（只读库，不联网。）
+        hr_keys = svc._hr_keys_or_skip("保种时间预览")
+        if hr_keys is None:
+            return None
         hit = 0
         for qb in svc._qbs:
             try:
                 for t in qb.torrents:
                     if svc._is_protected(t, keep):
                         continue
-                    if int(getattr(t, "seeding_time", 0) or 0) >= limit_seconds:
+                    key = (str(getattr(t, "site", "") or ""), str(getattr(t, "torrent_id", "") or ""))
+                    reason = svc._delete_reason(t, key in hr_keys, float(hr_keys.get(key, 0) or 0))
+                    if reason and reason.startswith("做种"):
                         hit += 1
             except Exception as e:  # noqa: BLE001
                 logger.warning(f"统计保种时间命中数失败：{e}")
