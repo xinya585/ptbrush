@@ -5059,41 +5059,6 @@ class BrushService():
                 )
                 return 0
 
-    def _seed_volume_gate(self, cleaner, volume_limit_gb: float):
-        """保种总量闸：返回 (result, message, snapshot)。
-
-        - result 为空字符串 = 放行，继续往下判断下载位 / 速率等闸门；
-        - `seed_volume_full` = 存量已到上限，等删种降下来；
-        - `seed_pool_unknown` = 有下载器读不到、总量算不全。这时**不能按「没超限」放行**：
-          放行等于在总量未知的情况下继续往盘里堆种子，最后靠删种或磁盘满兜底。
-          宁可这一轮不加，等下载器恢复。
-        snapshot 是给诊断卡用的「已用 / 上限」，读不到池子时为 None。
-        """
-        pool = cleaner.seeding_pool()
-        if pool is None:
-            return "", "", None
-        _items, seeding_bytes = pool
-        seeding_gb = seeding_bytes / 1024 ** 3
-        snapshot = {
-            "seed_volume_gb": round(seeding_gb, 1),
-            "seed_volume_limit_gb": round(volume_limit_gb, 1),
-        }
-        if getattr(cleaner, "_pool_partial", False):
-            return (
-                "seed_pool_unknown",
-                f"保种总量统计不完整（有下载器读不到，只统计到 {seeding_gb:.1f} GiB / "
-                f"上限 {volume_limit_gb:g} GiB），本轮不加种",
-                snapshot,
-            )
-        if seeding_bytes >= volume_limit_gb * 1024 ** 3:
-            return (
-                "seed_volume_full",
-                f"保种总量 {seeding_gb:.1f} GiB 已达到上限 {volume_limit_gb:g} GiB，"
-                f"本轮没有加种（等删种把存量降回上限以下；还没做满保种时长的种子不会被删，"
-                f"要等它们做满）",
-                snapshot,
-            )
-        return "", "", snapshot
 
         # 检查当前刷流任务个数, 同时计算出还需要添加的刷流任务数
         uncompleted_count, waiting_count, slow_count = self._downloading_breakdown()
@@ -5199,6 +5164,43 @@ class BrushService():
             **self._judge_payload(),
         )
         return added
+
+
+    def _seed_volume_gate(self, cleaner, volume_limit_gb: float):
+        """保种总量闸：返回 (result, message, snapshot)。
+
+        - result 为空字符串 = 放行，继续往下判断下载位 / 速率等闸门；
+        - `seed_volume_full` = 存量已到上限，等删种降下来；
+        - `seed_pool_unknown` = 有下载器读不到、总量算不全。这时**不能按「没超限」放行**：
+          放行等于在总量未知的情况下继续往盘里堆种子，最后靠删种或磁盘满兜底。
+          宁可这一轮不加，等下载器恢复。
+        snapshot 是给诊断卡用的「已用 / 上限」，读不到池子时为 None。
+        """
+        pool = cleaner.seeding_pool()
+        if pool is None:
+            return "", "", None
+        _items, seeding_bytes = pool
+        seeding_gb = seeding_bytes / 1024 ** 3
+        snapshot = {
+            "seed_volume_gb": round(seeding_gb, 1),
+            "seed_volume_limit_gb": round(volume_limit_gb, 1),
+        }
+        if getattr(cleaner, "_pool_partial", False):
+            return (
+                "seed_pool_unknown",
+                f"保种总量统计不完整（有下载器读不到，只统计到 {seeding_gb:.1f} GiB / "
+                f"上限 {volume_limit_gb:g} GiB），本轮不加种",
+                snapshot,
+            )
+        if seeding_bytes >= volume_limit_gb * 1024 ** 3:
+            return (
+                "seed_volume_full",
+                f"保种总量 {seeding_gb:.1f} GiB 已达到上限 {volume_limit_gb:g} GiB，"
+                f"本轮没有加种（等删种把存量降回上限以下；还没做满保种时长的种子不会被删，"
+                f"要等它们做满）",
+                snapshot,
+            )
+        return "", "", snapshot
 
 
 # 单独的 VACUUM 任务：原本每分钟在 clean_long_time_no_activate 里执行，
