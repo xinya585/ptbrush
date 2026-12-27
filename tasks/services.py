@@ -2771,15 +2771,17 @@ class QBTorrentService():
         # 其实下一轮也不会再删（可删的都删完了），盘一直超着。
         after = total - freed
         if after <= limit_bytes:
-            tail = f"，删后回到 {after / 1024 ** 3:.2f} GiB，已在上限以下"
+            # 这里只是「打算删」的预告：真正腾出多少要看删除执行结果，所以只说到「预计回到」，
+            # 不要在这里断言「已在上限以下」——删失败时那句就是假话。
+            tail = f"，删后预计回到 {after / 1024 ** 3:.2f} GiB"
         elif blocked:
             tail = (
-                f"，删完仍超出 {after / 1024 ** 3:.2f} GiB：剩下 {blocked} 颗都没做满保种时长 "
+                f"，删完预计仍超出 {after / 1024 ** 3:.2f} GiB：剩下 {blocked} 颗都没做满保种时长 "
                 f"{seed_time_h:g} 小时（时长优先，等它们做满后自然进回收队列）"
             )
         else:
             tail = (
-                f"，删完仍超出 {after / 1024 ** 3:.2f} GiB（池子里已经没有可删的种子，"
+                f"，删完预计仍超出 {after / 1024 ** 3:.2f} GiB（池子里已经没有可删的种子，"
                 f"可放宽「保种总量」上限或调小「做种时长」）"
             )
         logger.info(
@@ -2797,19 +2799,27 @@ class QBTorrentService():
 
         deleted = 0
         deferred_fail = 0
-        for qb, torrents, _bytes_ in by_qb.values():
+        # 删除失败的这批体积没有真的腾出来：`freed` 是挑选阶段的「打算删」，
+        # 若直接拿它算「删后总量」，日志会宣称已经回到上限以下，而盘上其实还堆着。
+        failed_bytes = 0
+        for qb, torrents, qb_bytes in by_qb.values():
             hashes = [t.hash for t in torrents if t.hash]
             if not hashes:
+                # 全都没有 hash（qB 拉不到指纹）：这批没法删，体积同样要算回未腾出
+                deferred_fail += len(torrents)
+                failed_bytes += qb_bytes
                 continue
             try:
                 # 和其它删种分支一致：删前先汇报一次，让站点尽快记下这一轮做种数据
                 qb.reannounce(hashes)
                 if not qb.delete_torrents(hashes):
                     deferred_fail += len(hashes)
+                    failed_bytes += qb_bytes
                     continue
             except Exception as e:  # noqa: BLE001
                 logger.warning(f"保种总量删种执行失败（下一轮重试）: {e}")
                 deferred_fail += len(hashes)
+                failed_bytes += qb_bytes
                 continue
             deleted += len(hashes)
             for t in torrents:
@@ -2819,16 +2829,23 @@ class QBTorrentService():
                     rule="保种总量",
                 )
 
+        after_real = total - freed + failed_bytes
         summary = f"保种总量删种完成，本次共删除 {deleted} 个种子"
-        if total - freed > limit_bytes and not capped:
+        if after_real > limit_bytes and not capped:
             summary += (
-                f"（删后总量仍约 {(total - freed) / 1024 ** 3:.2f} GiB，"
+                f"（删后总量仍约 {after_real / 1024 ** 3:.2f} GiB，"
                 f"高于上限 {limit_gb:g} GiB：可删的这批已经删完，剩下的要等它们做满保种时长）"
             )
+        elif after_real <= limit_bytes:
+            # 真实剩余（已扣掉没删掉的那部分）确实回到上限以下，才可以这样说
+            summary += f"（删后回到 {after_real / 1024 ** 3:.2f} GiB，已在上限以下）"
         if deferred:
             summary += f"（受每轮上限限制，下一轮预计再删 {deferred} 颗）"
         if deferred_fail:
-            summary += f"（{deferred_fail} 颗删除失败，下一轮重试）"
+            summary += (
+                f"（{deferred_fail} 颗删除失败、约 {failed_bytes / 1024 ** 3:.2f} GiB 仍占着盘，"
+                f"下一轮重试）"
+            )
         logger.info(summary)
         return deleted
 
