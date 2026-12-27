@@ -1,7 +1,7 @@
 """自动更新接口。
 
   GET  /api/update/status    当前状态（是否已有新版本、是否已下载）
-  POST /api/update/check     立刻并发拉三个节点的版本清单，自动挑最快的
+  POST /api/update/check     立刻并发拉两个节点的版本清单，采纳版本号最新的那份
   POST /api/update/download  按用户选的下载节点下载并校验（失败自动换节点）
   POST /api/update/apply     启动替换脚本并退出程序（仅 Windows 便携版）
   GET  /api/update/nodes     两个下载节点 + 可选的连通性探测

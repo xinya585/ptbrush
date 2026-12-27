@@ -6,7 +6,8 @@
 可用环境变量 PTBRUSH_UPDATE_URL 指向自己的清单地址。
 
 多节点：
-- 最新版本清单两个节点（CF / 海外）并发拉，谁先返回有效 JSON 用谁；
+- 最新版本清单两个节点（CF / 海外）并发拉，采纳**版本号最新**的那份（同版本才比谁先返回）：
+  两个节点更新有先后，先返回的可能是还没刷新的旧清单，按「先返回」采纳会漏掉新版本；
 - 安装包按用户在「系统设置」里选的下载节点下载，失败自动换下一个节点重试。
 """
 
@@ -293,11 +294,45 @@ def state() -> Dict[str, Any]:
         return dict(_state)
 
 
+def _pick_manifest(rows: list) -> Optional[Dict[str, Any]]:
+    """从多个节点的探测结果里挑一份清单：版本号高的优先，同版本再取先返回的那份。
+
+    以前这里是「取最先返回的有效清单」。两个节点的更新有先后（Cloudflare 那边
+    走 CDN 缓存，VPS 上是直读文件），发版窗口期里先返回的往往是还没刷新的旧清单：
+
+        检查更新 → 采纳 cf 的 1.4.16（120ms） → 报「已是最新」
+                  其实 ov 上已经有 1.4.17（300ms）
+
+    用户看到的就是「发版了但软件说没新版本」，只能反复点、重启、清缓存。
+    清单内容一样时按返回速度挑，仍是原来那套（近的那个节点）。
+    """
+    best: Optional[Dict[str, Any]] = None
+    for row in rows or []:
+        if not row.get("data"):
+            continue
+        if best is None:
+            best = row
+            continue
+        newest = _version_tuple(row["data"].get("version"))
+        known = _version_tuple(best["data"].get("version"))
+        if newest > known:
+            best = row
+        elif newest == known and (row.get("elapsed") or 0.0) < (best.get("elapsed") or 0.0):
+            best = row
+    return best
+
+
 def _probe_manifest(node: str, url: str, timeout: int) -> Dict[str, Any]:
     """拉一个节点的清单，返回 {node, url, elapsed, data} 或 {node, url, error}。"""
     started = time.time()
     try:
-        resp = requests.get(url, timeout=timeout, headers={"Cache-Control": "no-cache"})
+        resp = requests.get(
+            url,
+            timeout=timeout,
+            # no-cache / Pragma 一起发：直接缓存源（CDN、反代）多数认后者，
+            # 只发一个的话很容易拿到上次发版前的清单。
+            headers={"Cache-Control": "no-cache", "Pragma": "no-cache"},
+        )
         resp.raise_for_status()
         data = resp.json()
         if not isinstance(data, dict) or not data.get("version"):
@@ -313,7 +348,7 @@ def _probe_manifest(node: str, url: str, timeout: int) -> Dict[str, Any]:
 
 
 def check(timeout: int = 10) -> Dict[str, Any]:
-    """并发拉两个节点的清单，取最快返回的有效那份，刷新状态。
+    """并发拉两个节点的清单，采纳版本号最新的那份（同版本取先返回的），刷新状态。
 
     网络失败不抛异常，状态里记 error；单个节点挂掉不影响另外两个。
     """
@@ -329,6 +364,21 @@ def check(timeout: int = 10) -> Dict[str, Any]:
         if r.get("error"):
             logger.warning(f"清单节点 {NODES.get(r['node'], {}).get('label', r['node'])} 不可用（{r['url']}）：{r['error']}")
 
+    if ok_rows:
+        # 两个节点报的版本可能不一样（发版有先后），日志里把各自版本打全，
+        # 下次再出现「说没新版本」时一眼能看出是哪个节点还没刷新。
+        seen = []
+        for r in results:
+            label = NODES.get(r["node"], {}).get("label", r["node"])
+            if r.get("data"):
+                seen.append("%s=%s(%sms)" % (
+                    label, r["data"].get("version"),
+                    round((r.get("elapsed") or 0) * 1000),
+                ))
+            else:
+                seen.append("%s=失败" % label)
+        logger.info("版本清单探测：" + "，".join(seen))
+
     if not ok_rows:
         with _lock:
             _state["error"] = "两个节点都没拿到版本清单"
@@ -336,7 +386,13 @@ def check(timeout: int = 10) -> Dict[str, Any]:
             _state["manifest_source"] = None
         return state()
 
-    best = min(ok_rows, key=lambda r: r["elapsed"])
+    best = _pick_manifest(ok_rows)
+    if best is None:  # 理论上不会发生（ok_rows 非空），兜底不留 AttributeError
+        with _lock:
+            _state["error"] = "版本清单内容为空"
+            _state["checked_at"] = time.time()
+            _state["manifest_source"] = None
+        return state()
     data = best["data"]
     key = platform_key()
     platform = (data.get("platforms") or {}).get(key) or {}
@@ -370,6 +426,18 @@ def check(timeout: int = 10) -> Dict[str, Any]:
                 "error": None,
                 "manifest_source": best["node"],
                 "manifest_latency": round(best["elapsed"] * 1000),
+                # 每个节点这次报了什么版本：发版有先后时，界面上能看出
+                # 「另一个节点还是旧清单」，不用去翻日志。
+                "manifest_nodes": [
+                    {
+                        "node": r["node"],
+                        "label": NODES.get(r["node"], {}).get("label", r["node"]),
+                        "version": (r.get("data") or {}).get("version"),
+                        "latency": round(r["elapsed"] * 1000) if r.get("elapsed") else None,
+                        "error": r.get("error"),
+                    }
+                    for r in results
+                ],
                 "node": selected_node(),
             }
         )
