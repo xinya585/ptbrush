@@ -1140,7 +1140,17 @@ def brush_run():
     from tasks.services import BrushService, QBTorrentService
 
     try:
-        added = BrushService().brush()
+        svc = BrushService()
+        added = svc.brush()
+        if getattr(svc, "skipped_running", False):
+            # 定时任务那一轮还没跑完：这一轮压根没执行，别报「本轮未加种」，
+            # 更不能顺手把删种检查也跑一遍（用户以为这只是「没加到种」）。
+            return jsonify({
+                "ok": False,
+                "skipped": True,
+                "added": 0,
+                "message": "上一轮刷流还在进行中（定时任务或刚点过一次），本次已跳过，避免重复加种；稍等几分钟再试",
+            })
     except Exception as e:
         logger.exception(f"手动刷流失败: {e}")
         return jsonify({"message": f"刷流失败：{e}"}), 500

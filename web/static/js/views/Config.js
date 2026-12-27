@@ -408,6 +408,11 @@ export default defineComponent({
             running.value = true;
             try {
                 const res = await api.post('/api/brush/run', {});
+                // 撞上定时任务那一轮没跑完：后端什么都没执行，别报「已运行一轮」。
+                if (res && res.skipped) {
+                    ElMessage.info((res && res.message) || '上一轮刷流还在进行中，本次已跳过');
+                    return;
+                }
                 const added = Number((res && res.added) || 0);
                 const chk = (res && res.check) || {};
                 // 手点这一轮会把「免费到期 / 无上传超时」和下面六条规则一起跑掉，

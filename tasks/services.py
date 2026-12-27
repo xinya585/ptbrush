@@ -3584,6 +3584,8 @@ class BrushService():
         self._qb = self._qbs[0] if self._qbs else None
         # 本轮刷流的诊断数据：候选数 / 被拒原因 / 实际加种数
         self.last_stats: Dict[str, object] = {"candidates": 0, "filtered": 0, "added": 0, "reasons": {}}
+        # 「这一轮根本没跑（上一轮还在进行中）」的标记，给手动触发接口回真实原因
+        self.skipped_running = False
 
     def _qb_for_site(self, site_config):
         """按站点绑定的别名取下载器；没绑定或别名失效时退回主下载器。"""
@@ -5024,9 +5026,13 @@ class BrushService():
 
         不加锁时两轮会各自读同一份候选池、把同一颗种子往下载器里加两次，
         下载器那边虽然会按 hash 去重，但日志、加种计数、站点请求量都会被重复记账。
+        「不是跑完了、是被跳过」这件事记在 self.skipped_running 上：
+        手动触发那条接口要据此告诉用户真实原因，而不是报一句「本轮未加种」。
         """
+        self.skipped_running = False
         if not _BRUSH_LOCK.acquire(blocking=False):
             logger.info("上一轮刷流还在进行中（手动触发或定时任务），本次跳过，避免重复加种")
+            self.skipped_running = True
             return 0
         try:
             return self._brush_once()
