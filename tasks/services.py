@@ -22,6 +22,8 @@ from urllib.parse import urlsplit
 from paths import data_dir
 
 # 未完成、但不该占「下载位」的状态：等待（没有速度）/ 排队 / 暂停
+# 注意 pausedDL/stoppedDL 同时出现在下面 USER_PAUSED_STATES 里：它们「不占下载位」是对的，
+# 但**不是**「卡在等待下不动」——低速删种会先把暂停态排除掉，别让它被当等待删掉。
 _IDLE_DOWNLOAD_STATES = {"stalledDL", "queuedDL", "pausedDL", "stoppedDL"}
 
 # 低速计时：{hash: 首次低于阈值的秒级时间戳}。
@@ -197,6 +199,12 @@ TRACKER_ERROR_STATUS = (4, 5)
 # pausedUP（手动暂停）与 stoppedUP（已停）不算：用户暂停就是在说「这颗留着」，
 # 把它计入总量会让规则拿别的种子去补偿，等于变相删掉用户想留的种。
 SEEDING_STATES = ("uploading", "stalledUP", "queuedUP", "checkingUP", "forcedUP")
+
+# 用户主动暂停/停止的种子。qB 里这两种状态速度恒为 0，低速类规则（低速下载/低速上传）
+# 如果照速度判，会把「用户想留着所以先停下」的种子当成「没速度、没价值」删掉，而删种
+# 是连已下载文件一起删的。暂停属于用户意图，和「等待/排队」不是一回事——保种总量也不把
+# pausedUP/stoppedUP 计入（见上面 SEEDING_STATES 的注释，同一套口径）。
+USER_PAUSED_STATES = ("pausedDL", "pausedUP", "stoppedDL", "stoppedUP")
 
 
 
@@ -1563,7 +1571,8 @@ class QBTorrentService():
 
         两类都算「下不动」：
         - 速度低于 slow_delete_speed（MiB/s）并持续 N 分钟；
-        - 一直卡在等待/排队/暂停状态（界面显示「等待」）持续 N 分钟还没动起来。
+        - 一直卡在等待/排队状态（界面显示「等待」）持续 N 分钟还没动起来
+          （用户手动暂停/停止的不算：那是「先别下」，不是「下不动」）。
         填 0 分钟或阈值填 0 都表示关闭。H&R 种子跳过（删了要挨站点处罚）。
         """
         try:
@@ -1613,6 +1622,12 @@ class QBTorrentService():
                 if self._is_protected(torrent, keep):
                     continue
                 state = (getattr(torrent, "state", "") or "")
+                if state in USER_PAUSED_STATES:
+                    # 用户手动暂停/停止：不是「下不动」，是「先别下」。照速度判会把它当等待态
+                    # 到点删掉（连文件一起删）。清计时，用户恢复后重新起算。
+                    _SLOW_SINCE.pop(torrent.hash, None)
+                    _WAITING_SINCE.pop(torrent.hash, None)
+                    continue
                 if state in _IDLE_DOWNLOAD_STATES:
                     # 等待中：速度本来就是 0，单独按「卡在等待多久」判断
                     since = _WAITING_SINCE.setdefault(torrent.hash, now)
@@ -1678,6 +1693,8 @@ class QBTorrentService():
         只有 0.0x MiB/s，留着纯占坑。
 
         - H&R 种子跳过（删了要挨站点处罚，由它自己的做种时长规则回收）；
+        - 用户手动暂停/停止的种子跳过：暂停状态下上传速度必然是 0，照速度判会把它删掉，
+          恢复做种后重新计时；
         - 独立开关 slow_up_delete_enabled：关着就完全不判（阈值/分钟只是草稿），
           打开后还要求阈值和分钟都 > 0，双保险；
         - 计时从上传掉到阈值以下那一刻起算，中途回升就清零。
@@ -1725,6 +1742,11 @@ class QBTorrentService():
                     continue
                 alive.add(torrent.hash)
                 if self._is_protected(torrent, keep):
+                    continue
+                if (getattr(torrent, "state", "") or "") in USER_PAUSED_STATES:
+                    # 用户手动暂停/停止的做种：上传速度必然是 0，照速度判等于「一暂停就等着
+                    # 窗口到点被删」。抬头是用户意图，清计时，恢复做种后重新起算。
+                    _SLOW_UP_SINCE.pop(torrent.hash, None)
                     continue
                 upspeed_mbps = (getattr(torrent, "upspeed", 0) or 0) / 1024 / 1024
                 if upspeed_mbps >= threshold_mbps:
@@ -1965,6 +1987,8 @@ class QBTorrentService():
         常态，一开「无上传超时」就会把带 H&R 的种连文件删掉，站点直接记一次 H&R 处罚。
         其它自动删种规则（低速下载/低速上传/黑车慢车/免费到期/添加超时/条件删种）全都
         跳过 H&R，这里补齐，口径统一成「H&R 只走它自己的做种时长」。
+        用户手动暂停/停止的种子也跳过：暂停状态下上传速度恒为 0，那是「先停一下」，
+        不是「没人拉」，照 0 上传判会把用户想留的种连文件删掉。
         """
         try:
             max_no_activate_time = int(getattr(self._config.brush, "max_no_activate_time", 0) or 0)
@@ -2068,6 +2092,10 @@ class QBTorrentService():
             if (str(torrent.site or ""), str(torrent.torrent_id or "")) in hr_keys:
                 # H&R 种子只按做种时长回收（同一个坑：删了就挨站点处罚）
                 logger.info(f"无上传但带 H&R 标记，保留继续做种: {torrent.name}")
+                continue
+            if (getattr(target_qb_torrent, "state", "") or "") in USER_PAUSED_STATES:
+                # 用户手动暂停/停止的做种：上传速度恒为 0，不是「没人拉」而是「先停一下」。
+                # 采样记录保留（恢复做种后照常按窗口统计），这里只是不拿它判超时删种。
                 continue
             if self._is_protected(target_qb_torrent, keep):
                 # 保护名单里的种子不做「无上传」回收，保种目录要留着
@@ -2893,7 +2921,8 @@ class QBTorrentService():
         - 黑车：下载 ≥ black_car_dl_speed 且上传 < black_car_up_speed
         - 慢车：下载 < slow_car_dl_speed 且上传 < slow_car_up_speed
         只判未下载完成的种子（下完的种上传低交给「低速上传持续就删」）。
-        H&R 种子和保护名单跳过；不在删种时间窗时整轮不动。
+        H&R 种子、保护名单、用户手动暂停/停止的种子跳过（暂停时两侧速度都是 0，
+        照阈值判会稳定命中「慢车」）；不在删种时间窗时整轮不动。
         """
         cfg = self._config.brush
         black_dl = float(getattr(cfg, "black_car_dl_speed", 5.0) or 0)
@@ -2955,6 +2984,11 @@ class QBTorrentService():
                     continue
                 alive.add(torrent.hash)
                 if self._is_protected(torrent, keep):
+                    continue
+                if (getattr(torrent, "state", "") or "") in USER_PAUSED_STATES:
+                    # 用户手动暂停/停止的下载种：dlspeed/upspeed 都是 0，照阈值判会稳定命中
+                    # 「慢车」，窗口到点连文件删掉。暂停是用户意图，清计时跳过。
+                    _CAR_SINCE.pop(torrent.hash, None)
                     continue
                 dl = (getattr(torrent, "dlspeed", 0) or 0) / 1024 / 1024
                 up = (getattr(torrent, "upspeed", 0) or 0) / 1024 / 1024
