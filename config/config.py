@@ -822,6 +822,10 @@ class BrushConfig(BaseModel):
     # 0 = 不限制（老行为）。约束做种时长、分享率、保种总量这三条（后两条各自独立计额度），
     # 止损类规则（免费到期、促销失效、黑车慢车、低速、添加超时）不受影响，否则会白烧下载量。
     condition_delete_max_per_round: int = Field(default=20, ge=0, le=500)
+    # 掉线下载器忽略时长（小时，0 = 不忽略）：只影响「保种总量」统计。多下载器时只要有一台
+    # 读不到，总量就算不全，加种会被暂停（宁可少加，不在总量未知时堆种子）。某台长期掉线会
+    # 一直卡着，填上时长后：连续读不到满这么多小时就先不计入它，它一读得到立刻重新计入。
+    seed_pool_offline_ignore_hours: float = Field(default=0, ge=0, le=720)
 
     # 已移除的四个「哑参数」：seed_size（累计上传 N GB 删）、download_time（下载耗时超 N 小时删）、
     # seed_avgspeed（平均上传低于 N 删）、delete_size_range（动态保种体积）。它们只存在于配置与接口里，

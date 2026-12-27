@@ -2728,6 +2728,46 @@ class QBTorrentService():
         logger.info(summary)
         return deleted
 
+    # ------------------------------------------------- 掉线下载器的持久记录
+    @staticmethod
+    def _offline_state_path() -> Path:
+        return data_dir() / "qb_offline_state.json"
+
+    def _read_offline_state(self) -> Dict[str, float]:
+        """{下载器地址: 第一次读不到的时间戳}，用于「掉线满 N 小时就先不计入」。
+
+        落盘而不是只放内存：进程重启后掉线时长要接着算，否则每重启一次就重新计时，
+        配了 6 小时的用户永远等不到忽略生效。
+        """
+        try:
+            raw = json.loads(self._offline_state_path().read_text(encoding="utf-8"))
+            if isinstance(raw, dict):
+                out: Dict[str, float] = {}
+                for key, value in raw.items():
+                    try:
+                        stamp = float(value or 0)
+                    except (TypeError, ValueError):
+                        continue
+                    if stamp > 0:
+                        out[str(key)] = stamp
+                return out
+        except Exception:  # noqa: BLE001
+            pass
+        return {}
+
+    def _write_offline_state(self, state: Dict[str, float]) -> None:
+        path = self._offline_state_path()
+        tmp = path.with_suffix(".json.tmp")
+        try:
+            tmp.write_text(json.dumps(state, ensure_ascii=False, indent=2), encoding="utf-8")
+            os.replace(tmp, path)
+        except Exception as e:  # noqa: BLE001
+            logger.debug(f"写下载器掉线状态失败（不影响统计，下次再写）: {e}")
+            try:
+                tmp.unlink(missing_ok=True)
+            except OSError:
+                pass
+
     def seeding_pool(
         self,
         hr_keys: Optional[Dict[tuple, float]] = None,
@@ -2752,13 +2792,44 @@ class QBTorrentService():
         items: List[tuple] = []
         total = 0
         self._pool_partial = False
+        self._pool_ignored = []
+        # 掉线下载器忽略时长：0 = 一台读不到就算总量不完整（默认，最保守）
+        try:
+            ignore_hours = float(
+                getattr(getattr(self._config, "brush", None), "seed_pool_offline_ignore_hours", 0) or 0
+            )
+        except (TypeError, ValueError):
+            ignore_hours = 0.0
+        offline = self._read_offline_state()
+        offline_changed = False
+        now_ts = time.time()
         for qb in self._qbs:
+            key = str(getattr(qb, "qb_url", "") or "")
             try:
                 torrents = qb.torrents
             except Exception as e:  # noqa: BLE001
+                since = float(offline.get(key) or 0) if key else 0.0
+                if key and since <= 0:
+                    # 第一次读不到：从此刻开始计时（重启后从状态文件里读回来，不重新计时）
+                    since = now_ts
+                    offline[key] = since
+                    offline_changed = True
+                hours = (now_ts - since) / 3600 if since > 0 else 0.0
+                if ignore_hours > 0 and since > 0 and hours >= ignore_hours:
+                    # 掉线够久：先不计入它，别让一台长期关机的机器把加种一直卡住
+                    self._pool_ignored.append({"url": key, "hours": round(hours, 1)})
+                    logger.warning(
+                        f"下载器 {key} 已连续 {hours:.1f} 小时读不到，超过「掉线下载器忽略时长」"
+                        f"{ignore_hours:g} 小时，保种总量统计先不计入它: {e}"
+                    )
+                    continue
                 logger.warning(f"统计保种总量时读取下载器失败，该下载器未计入（总量不完整）: {e}")
                 self._pool_partial = True
                 continue
+            if key and key in offline:
+                # 读得到了：立刻清掉掉线起点，重新计入
+                offline.pop(key, None)
+                offline_changed = True
             for t in torrents:
                 if not getattr(t, "completed", False):
                     continue
@@ -2773,6 +2844,8 @@ class QBTorrentService():
                     continue
                 items.append((t, qb, size))
                 total += size
+        if offline_changed:
+            self._write_offline_state(offline)
         return items, total
 
     @single_flight("clean_by_car_rules")

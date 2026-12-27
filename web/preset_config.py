@@ -85,6 +85,7 @@ MERGED_KEYS: Dict[str, Tuple[str, ...]] = {
 # 所以分享文件（含广场）一律剔除，本机快照照存。
 PERSONAL_ONLY_GROUPS: List[Tuple[str, str]] = [
     ("condition_delete_max_per_round", "每轮最多删种"),
+    ("seed_pool_offline_ignore_hours", "掉线下载器忽略时长"),
     ("delete_window", "删种时间窗"),
     ("work_time", "工作时间"),
     ("include", "包含关键词"),
@@ -129,7 +130,8 @@ _NUMBER_KEYS = {
     "black_car_minutes", "slow_car_minutes", "slow_up_delete_minutes",
     "reannounce_minutes",
     # 只在「我的套餐」里出现的数值项
-    "condition_delete_max_per_round", "fail_backoff_minutes",
+    "condition_delete_max_per_round", "seed_pool_offline_ignore_hours",
+    "fail_backoff_minutes",
     "download_cycle",
 }
 _SPEED_KEYS = {
@@ -376,6 +378,7 @@ def _current_raw(config: PTBrushConfig) -> Dict[str, Any]:
         "reannounce_minutes": int(b.reannounce_minutes or 0),
         # 只在「我的套餐」里存的纯刷流规则项（对外分享白名单不含这些）
         "condition_delete_max_per_round": int(b.condition_delete_max_per_round or 0),
+        "seed_pool_offline_ignore_hours": float(b.seed_pool_offline_ignore_hours or 0),
         "delete_window": str(b.delete_window or ""),
         "work_time": str(b.work_time or ""),
         "include": str(b.include or ""),

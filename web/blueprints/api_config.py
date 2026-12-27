@@ -75,6 +75,10 @@ def _serialize_brush(brush, sites=None) -> dict:
         "seed_ratio": getattr(brush, "seed_ratio", 1),
         # 保种总量上限（GiB，0 = 关闭）：达到后按做种时长从长到短删最早的
         "seed_volume_gb": float(getattr(brush, "seed_volume_gb", 0) or 0),
+        # 掉线下载器忽略时长（小时，0 = 不忽略）：只影响保种总量的统计口径
+        "seed_pool_offline_ignore_hours": float(
+            getattr(brush, "seed_pool_offline_ignore_hours", 0) or 0
+        ),
         "condition_delete_max_per_round": int(getattr(brush, "condition_delete_max_per_round", 20) or 0),
         "include": getattr(brush, "include", "") or "",
         "exclude": getattr(brush, "exclude", "") or "",
@@ -259,6 +263,9 @@ def _payload_to_toml_dict(payload: ConfigPayload) -> dict:
         "hr_seed_time": b.hr_seed_time,
         "seed_ratio": b.seed_ratio,
         "seed_volume_gb": float(getattr(b, "seed_volume_gb", 0) or 0),
+        "seed_pool_offline_ignore_hours": float(
+            getattr(b, "seed_pool_offline_ignore_hours", 0) or 0
+        ),
         "condition_delete_max_per_round": int(b.condition_delete_max_per_round or 0),
         "include": (b.include or "").strip(),
         "exclude": (b.exclude or "").strip(),

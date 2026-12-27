@@ -41,6 +41,8 @@ function emptyForm() {
             seed_ratio: 1,
             // 保种总量上限（GiB）：正在做种的种子合计体积达到它就按做种最早删，0 = 关闭
             seed_volume_gb: 0,
+            // 掉线下载器忽略时长（小时）：0 = 不算全就不加种
+            seed_pool_offline_ignore_hours: 0,
             // 条件删种每轮上限：改小保种时间时把整批删除摊成多轮，0 = 不限制
             condition_delete_max_per_round: 20,
             include: '',
@@ -123,6 +125,7 @@ function stripPayload(form) {
             hr_seed_time: Number(form.brush.hr_seed_time) || 0,
             seed_ratio: Number(form.brush.seed_ratio) || 0,
             seed_volume_gb: Number(form.brush.seed_volume_gb) || 0,
+            seed_pool_offline_ignore_hours: Number(form.brush.seed_pool_offline_ignore_hours) || 0,
             condition_delete_max_per_round: Number(form.brush.condition_delete_max_per_round) || 0,
             include: (form.brush.include || '').trim(),
             exclude: (form.brush.exclude || '').trim(),
@@ -811,6 +814,18 @@ export default defineComponent({
                                     只算正在做种的种子：<b>保护名单</b>里的、手动暂停的、H&amp;R 还没做满的都既不计入、也不会被这条删掉，所以它们再多也不会逼着去删别的种。
                                     「做种时长」优先级更高：还没做满做种时长的种子<b>计入总量但不删</b>——它们还背着站点的做种义务，按容量回收掉等于把到期回收绕过去。所以总量超限、池子里又全是没做满时长的种子时，这一轮一颗都不删、加种也照旧暂停，等它们做满时长后自然进入回收队列。想按容量自由回收，把上面的「做种时长」填 0。
                                     和「站点体积配额」是两回事：配额超了是<b>不再加种</b>，这里超了是<b>删掉已经在保种的</b>；本项达成时加种也会暂停，避免刚加进来又马上按最早的删掉。
+                                </div>
+                            </el-form-item>
+                            <el-form-item label="掉线下载器忽略时长">
+                                <div class="cfg-inline">
+                                    <el-input-number
+                                        v-model="form.brush.seed_pool_offline_ignore_hours"
+                                        :min="0" :max="720" :step="1" :precision="1"
+                                        controls-position="right" class="cfg-num" />
+                                    <span class="cfg-unit">小时</span>
+                                </div>
+                                <div class="field-help">
+                                    只和上面的「保种总量」有关。多下载器时，<b>只要有一台读不到</b>，总量就算不全，加种会暂停（日志和仪表盘都会说明原因）——某台机器长期关着，加种就可能一直停着。填 0（默认）表示不忽略，维持「算不全就不加种」；填 6 这类数字表示某台<b>连续</b>读不到满 6 小时后，统计保种总量时先不计入它、加种恢复；它一读得到就立刻重新计入，不用重启。这条只放宽加种，不影响删种：删种只按读得到的部分算，少算只会少删，不会误删。
                                 </div>
                             </el-form-item>
                             <el-form-item label="每轮最多删几颗">
