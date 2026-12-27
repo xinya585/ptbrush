@@ -321,6 +321,11 @@ class TorrentFetch:
         """
         return bool(getattr(self._spider, "rss_round_ok", True))
 
+    @property
+    def rss_empty_reason(self) -> str:
+        """本轮 RSS 为什么没算有效（Atom 源 / 有条目但一条都没产出），给日志与仪表盘用。"""
+        return str(getattr(self._spider, "rss_empty_reason", "") or "")
+
     def set_skip_detail_ids(self, ids) -> None:
         """告诉适配器哪些种子已经刷过，不必再读详情页（只为省站点请求量）。"""
         try:

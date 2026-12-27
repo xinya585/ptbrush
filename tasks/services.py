@@ -935,9 +935,12 @@ class PtTorrentService():
                 self._write_rss_round(site, site_ids)
             else:
                 site_rows[-1]["skipped"] = "RSS 被限流或没取到列表，保留上一轮条目"
+                reason = str(getattr(torrent_fetcher, "rss_empty_reason", "") or "").strip()
+                site_rows[-1]["rss_note"] = reason
                 logger.warning(
-                    f"站点{site.name} 本轮 RSS 没取到有效列表（限流/解析失败），"
-                    f"保留上一轮 {len(_load_rss_round().get(str(site.name), {}).get('ids') or [])} 条不覆盖"
+                    f"站点{site.name} 本轮 RSS 没取到有效列表（限流/解析失败"
+                    + (f"：{reason}" if reason else "")
+                    + f"），保留上一轮 {len(_load_rss_round().get(str(site.name), {}).get('ids') or [])} 条不覆盖"
                 )
         logger.info(f"抓取PT站点种子完成，本轮共抓取到{count}个种子")
         # 记下各站本次抓取时间（单站周期要用），并更新「上次成功抓种」时间（休眠闸门要用）。
@@ -969,7 +972,12 @@ class PtTorrentService():
                 problems.append(f"{name}：{str(row.get('error') or '抓取失败')[:100]}")
                 hard += 1
             elif str(row.get("skipped") or "").startswith("RSS"):
-                problems.append(f"{name}：RSS 没取到有效列表（限流或解析失败），已保留上一轮条目")
+                note = str(row.get("rss_note") or "").strip()
+                problems.append(
+                    f"{name}：RSS 没取到有效列表"
+                    + (f"（{note[:80]}）" if note else "（限流或解析失败）")
+                    + "，已保留上一轮条目"
+                )
         if not problems:
             return
         try:

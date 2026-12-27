@@ -121,6 +121,10 @@ class RssSpider(BaseSiteSpider):
         # 只有真的拉到并解析成功至少一份 RSS，才允许调用方覆盖轮次记录；
         # 全部请求/解析失败时保持 False，避免「一次网络抖动」把上一轮候选清空。
         self.rss_round_ok = False
+        # 「拿到了列表但一条都没产出」也要算这一轮无效：以前只要 XML 解析成功就置 True，
+        # 于是体积字段全缺、或者站点给的是 Atom 源时，上层照样拿空结果覆盖上一轮候选，
+        # 仪表盘上只显示「抓取成功 0 个」，日志里一条对应提示都没有，用户无从下手。
+        self.rss_empty_reason = ""
         for url in self.rss_urls:
             logger.info(f"[{self.site_name}] 拉取 RSS：{url}")
             try:
@@ -134,19 +138,45 @@ class RssSpider(BaseSiteSpider):
                 logger.error(f"[{self.site_name}] RSS 解析失败：{e}")
                 continue
 
+            root_tag = root.tag.split("}")[-1].lower()
             items = [node for node in root.iter() if node.tag.split("}")[-1].lower() == "item"]
             logger.info(f"[{self.site_name}] RSS 共 {len(items)} 条")
-            self.rss_round_ok = True
+            if not items and root_tag in ("feed", "rdf"):
+                # Atom / RDF 源没有 <item>：这不是「这一轮没有新种」，是格式不认
+                self.rss_empty_reason = "RSS 源是 Atom/RDF 格式（没有 <item>），只支持 RSS 2.0"
+                logger.warning(f"[{self.site_name}] {self.rss_empty_reason}：{url}")
+                continue
+            stats = {"promo": 0, "size": 0, "title": 0, "id": 0, "error": 0}
+            emitted_here = 0
             for item in items:
                 try:
-                    torrent = self._parse_item(item)
+                    torrent = self._parse_item(item, stats)
                 except Exception as e:  # noqa: BLE001
+                    stats["error"] += 1
                     logger.debug(f"[{self.site_name}] RSS 条目解析失败：{e}")
                     continue
                 if torrent:
+                    emitted_here += 1
                     yield torrent
+            if items and emitted_here == 0:
+                # 全被促销筛掉是正常结果（这一轮没有免费种）；但「体积全缺 / 条目格式全不对 /
+                # 解析全炸」说明抓取链路坏了，不能拿空结果覆盖上一轮候选。
+                broken = stats["size"] or stats["title"] or stats["id"] or stats["error"]
+                if broken:
+                    self.rss_empty_reason = (
+                        f"RSS 有 {len(items)} 条但一条都没产出（缺体积 {stats['size']}、"
+                        f"缺标题 {stats['title']}、缺 id {stats['id']}、解析异常 {stats['error']}）"
+                    )
+                    logger.warning(f"[{self.site_name}] {self.rss_empty_reason}，保留上一轮条目")
+                    continue
+            self.rss_round_ok = True
 
-    def _parse_item(self, item) -> Optional[Torrent]:
+    def _parse_item(self, item, stats: Optional[Dict[str, int]] = None) -> Optional[Torrent]:
+        def _miss(reason: str):
+            if stats is not None:
+                stats[reason] = stats.get(reason, 0) + 1
+            return None
+
         title = strip_tags(self._text(item, "title"))
         link = self._text(item, "link")
         enclosure = ""
@@ -157,20 +187,20 @@ class RssSpider(BaseSiteSpider):
         target = enclosure or link
         m = ID_RE.search(target or "") or ID_RE.search(link or "")
         if not m:
-            return None
+            return _miss("id")
         torrent_id = int(m.group(1))
         if enclosure:
             self._link_cache[str(torrent_id)] = enclosure
 
         if not title:
-            return None
+            return _miss("title")
         promotion = self._promotion_of(title)
         if not self._promotion_allowed(promotion):
-            return None
+            return _miss("promo")
 
         size = self._parse_size(item)
         if size <= 0:
-            return None
+            return _miss("size")
 
         created = self._parse_time(item)
         if promotion in ("free", "free_2x"):

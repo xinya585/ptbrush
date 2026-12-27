@@ -630,6 +630,7 @@ class NexusPhpSpider(BaseSiteSpider):
         # 本轮 RSS 是否真的拿到了列表：限流/解析失败时保持 False，
         # 调用方据此「保留上一轮 RSS 条目」，不要拿空结果把上一轮记录冲掉。
         self.rss_round_ok = False
+        self.rss_empty_reason = ""
         url = self._rss_url_with_rows()
         logger.info(f"[{self.site_name}] RSS 模式：拉取 {url}")
         resp = self.fetch(url)
@@ -646,6 +647,16 @@ class NexusPhpSpider(BaseSiteSpider):
             raise Exception(f"[{self.site_name}] RSS 解析失败：{e}；返回内容片段：{snippet}")
         items = [node for node in root.iter() if node.tag.split("}")[-1].lower() == "item"]
         logger.info(f"[{self.site_name}] RSS 共 {len(items)} 条")
+        if not items and root.tag.split("}")[-1].lower() in ("feed", "rdf"):
+            # Atom/RDF 源没有 <item>：不是「这一轮没有新种」，是格式不认。
+            # 以前这里当「0 条也是一轮有效结果」处理，上层会拿空结果覆盖上一轮候选，
+            # 仪表盘只显示「成功 0 个」，日志里没有任何提示。
+            self.rss_round_ok = False
+            self.rss_empty_reason = "RSS 源是 Atom/RDF 格式（没有 <item>），只支持 RSS 2.0"
+            logger.warning(
+                f"[{self.site_name}] {self.rss_empty_reason}；本轮保留上一轮条目"
+            )
+            return
         # 拿到合法 XML 才算「这一轮 RSS 有效」：0 条也是一轮有效结果，
         # 和限流/解析失败要区分开，前者该覆盖轮次，后者必须保留上一轮。
         self.rss_round_ok = True
@@ -655,7 +666,9 @@ class NexusPhpSpider(BaseSiteSpider):
         skipped_promo = 0
         skipped_known = 0
         detail_failed = 0
+        detail_unusable = 0
         item_errors = 0
+        size_unknown = 0
         skip_ids = getattr(self, "skip_detail_ids", None) or set()
         for item in items:
             if self.rss_max and emitted >= self.rss_max:
@@ -703,6 +716,11 @@ class NexusPhpSpider(BaseSiteSpider):
                         hr_hours = float(status.get("hr_hours") or 0)
                         created = status.get("created") or created
                         free_end = status.get("free_end")
+                        # 详情页「读到了」但连体积都解析不出来（登录页/2FA 拦截页/改版），
+                        # 等于这次核对白做：促销也会被当成 none，条目全被当「非免费」筛掉。
+                        # 单独计数，供结尾判「这一轮到底有没有真的读到内容」。
+                        if int(status.get("size") or 0) <= 0:
+                            detail_unusable += 1
                     else:
                         detail_failed += 1
 
@@ -710,6 +728,7 @@ class NexusPhpSpider(BaseSiteSpider):
                     skipped_promo += 1
                     continue
                 if size <= 0:
+                    size_unknown += 1
                     logger.debug(f"[{self.site_name}] RSS 条目 {torrent_id} 拿不到体积，跳过：{title[:40]}")
                     continue
 
@@ -750,7 +769,26 @@ class NexusPhpSpider(BaseSiteSpider):
             + (f"，已刷过跳过 {skipped_known}" if skipped_known else "")
             + (f"，详情页没取到 {detail_failed}" if detail_failed else "")
             + (f"，条目解析失败 {item_errors}" if item_errors else "")
+            + (f"，体积缺失 {size_unknown}" if size_unknown else "")
+            + (f"，详情页读不出内容 {detail_unusable}" if detail_unusable else "")
         )
+        # 「RSS 有条目、但一条都没产出」里，如果不是「全被促销筛掉（这一轮确实没免费种）」
+        # 也不是「全是已刷过的旧条目」，那多半是抓取链路坏了：Cookie 失效导致详情页拿不到
+        # 体积/促销、站点改了 RSS 字段、条目格式全不对。这种轮次不能算有效——否则上层
+        # 会拿空结果覆盖上一轮候选，该站直接「成功 0 个」且没有任何提示。
+        if items and emitted == 0 and skipped_known < len(items):
+            broken = detail_failed or detail_unusable or size_unknown or item_errors
+            if broken:
+                self.rss_round_ok = False
+                self.rss_empty_reason = (
+                    f"RSS 有 {len(items)} 条但一条都没产出（详情页没取到 {detail_failed}、"
+                    f"详情页读不出内容 {detail_unusable}、体积缺失 {size_unknown}、"
+                    f"解析失败 {item_errors}、促销不符 {skipped_promo}）"
+                )
+                logger.warning(
+                    f"[{self.site_name}] {self.rss_empty_reason}：本轮保留上一轮条目。"
+                    f"若这一项长期非 0，多半是 Cookie 失效或站点改版，请重新复制 Cookie 或检查 RSS 地址"
+                )
 
     def _detail_status(self, torrent_id: int, title: str = "") -> Optional[Dict[str, Any]]:
         """读一次详情页，把这条种子的当前状态整包解析出来（带 10 分钟缓存）。"""
