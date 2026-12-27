@@ -1355,8 +1355,8 @@ export default defineComponent({
                             <span class="sm-stat-v">{{ typeShort(draft) }}</span>
                         </div>
                         <div class="sm-stat">
-                            <span class="sm-stat-k">今日加种</span>
-                            <span class="sm-stat-v">{{ draft.daily_add_limit > 0 ? draft.daily_add_used + ' / ' + draft.daily_add_limit : '不限' }}</span>
+                            <span class="sm-stat-k" title="滚动 24 小时内的加种数（不是自然日 0 点起算），下面的配额也按同一窗口">近 24h 加种</span>
+                            <span class="sm-stat-v">{{ draft.daily_add_used }}{{ draft.daily_add_limit > 0 ? ' / ' + draft.daily_add_limit : '（不限）' }}</span>
                         </div>
                         <div class="sm-stat">
                             <span class="sm-stat-k">体积占用</span>
