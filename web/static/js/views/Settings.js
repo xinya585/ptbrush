@@ -214,7 +214,9 @@ export default defineComponent({
         const nodeSaving = ref(false);
         const nodeProbing = ref(false);
         // 部署形态：windows（便携版，保留节点选择） / linux（原生安装，网页内升级） / docker、source（不显示升级）
-        const deploy = ref('windows');
+        // 初值必须是「未知」而不是 'windows'：以前默认按便携版渲染，docker/linux 部署打开这一页会先
+        // 闪一下「下载与更新节点 / 程序升级」两张卡片再消失；等 /api/version 回来再决定显示哪块。
+        const deploy = ref(null);
         const currentVersion = ref('');
 
         async function loadNodes(probe) {
@@ -297,6 +299,34 @@ export default defineComponent({
             }
         }
 
+        async function upgradeWindows() {
+            // Windows 便携版必须分两步：先把 zip 下下来校验通过（/api/update/download），
+            // 再启动替换脚本并退出进程（/api/update/apply）。下载近百 MB 可能几十秒，
+            // 期间按钮保持 loading，失败时错误信息由后端给出（占用、SHA256 不符等）。
+            upgrading.value = true;
+            try {
+                const dl = await api.post('/api/update/download');
+                const size = dl.size ? `（${(dl.size / 1048576).toFixed(1)} MiB）` : '';
+                try {
+                    await ElMessageBox.confirm(
+                        `安装包 ${upd.value.latest} 已下载并校验通过${size}。接下来会关闭本程序、替换程序目录再自动重启，约 10 秒不可用；data 目录（配置、站点、数据库）会原样保留。现在替换吗？`,
+                        '安装更新',
+                        { type: 'warning', confirmButtonText: '开始替换', cancelButtonText: '稍后' },
+                    );
+                } catch (e) {
+                    ElMessage.info('安装包已保存，稍后点「下载并升级」会直接复用，不会重新下载');
+                    upgrading.value = false;
+                    return;
+                }
+                const res = await api.post('/api/update/apply');
+                ElMessage.success(res.message || '升级脚本已启动，程序即将退出并自动重启');
+                setTimeout(() => location.reload(), 15000);
+            } catch (e) {
+                upgrading.value = false;
+                ElMessage.error(e.message || '升级失败');
+            }
+        }
+
         onMounted(async () => {
             load();
             loadBackup();
@@ -319,7 +349,7 @@ export default defineComponent({
             exportBackup, pickBackup, restartApp,
             nodeForm, nodeRows, nodeSaving, nodeProbing, deploy,
             saveNode, probeNodes,
-            currentVersion, upd, checking, upgrading, updStatus, checkUpdate, upgradeNow,
+            currentVersion, upd, checking, upgrading, updStatus, checkUpdate, upgradeNow, upgradeWindows,
         };
     },
     template: `
@@ -431,7 +461,7 @@ export default defineComponent({
                 </template>
                 <div class="node-block">
                     <div class="node-desc">
-                        检查更新时两个节点并发拉版本清单，自动用最快的那一个；下载安装包按下面选的节点走，失败会自动换下一个节点继续。
+                        检查更新时两个节点并发拉版本清单，按<b>版本号取最新</b>的那份（版本相同时用更快的那一个），所以一个节点还没刷新也不会漏掉新版本；下载安装包按下面选的节点走，失败会自动换下一个节点继续。
                     </div>
                     <div class="node-grid">
                         <div
@@ -460,7 +490,46 @@ export default defineComponent({
                 </div>
             </el-card>
 
-            <el-card v-else-if="deploy === 'linux'" shadow="hover" style="margin-bottom:16px;">
+            <el-card v-if="deploy === 'windows'" shadow="hover" style="margin-bottom:16px;">
+                <template #header>
+                    <div class="card-header-row">
+                        <strong>程序升级</strong>
+                        <span class="upd-badge">Windows 便携版</span>
+                    </div>
+                </template>
+                <div class="node-block">
+                    <div class="node-desc">
+                        可以在网页里直接升级：检查更新 → 下载 zip → 校验 SHA256 → 关掉程序、替换程序目录 → 自动重启。替换前会把 <code>data</code> 目录挪到旁边、替换完再放回，配置、站点和数据库都保留。
+                    </div>
+                    <div class="upd-grid">
+                        <div class="upd-item">
+                            <span class="upd-label">当前版本</span>
+                            <b>v{{ currentVersion || '—' }}</b>
+                        </div>
+                        <div class="upd-item">
+                            <span class="upd-label">最新版本</span>
+                            <b>{{ upd.latest ? 'v' + upd.latest : '未检查' }}</b>
+                        </div>
+                        <div class="upd-item">
+                            <span class="upd-label">状态</span>
+                            <b :class="{ 'upd-new': upd.has_update, 'upd-bad': !!upd.error }">{{ updStatus }}</b>
+                        </div>
+                        <div class="upd-item">
+                            <span class="upd-label">安装包</span>
+                            <b>{{ upd.size ? (upd.size / 1048576).toFixed(1) + ' MiB' : '—' }}</b>
+                        </div>
+                    </div>
+                    <div class="node-save">
+                        <el-button :loading="checking" @click="checkUpdate">检查更新</el-button>
+                        <el-button type="primary" :disabled="!upd.has_update || upgrading" :loading="upgrading" @click="upgradeWindows">下载并升级</el-button>
+                        <span class="node-tip">下载中断可重试，已下好并校验通过的包会直接复用；替换阶段程序会退出约 10 秒。</span>
+                    </div>
+                    <div v-if="upd.error" class="upd-error">{{ upd.error }}</div>
+                    <div v-if="upd.has_update && upd.notes" class="upd-notes">{{ upd.notes }}</div>
+                </div>
+            </el-card>
+
+            <el-card v-if="deploy === 'linux'" shadow="hover" style="margin-bottom:16px;">
                 <template #header>
                     <div class="card-header-row">
                         <strong>程序升级</strong>
