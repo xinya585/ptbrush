@@ -5,7 +5,6 @@
 
 路由：
   GET /api/logs        尾部日志（?lines=300&level=ERROR&q=关键字&file=）
-  GET /api/logs/files  可读的日志文件列表（含滚动出来的历史文件）
 """
 import re
 from datetime import datetime
@@ -195,19 +194,3 @@ def get_logs():
         "level": level if level != "ALL" else "",
         "keyword": keyword,
     })
-
-
-@api_logs_bp.route("/api/logs/files", methods=["GET"])
-@login_required
-def get_log_files():
-    files = []
-    for p in _log_files():
-        try:
-            files.append({
-                "name": p.name,
-                "size": p.stat().st_size,
-                "updated_at": datetime.fromtimestamp(p.stat().st_mtime).strftime("%Y-%m-%d %H:%M"),
-            })
-        except OSError:
-            continue
-    return jsonify({"files": files})

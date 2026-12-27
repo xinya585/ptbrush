@@ -1,4 +1,4 @@
-import { defineComponent, ref, onMounted, onBeforeUnmount, nextTick } from 'vue';
+import { defineComponent, ref, computed, onMounted, onBeforeUnmount, nextTick } from 'vue';
 import { ElMessage } from 'element-plus';
 import { api } from '../api.js';
 
@@ -38,11 +38,17 @@ export default defineComponent({
         const loading = ref(false);
         const rows = ref([]);
         const meta = ref({});
+        // 当前看的日志文件。loguru 每 10MB 轮转一次并留三天，出事之后最想看的
+        // 往往是上一个文件；以前只读最新那份，历史文件在界面上完全够不着。
+        // 后端 /api/logs 的返回里本来就带着 files 列表（旧接口 /api/logs/files 是重复的），
+        // 这里直接用返回值渲染下拉，不多打一次请求。
+        const file = ref('');
         const viewBox = ref(null);
         let timer = null;
 
         const levels = LEVELS;
         const lineOptions = LINE_OPTIONS;
+        const files = computed(() => (meta.value && meta.value.files) || []);
 
         const toolbarStyle = {
             background: '#fff',
@@ -101,9 +107,12 @@ export default defineComponent({
                     level: level.value || '',
                     q: keyword.value || '',
                 });
+                if (file.value) query.set('file', file.value);
                 const res = await api.get(`/api/logs?${query.toString()}`);
                 rows.value = (res && res.rows) || [];
                 meta.value = res || {};
+                // 首次进来或选中的文件已被磁盘清理删掉时，跟到后端实际读的那一份
+                if (res && res.file && res.file !== file.value) file.value = res.file;
                 if (follow) scrollToBottom();
             } catch (e) {
                 ElMessage.error(e.message || '读取日志失败');
@@ -125,7 +134,7 @@ export default defineComponent({
         });
 
         return {
-            lines, level, keyword, auto, loading, rows, meta, viewBox,
+            lines, level, keyword, auto, loading, rows, meta, viewBox, file, files,
             levels, lineOptions, toolbarStyle, logBoxStyle,
             load, levelColor, humanSize,
         };
@@ -147,6 +156,19 @@ export default defineComponent({
 
             <div :style="toolbarStyle">
                 <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+                    <span style="font-size:13px;color:#606266;">日志文件</span>
+                    <el-select v-model="file" style="width:260px;" filterable @change="load(true)">
+                        <el-option
+                            v-for="f in files"
+                            :key="f.name"
+                            :label="f.name"
+                            :value="f.name">
+                            <span style="float:left;">{{ f.name }}</span>
+                            <span style="float:right;color:#909399;font-size:12px;">
+                                {{ humanSize(f.size) }} · {{ f.updated_at }}
+                            </span>
+                        </el-option>
+                    </el-select>
                     <span style="font-size:13px;color:#606266;">显示行数</span>
                     <el-select v-model="lines" style="width:112px;" @change="load(true)">
                         <el-option v-for="n in lineOptions" :key="n" :label="n + ' 条'" :value="n" />
