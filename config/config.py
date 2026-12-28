@@ -438,7 +438,11 @@ def _split_tracker_rule(line: str):
         p for p in line.split()
         if p and not set(p) <= set("".join(TRACKER_MAP_SEPARATORS))
     ]
-    if len(parts) >= 2:
+    # 只认「恰好两段」：一行就是一条规则，左右各一个主机名。
+    # 以前是 >= 2 取前两段，于是顺手写在里面的说明行（"bad line here" 这种）
+    # 会被切成 `bad -> line` 收进规则表，界面上还会多出一条「映射域名在站点管理里
+    # 不存在」的警告，用户根本看不懂这条规则是哪来的。三段以上必然不是规则。
+    if len(parts) == 2:
         return parts[0], parts[1]
     for sep in (":", "："):
         if sep in line:

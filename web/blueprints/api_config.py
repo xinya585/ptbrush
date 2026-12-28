@@ -833,6 +833,7 @@ def update_downloaders():
         # tracker 映射规则：一起提交时随本次保存落盘；不传（None）表示这次不动规则
         rules_text = None
         rules_missing = []
+        rules_ignored = []
         if payload.tracker_map is not None:
             rules_text = str(payload.tracker_map or "").replace("\r\n", "\n").strip("\n")
             try:
@@ -849,6 +850,14 @@ def update_downloaders():
                     for k, v in parsed_rules.items()
                     if (site_domain_of(v) or v) not in known
                 ]
+                # 非空、非 # 注释、却解析不出规则的行。以前这些行是静默丢掉的：
+                # 界面显示「已保存」，实际一条都没生效，用户以为标签映射好了。
+                for raw in rules_text.splitlines():
+                    line = raw.strip()
+                    if not line or line.startswith("#"):
+                        continue
+                    if not parse_tracker_map(line):
+                        rules_ignored.append(line)
             except Exception as e:  # noqa: BLE001
                 logger.warning(f"解析 tracker 映射规则失败: {e}")
 
@@ -876,6 +885,13 @@ def update_downloaders():
                 site_warnings.append(
                     f"站点「{s.get('name') or s.get('domain') or ''}」绑定的下载器「{cur}」已不存在，该站会退回主下载器"
                 )
+        # 有行被忽略时必须说出来，不能只看「已保存」就当规则生效了
+        if rules_ignored:
+            site_warnings.append(
+                f"有 {len(rules_ignored)} 行 tracker 规则没解析出来，已忽略（每行写成「tracker 主机 站点域名」，一行一条）："
+                + "、".join(rules_ignored[:3])
+                + ("…" if len(rules_ignored) > 3 else "")
+            )
         if alias_moves:
             logger.info("下载器别名迁移：" + "、".join(f"{k} → {v}" for k, v in alias_moves.items()))
         for w in site_warnings:
@@ -901,6 +917,9 @@ def update_downloaders():
                 "tracker_map": (cfg_after.tracker_map.rules if cfg_after.tracker_map else "") or "",
                 # 映射域名在站点管理里不存在时，这些规则不会生效，前端提示用户
                 "tracker_map_missing": rules_missing,
+                # 解析不出来被丢掉的行（语法不对/写成了说明文字），前端原样提示
+                "tracker_map_ignored": rules_ignored[:20],
+                "tracker_map_ignored_count": len(rules_ignored),
                 "warnings": site_warnings,
             }
         )
