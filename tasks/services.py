@@ -4712,15 +4712,37 @@ class BrushService():
                     logger.debug(f"按差集定位新种子失败: {e}")
                 time.sleep(0.5)
         if not target_hash:
-            # v2 种子算不出 v1 hash，或刚加进去还没被 qB 收录：按名字在分类里反查一次
+            # v2 种子算不出 v1 hash，或刚加进去还没被 qB 收录：按名字在分类里反查一次。
+            # 反查必须排除「库里已经有归属」的 hash —— 那些是别的种子。分类里出现同名旧种
+            # （同一部剧两个站都发、或者转种留在同一分类里）时，以前直接取第一条同名，
+            # 会把**旧种的站点/ID 改成刚加的这颗**：旧种从此按错误的站点判促销与免费期、
+            # 当日流量记到别的站、配额也算错，而真正那颗新种反而仍然没有归属。
+            taken = None
             try:
-                for t in qb.qb.torrents_info(category=qb.category):
-                    if str(t.get("name") or "").split("__meta.")[0] == torrent.name:
-                        target_hash = t.get("hash") or ""
-                        if target_hash:
-                            break
+                taken = {hash_key(row.hash) for row in SeedMeta.select(SeedMeta.hash)}
             except Exception as e:  # noqa: BLE001
-                logger.warning(f"按名字反查 infohash 失败: {e}")
+                # 读不到已有映射就不做名字反查：让这颗暂时按「未识别」留着（下一轮还能补），
+                # 也好过把别人的归属改掉。
+                logger.warning(f"读取已有 hash 映射失败，跳过按名字反查: {e}")
+            if taken is not None:
+                try:
+                    cands = []
+                    for t in qb.qb.torrents_info(category=qb.category):
+                        if str(t.get("name") or "").split("__meta.")[0] != torrent.name:
+                            continue
+                        h = t.get("hash") or ""
+                        if h and hash_key(h) not in taken:
+                            cands.append(h)
+                    if len(cands) == 1:
+                        target_hash = cands[0]
+                    elif cands:
+                        # 同名且都没归属的多条：分不清哪条是刚加的，宁可不认
+                        logger.warning(
+                            f"分类里有 {len(cands)} 颗同名且都还没有归属的种子，"
+                            f"无法确定哪一颗是刚加的: {torrent.name}"
+                        )
+                except Exception as e:  # noqa: BLE001
+                    logger.warning(f"按名字反查 infohash 失败: {e}")
         if not target_hash:
             if seeded_hash:
                 # 这里以前会把「抢先写的映射」删掉，理由是「校验没过说明 hash 错了」。

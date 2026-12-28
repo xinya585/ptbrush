@@ -285,7 +285,10 @@ class QBittorrent:
             dl_total_size = i.get('downloaded') if i.get('downloaded') else 0
             dlspeed = i.get('dlspeed') if i.get('dlspeed') else 0
             torrent_hash = i.get('hash')
-            size = i.get('size', 0)
+            # qB 对还没拿到元数据的种子（磁力 metaDL）会把 size 给成 null，
+            # `i.get('size', 0)` 只在键缺失时兜底、值是 null 时仍返回 None，
+            # pydantic 校验 int 会直接抛，一抛整个 torrents/unrecognized 都用不了。
+            size = int(i.get('size') or 0)
 
             # 删种条件用的时间戳换算，qB 给的是 epoch 秒，0 表示还没到那个阶段
             added_on = i.get('added_on') or 0
