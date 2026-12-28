@@ -38,6 +38,11 @@ DEFAULT_UA = (
     "(KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36"
 )
 
+# 站点配置里 timeout=0 表示「不限制」。requests 收 None 会真的无限等待，一个卡死的
+# 连接就能把抓种线程永久挂住，所以这里换成「连接 15 秒、读 600 秒」的兜底上限。
+UNLIMITED_CONNECT_TIMEOUT = 15.0
+UNLIMITED_READ_TIMEOUT = 600.0
+
 _TAG_RE = re.compile(r"<[^>]+>")
 _SPACE_RE = re.compile(r"[ \t\u3000]+")
 _CHARSET_RE = re.compile(r"charset=([\w\-]+)", re.I)
@@ -343,7 +348,18 @@ class BaseSiteSpider(ABC):
         if low.startswith("http://") or low.startswith("https://"):
             return url
         try:
-            base_scheme = (urlsplit(self.base_url or "").scheme or "https").lower()
+            # RSS / M-Team 这类适配器没有 base_url 属性（它们的地址在 rss_url / 接口常量里），
+            # 直接读 self.base_url 会抛 AttributeError，而这里只 except 了 ValueError：
+            # 站点把链接写成 httpss:// 时整个 fetch 直接炸，报错还是「没有 base_url 属性」，
+            # 用户完全看不出是链接协议的问题。
+            opts = getattr(self, "options", None) or {}
+            base = (
+                getattr(self, "base_url", "")
+                or opts.get("base_url")
+                or opts.get("rss_url")
+                or ""
+            )
+            base_scheme = (urlsplit(str(base)).scheme or "https").lower()
         except ValueError:
             base_scheme = "https"
         if base_scheme not in ("http", "https"):
@@ -363,10 +379,23 @@ class BaseSiteSpider(ABC):
     def fetch(self, url: str, method: str = "GET", data: Any = None, *args, **kwargs) -> requests.Response:
         """带重试和限速的请求。签名保持与老版本兼容。"""
         url = self._normalize_url(url)
-        kwargs.setdefault(
-            "timeout",
-            (self.timeout, self.timeout) if self.timeout > 0 else None,
-        )
+        if self.timeout > 0:
+            timeout_arg: Any = (self.timeout, self.timeout)
+        else:
+            # 站点配置里 timeout=0 表示「不限制」。但 requests 的 None 是真正的无限等待：
+            # 一个卡死的连接就能把这轮抓种线程永久挂住（界面一直显示「正在抓取」、
+            # 日志里什么都没有，只能手动重启）。这里换成「连接 15 秒、读 600 秒」，
+            # 语义上仍算不限制，但保证线程不会永远回不来。
+            timeout_arg = (UNLIMITED_CONNECT_TIMEOUT, UNLIMITED_READ_TIMEOUT)
+            if not getattr(self, "_unlimited_timeout_warned", False):
+                try:
+                    self._unlimited_timeout_warned = True
+                except Exception:  # noqa: BLE001
+                    pass
+                logger.info(
+                    f"[{self.site_name}] 站点超时设置为不限制，实际按连接 {int(UNLIMITED_CONNECT_TIMEOUT)} 秒 / 读取 {int(UNLIMITED_READ_TIMEOUT)} 秒兜底"
+                )
+        kwargs.setdefault("timeout", timeout_arg)
         kwargs.setdefault("verify", self.verify)
         cookies = self.cookie_jar if self.cookie_jar else None
         last_error: Optional[Exception] = None
@@ -453,7 +482,10 @@ class BaseSiteSpider(ABC):
             return False
         if not content.startswith(b"d"):
             return False
-        head = content[:4096]
+        # 窗口要够大：bencode 的键按字节序排，info 排在 comment / announce-list 之后，
+        # 而 comment 完全可以是一整段介绍（几 KB）。只扫前 4 KiB 会把这类合法种子判成
+        # 错误页直接丢掉。这里只是内存里的 in 检查，放大窗口不增加任何网络开销。
+        head = content[:65536]
         return b"4:info" in head or b"8:announce" in head
 
     @classmethod

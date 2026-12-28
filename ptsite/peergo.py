@@ -160,7 +160,7 @@ class PeerGoSpider(BaseSiteSpider):
         # 2026-12 起 promotion 直接是字符串（"free" / "none" / "2x" / "free_2x" / "half_down"）
         if isinstance(promo, str):
             text = promo.strip().lower()
-            return {
+            name = {
                 "free": "free",
                 "free_2x": "free_2x",
                 "2xfree": "free_2x",
@@ -169,6 +169,14 @@ class PeerGoSpider(BaseSiteSpider):
                 "2x": "2x",
                 "twoup": "2x",
             }.get(text, "none")
+            # 字符串促销同样要看时效：列表接口有一页会把 promotion 还写成 "free"、
+            # 而 promotion_until 已经过去了（促销刚结束那一页）。不看它就把已经
+            # 不免费的种子当免费加进来，白烧下载量。
+            if name != "none":
+                until = _parse_iso(item.get("promotion_until"))
+                if until and until < datetime.now():
+                    return "none"
+            return name
         promo = promo or {}
         if not promo.get("is_active"):
             return "none"
