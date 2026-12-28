@@ -1922,9 +1922,17 @@ class QBTorrentService():
     def _track_day_download(self, torrent):
         """把每分钟的下载增量按当前促销状态记进免费/计费两个桶。"""
         try:
+            # 没有 infohash 就没法「按种子」归集当日流水：(hash, day) 上有唯一索引，
+            # 所有无 hash 的种子只会共用 ("", 今天) 这一行——先是第二颗直接撞唯一索引
+            # 丢记录，再是不同种子的下载量挤进同一行的 last_size 差值里，免费/计费两个桶
+            # 一起被搅乱（仪表盘「今日免费」和日报都会跟着错）。
+            # 归一也走 hash_key：写库的小写、qB 返回值大小写不一，不归一会把同一颗种子拆成两行。
+            h = hash_key(getattr(torrent, "hash", "") or "")
+            if not h:
+                return
             today = datetime.now().strftime("%Y-%m-%d")
             size = int(torrent.dl_total_size or 0)
-            row = TorrentDayDl.get_or_none(hash=torrent.hash, day=today)
+            row = TorrentDayDl.get_or_none(hash=h, day=today)
             if row is None:
                 # 加种时就记下了促销，先用它初始化；后面每 5 分钟的详情页复核会覆盖
                 # 「免费」只认免费/2X免费；白名单里可能还有 2X、50% 下载，用白名单判会把计费流量算成免费
@@ -1939,7 +1947,7 @@ class QBTorrentService():
                 except Exception:
                     pass
                 TorrentDayDl.create(
-                    hash=torrent.hash, day=today, site=str(torrent.site or ""),
+                    hash=h, day=today, site=str(torrent.site or ""),
                     base_size=size, last_size=size, is_free=is_free,
                 )
                 return
@@ -2254,15 +2262,20 @@ class QBTorrentService():
     def _set_day_promo(hash_value, site_name, is_free, last_size=None):
         """把某个种子今天的促销状态记进下载流水表，后面按它把流量分到免费/计费桶。"""
         try:
+            # 没有 hash 就归集不到具体种子：(hash, day) 唯一索引下，所有无 hash 的种子
+            # 只会共用同一行 is_free，促销状态互相覆盖，两个桶都跟着错。跳过这一颗即可。
+            key = hash_key(hash_value)
+            if not key:
+                return
             today = datetime.now().strftime("%Y-%m-%d")
-            row = TorrentDayDl.get_or_none(hash=hash_value, day=today)
+            row = TorrentDayDl.get_or_none(hash=key, day=today)
             if row is None:
                 # 这里新建行时必须把「当前已下载量」当基线（与 _track_day_download 一致）：
                 # 留 0 的话，下一分钟的采样会把这颗种子从加种至今的全部下载量都算成今天的增量，
                 # 仪表盘「今日免费下载」和日报就会凭空多出几十上百 GiB。
                 size = max(0, int(last_size or 0))
                 TorrentDayDl.create(
-                    hash=hash_value, day=today, site=str(site_name or ""), is_free=bool(is_free),
+                    hash=key, day=today, site=str(site_name or ""), is_free=bool(is_free),
                     base_size=size, last_size=size,
                 )
             elif bool(row.is_free) != bool(is_free):
