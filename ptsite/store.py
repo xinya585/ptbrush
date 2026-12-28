@@ -127,13 +127,24 @@ def save_snapshot(site: Any, result: Dict, domain: str = "") -> Optional[SiteUse
 
 
 def _to_int(value: Any) -> int:
-    """做种/下载数转整数：站点页面偶尔给「12 个」「12(3)」这类，别让它把整次抓取带崩。"""
+    """做种/下载数转整数：站点页面偶尔给「12 个」「12(3)」「12.5」这类，别让它把整次抓取带崩。
+
+    **只认开头那一段数字**：以前是 ``re.sub(r"[^\\d]", "", ...)`` 把所有数字拼起来，
+    于是 "12(3)" 变成 123、"12.5" 变成 125、"12.0" 变成 120 —— 跟 parse_bytes 早期那个
+    「小数点被当分隔符吃掉」是同一个坑，站点把做种数写成小数或带括号注记时，
+    站点卡片上的做种数会凭空放大一个量级。
+    """
     if isinstance(value, bool):
         return 0
     if isinstance(value, (int, float)):
         return max(0, int(value))
-    digits = re.sub(r"[^\d]", "", str(value or ""))
-    return int(digits) if digits else 0
+    text = str(value or "").strip().replace(",", "").replace("，", "")
+    m = re.match(r"^(\d+)", text)
+    if m:
+        return int(m.group(1))
+    # 「做种 12 个」这种数字不在开头的写法，退回全文第一段数字
+    m = re.search(r"(\d+)", text)
+    return int(m.group(1)) if m else 0
 
 
 def _to_float(value: Any) -> float:
@@ -164,13 +175,18 @@ def record_statistic(domain: str, ok: bool, seconds: float = 0) -> None:
 
 
 def latest_snapshots() -> Dict[str, Dict]:
-    """每个站点最近一次快照：domain -> 摘要。"""
+    """每个站点最近一次快照：domain -> 摘要。
+
+    用 GROUP BY 取 MAX(id) 的子查询，只回「每站最新那一行」。以前是全表
+    `ORDER BY domain, id DESC` 再在 Python 里跳过重复：快照表按站每天几十条、
+    保留 90 天，十来个站就是几十万行，每次打开站点页都要把整表排一遍。
+    """
     result: Dict[str, Dict] = {}
     try:
-        rows = (
-            SiteUserData.select()
-            .order_by(SiteUserData.domain.asc(), SiteUserData.id.desc())
-        )
+        from peewee import fn
+
+        newest = SiteUserData.select(fn.MAX(SiteUserData.id)).group_by(SiteUserData.domain)
+        rows = SiteUserData.select().where(SiteUserData.id.in_(newest))
         for row in rows:
             if row.domain in result:
                 continue
