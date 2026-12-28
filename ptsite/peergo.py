@@ -14,6 +14,7 @@ PeerGo 站点适配器（rousi.pro 这类新版 PT 站）。
 - GET /api/v1/torrents?page&page_size   最新种子列表（服务端会忽略 query / promotion 过滤）
 - GET /api/v1/torrents/{id}/download    种子文件（必须带 Cookie）
 """
+import re
 from datetime import datetime, timedelta
 from time import sleep
 from typing import Any, Dict, Generator, List, Optional
@@ -23,6 +24,19 @@ from loguru import logger
 from model import Torrent
 from ptsite import BaseSiteSpider
 from ptsite.base import human_size
+
+# 小数秒 + 紧跟的时区（或直接到结尾）。Python 3.10 的 fromisoformat 只认 3 位或 6 位小数，
+# PeerGo 实测给的是 5 位（2026-11-29T03:09:28.97746Z），必须补齐到 6 位才解析得出来。
+_ISO_FRAC_RE = re.compile(r"\.(\d{1,9})(?=[+-]\d{2}:?\d{2}$|$)")
+
+
+def _pad_frac(text: str) -> str:
+    """把小数秒统一成 6 位（不足补 0、超出截断）。"""
+    def _repl(match):
+        digits = match.group(1)
+        return "." + digits[:6].ljust(6, "0")
+
+    return _ISO_FRAC_RE.sub(_repl, text, count=1)
 
 
 def _parse_iso(value: Any) -> Optional[datetime]:
@@ -34,9 +48,15 @@ def _parse_iso(value: Any) -> Optional[datetime]:
     try:
         dt = datetime.fromisoformat(text)
     except ValueError:
-        # 个别环境会带 7 位微秒，截到 6 位再试一次
+        # 小数位数不是 3/6（PeerGo 给 5 位）时先规整到 6 位再试。以前这里是按位置硬切
+        # text[:26]+text[27:]，只对 7 位小数成立；5 位小数会被切成
+        # "...28.97746+0:00" 这种坏串，于是 PeerGo 每个种子的 pub_time 都变成 None，
+        # 抓种时的发布时限闸门把整站种子全判成「缺少发布时间」拒掉。
+        fixed = _pad_frac(text)
+        if fixed == text:
+            return None
         try:
-            dt = datetime.fromisoformat(text[:26] + text[27:])
+            dt = datetime.fromisoformat(fixed)
         except ValueError:
             return None
     # 统一成本地 naive 时间，后续和 datetime.now() 比较时不会带时区

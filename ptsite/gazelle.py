@@ -34,9 +34,14 @@ LEECH_RE = re.compile(r'<td[^>]*class="[^"]*\btd_leechers\b[^"]*"[^>]*>\s*([\d,]
 TIME_RE = re.compile(r'<span[^>]*class="[^"]*\btime\b[^"]*"[^>]*title="([^"]{6,40})"', re.I)
 FREE_RE = re.compile(r'class="[^"]*\btl_free\b[^"]*"([^>]*)>', re.I)
 HR_RE = re.compile(r'\btl_hr\b|hitandrun|hit_and_run', re.I)
-REMAIN_RE = re.compile(r"剩余\s*([\d得]+)\s*周?[,\s，]*([\d]+)?\s*天", re.I)
-REMAIN_DAY_ONLY_RE = re.compile(r"剩余\s*(\d+)\s*天", re.I)
-REMAIN_HOUR_RE = re.compile(r"剩余\s*(\d+)\s*小时", re.I)
+# 免费剩余时间：三种粒度都可能单独出现（只给周 / 只给天 / 只给小时），中英文都要认。
+# 中文翻译站是「免费下载 (剩余 2 周, 1 天)」，Gazelle 原站是 "Free download (2 weeks, 1 day)"。
+REMAIN_RE = re.compile(r"(\d+)\s*周(?:\s*[,，]?\s*(\d+)\s*天)?")
+REMAIN_DAY_ONLY_RE = re.compile(r"(\d+)\s*天")
+REMAIN_HOUR_RE = re.compile(r"(\d+)\s*(?:小时|时)")
+REMAIN_EN_WEEK_RE = re.compile(r"(\d+)\s*weeks?\b(?:\s*[,，]?\s*(?:and\s*)?(\d+)\s*days?)?", re.I)
+REMAIN_EN_DAY_RE = re.compile(r"(\d+)\s*days?\b", re.I)
+REMAIN_EN_HOUR_RE = re.compile(r"(\d+)\s*hours?\b", re.I)
 
 
 def _parse_size(text: str) -> int:
@@ -60,6 +65,45 @@ def _parse_created(text: str) -> Optional[datetime]:
             return datetime.strptime(text, fmt)
         except ValueError:
             continue
+    return None
+
+
+def _parse_remain(title: str) -> Optional[timedelta]:
+    """把 tl_free 的 title 换成剩余免费时长；抠不到返回 None（由调用方回落到默认小时数）。
+
+    中英文、三种粒度都要认：
+
+    - 英文原站：``Free download (2 weeks, 1 day)``
+    - 中文翻译站：``免费下载 (剩余 2 周, 1 天)``
+    - 只给一种粒度：``剩余 2 周`` / ``剩余 3 天`` / ``剩余 6 小时``
+
+    以前只认中文「剩余 X 周, Y 天」这一种写法，于是 ① 英文站的免费种全部落回默认
+    24 小时；② 中文站「只剩 N 周」不带天数时同样落回默认。free_end_time 一旦被记成
+    「24 小时后到期」，而种子实际还有十几天免费，「免费结束前删种」
+    （brush.free_end_delete_minutes）到点就会把它当成「免费期即将结束仍未下完」删掉。
+    """
+    text = html.unescape(title or "")
+    if not text:
+        return None
+    hit = REMAIN_RE.search(text)
+    if hit:
+        return timedelta(days=int(hit.group(1) or 0) * 7 + int(hit.group(2) or 0))
+    hit = REMAIN_DAY_ONLY_RE.search(text)
+    if hit:
+        return timedelta(days=int(hit.group(1)))
+    hit = REMAIN_HOUR_RE.search(text)
+    if hit:
+        return timedelta(hours=int(hit.group(1)))
+    low = text.lower()
+    hit = REMAIN_EN_WEEK_RE.search(low)
+    if hit:
+        return timedelta(days=int(hit.group(1)) * 7 + int(hit.group(2) or 0))
+    hit = REMAIN_EN_DAY_RE.search(low)
+    if hit:
+        return timedelta(days=int(hit.group(1)))
+    hit = REMAIN_EN_HOUR_RE.search(low)
+    if hit:
+        return timedelta(hours=int(hit.group(1)))
     return None
 
 
@@ -92,24 +136,15 @@ class GazelleSpider(BaseSiteSpider):
     # ---------------- 解析 ---------------------------
 
     def _free_end(self, row: str) -> datetime:
-        """从 tl_free 的 title 里抠「剩余 N 周, M 天」，抠不到就用默认免费时长。"""
+        """从 tl_free 的 title 里抠剩余免费时长，抠不到就用默认免费时长。"""
         m = FREE_RE.search(row)
         attrs = m.group(1) if m else ""
         title_m = re.search(r'title="([^"]*)"', attrs, re.I)
         title = html.unescape(title_m.group(1)) if title_m else ""
         now = datetime.now()
-        if "周" in title:
-            hit = REMAIN_RE.search(title)
-            if hit:
-                weeks = int(re.sub(r"\D", "", hit.group(1)) or 0)
-                days = int(hit.group(2) or 0)
-                return now + timedelta(days=weeks * 7 + days)
-        hit = REMAIN_DAY_ONLY_RE.search(title)
-        if hit:
-            return now + timedelta(days=int(hit.group(1)))
-        hit = REMAIN_HOUR_RE.search(title)
-        if hit:
-            return now + timedelta(hours=int(hit.group(1)))
+        remain = _parse_remain(title)
+        if remain is not None:
+            return now + remain
         hours = opt_number(
             self.options.get("default_free_hours"), 24, "default_free_hours", self.site_name
         )

@@ -209,6 +209,10 @@ def _site_message(row: dict) -> tuple:
             # 有删种但原因明细一条都没查到（记录表查询失败）：不能写「今天还没有自动删种」，
             # 那会和上面「自动删种 N 颗」自相矛盾。
             blocks = ["删种原因明细读取失败，颗数见上方字段"]
+        elif isinstance(deleted, int) and deleted < 0:
+            # 删种计数本身就查不出来（记录表读不动，字段显示「未知」）：同样不能写
+            # 「今天还没有自动删种」，那等于把「不知道」说成「没有」。
+            blocks = ["删种记录读取失败，本次颗数未知"]
         else:
             blocks = ["今天还没有自动删种"]
     return title, fields, blocks
