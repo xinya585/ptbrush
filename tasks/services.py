@@ -5226,10 +5226,16 @@ class BrushService():
                     blocks.append(f"{str(item.get('name') or '')[:80]}（{item.get('site') or '未知站点'}{size_text}）")
                 if len(items) > 10:
                     blocks.append(f"…另有 {len(items) - 10} 颗")
+                # `uncompleted` 是**加种前**的下载位占用数，这一轮又推进去 added 颗，
+                # 剩余位必须再减掉它们：以前只减 uncompleted，加 3 颗的那一轮通知里
+                # 仍然报加种前的空位数，看着像还有位子没用上。
+                limit_n = int(extra.get("limit") or 0)
+                used_before = int(extra.get("uncompleted") or 0)
+                remaining = max(0, limit_n - used_before - added) if limit_n else 0
                 fields = {
                     "本轮加种": f"{added} 颗",
                     "站点": "、".join(f"{k}×{v}" for k, v in sorted(sites.items()) if k) or "未知",
-                    "剩余下载位": f"{max(0, int(extra.get('limit') or 0) - int(extra.get('uncompleted') or 0))}",
+                    "剩余下载位": f"{remaining}",
                 }
                 notify_event(
                     "brush_add",
