@@ -1,5 +1,5 @@
 import { defineComponent, reactive, ref, computed, onMounted, nextTick } from 'vue';
-import { ElMessage } from 'element-plus';
+import { ElMessage, ElMessageBox } from 'element-plus';
 import { api } from '../api.js';
 import { promotionLabel as promoLabel } from '../promo.js';
 
@@ -429,6 +429,28 @@ export default defineComponent({
             }
         }
 
+        // 清除已保存的 TMDB Key：普通「保存」留空是「不改」，只有这里会显式传空串。
+        // 换 Key、撤销授权、怀疑 Key 泄露时只靠改文件删掉，界面上没有入口。
+        async function clearTmdbKey() {
+            try {
+                await ElMessageBox.confirm(
+                    '清除后搜片会提示「还没有配置 TMDB API Key」，直到你重新填写。已保存的 Key 从 data/search.json 里删掉。',
+                    '清除已保存的 TMDB API Key',
+                    { type: 'warning', confirmButtonText: '清除', cancelButtonText: '取消' }
+                );
+            } catch (e) {
+                return;
+            }
+            try {
+                const data = await api.put('/api/search/settings', { tmdb_api_key: '' });
+                settings.value = data;
+                settingsForm.tmdb_api_key = '';
+                ElMessage.success('已清除 TMDB API Key');
+            } catch (e) {
+                ElMessage.error(e.message || '清除失败');
+            }
+        }
+
         onMounted(async () => {
             await Promise.all([loadSettings(), loadSites()]);
             loadTrending();
@@ -443,7 +465,7 @@ export default defineComponent({
             resView, resSort, resFilter, toggleResFilter, isResFilterOn, resetResFilters, resFilterActive,
             backFromRes, retryRes,
             flagOf, apiTag, toggleSite, setAll, posterUrl, backdropUrl, ytThumb, personUrl, hideThumb, typeLabel, doSearch,
-            select, openItem, openDetail, saveSettings, loadSettings, loadSites,
+            select, openItem, openDetail, saveSettings, loadSettings, loadSites, clearTmdbKey,
         };
     },
     template: `
@@ -468,12 +490,15 @@ export default defineComponent({
                 <el-form label-position="top">
                     <div class="form-grid">
                         <el-form-item class="form-full" label="TMDB API Key（v3）">
-                            <el-input
-                                v-model="settingsForm.tmdb_api_key"
-                                clearable
-                                :placeholder="settings.has_key ? '已配置，留空表示不改' : '粘贴你的 TMDB API Key'" />
+                            <div class="form-inline-row">
+                                <el-input
+                                    v-model="settingsForm.tmdb_api_key"
+                                    clearable
+                                    :placeholder="settings.has_key ? '已配置，留空表示不改' : '粘贴你的 TMDB API Key'" />
+                                <el-button v-if="settings.has_key" plain @click="clearTmdbKey">清除已保存的 Key</el-button>
+                            </div>
                             <div class="field-help">
-                                在 themoviedb.org 注册后「设置 → API」里能找到（v3 auth 那串）。已经配过就留空，不会覆盖。
+                                在 themoviedb.org 注册后「设置 → API」里能找到（v3 auth 那串）。已经配过就留空，不会覆盖；要换或撤销就用右边的「清除」。
                             </div>
                         </el-form-item>
                         <el-form-item label="TMDB 接口地址">

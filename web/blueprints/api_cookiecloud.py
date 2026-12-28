@@ -43,7 +43,10 @@ def _credentials():
 
 
 def _suggest_name(host: str, saved_name: str = "") -> str:
-    """站点的显示名：savept.icu 上的中文名优先，其次英文名，最后退回域名。"""
+    """站点的显示名：调用方给的站点名优先（savept 的中文名，其次英文名），没给就退回域名。
+
+    名字的挑选在 _pt_info 里做完（cn or en），这里只负责「去掉 www.」和兜底。
+    """
     host = host[4:] if host.startswith("www.") else host
     if saved_name:
         return saved_name
@@ -264,7 +267,9 @@ def add_pt_sites():
             added.append(
                 {
                     "site": name,
-                    "domain": domain,
+                    # 回给页面的是归一后的主机名：清单里有的行带前导点或大小写
+                    # （.hdhome.org），照抄进「已新增」列表会让人以为站点域名写错了
+                    "domain": host,
                     "cookies": len(cookie_data[domain]),
                     "group": info.get("group", "") or info.get("source", ""),
                     "name_source": "savept" if info.get("name") else "domain",

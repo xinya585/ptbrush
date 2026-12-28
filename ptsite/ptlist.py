@@ -35,8 +35,11 @@ DATA_DIR = data_dir()
 CACHE_FILE = DATA_DIR / "ptlist_cache.json"
 CACHE_TTL = 24 * 3600
 
-# 这些前缀下面挂的是 API / tracker / wiki 域名，不是站点入口，自动建站时跳过
-NON_SITE_PREFIXES = ("api.", "mtapi.", "tracker.", "u2.", "share.", "abroad.", "cf.", "na.", "www2.", "wiki.", "docs.")
+# 这些前缀下面挂的是 API / tracker / 文档域名，不是站点入口，自动建站时跳过。
+# 注意别按「小前缀」一刀切：u2.（U2 分享园 u2.dmhy.org）、share.（花园 share.dmhy.org）、
+# abroad./cf./na.（AGSVP 海外站、麒麟的 CF/北美镜像）都是**能登录的真实站点入口**，
+# 以前把它们也当接口域名，一键建站时直接跳过、还提示「是接口/资源域名」。
+NON_SITE_PREFIXES = ("api.", "mtapi.", "tracker.", "www2.", "wiki.", "docs.")
 
 # M-Team 走官方 API（要 API Key），cookie 对它没用
 M_TEAM_MARK = "m-team.cc"

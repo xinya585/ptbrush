@@ -5812,6 +5812,23 @@ body {
     color: #409eff;
 }
 
+/* —— 输入框 + 右侧操作按钮（如「清除已保存的 Key」）并排一行 —— */
+.form-inline-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    width: 100%;
+}
+
+.form-inline-row > .el-input {
+    flex: 1 1 auto;
+    min-width: 0;
+}
+
+.form-inline-row > .el-button {
+    flex: 0 0 auto;
+}
+
 /* —— 说明文字：默认折叠三行，右侧渐隐提示「还有」，点页头展开看全文 —— */
 .config-page .el-form-item .field-help {
     position: relative;

@@ -63,7 +63,15 @@ def _write(data: Dict[str, Any]) -> None:
 
 
 def update_settings(patch: Dict[str, Any]) -> Dict[str, Any]:
-    """局部更新。tmdb_api_key 传空或 *** 表示「不改」。"""
+    """局部更新。tmdb_api_key 的三种写法：
+
+    - 请求里没有这个键（页面普通保存）：沿用已保存的值
+    - "***"（页面回填的掩码）：同样沿用，避免「改接口地址」把 Key 一起抹掉
+    - 空串（页面点「清除」才会这么传）：**显式清空**已保存的 Key
+
+    以前空串和掩码一样当「不改」，Key 存进去之后界面上再也删不掉，要换/撤销
+    TMDB Key 只能去改 data/search.json —— 和站点 Cookie 那次是同一个坑。
+    """
     with _LOCK:
         data = get_settings()
         for key in ("tmdb_api_url", "language"):
@@ -72,7 +80,7 @@ def update_settings(patch: Dict[str, Any]) -> Dict[str, Any]:
         data.pop("proxy", None)
         if "tmdb_api_key" in patch:
             value = str(patch["tmdb_api_key"] or "").strip()
-            if value and value != "***":
+            if value != "***":
                 data["tmdb_api_key"] = value
         if not str(data.get("tmdb_api_url") or "").strip():
             data["tmdb_api_url"] = DEFAULT_TMDB_URL
