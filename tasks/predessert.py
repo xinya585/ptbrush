@@ -98,11 +98,16 @@ def _download(dest: Path, timeout: int = 60) -> int:
     dest.parent.mkdir(parents=True, exist_ok=True)
     headers = {}
     try:
-        etag = ETAG_FILE.read_text(encoding="utf-8").strip()
+        raw_tag = ETAG_FILE.read_text(encoding="utf-8").strip()
     except OSError:
-        etag = ""
-    if etag:
-        headers["If-None-Match"] = etag
+        raw_tag = ""
+    # 缓存里存两种校验值：上游给 ETag 就存 ETag，只给 Last-Modified 就存 "lm:" 前缀值。
+    # 以前不分类型一律塞进 If-None-Match：对只回 Last-Modified 的上游，服务端只按 ETag
+    # 比对，这个头永远不命中，于是每周都把 26 MiB 的包整包重下一遍，条件请求等于没写。
+    if raw_tag.startswith("lm:"):
+        headers["If-Modified-Since"] = raw_tag[3:]
+    elif raw_tag:
+        headers["If-None-Match"] = raw_tag
     # 下载中的临时文件带上线程/随机后缀：两个下载同时写同一个 .part 会互相截断
     tmp = dest.with_name(f"{dest.name}.part.{uuid.uuid4().hex[:8]}")
     try:
@@ -119,10 +124,14 @@ def _download(dest: Path, timeout: int = 60) -> int:
         if size < 2 * 1024 * 1024:
             raise ValueError(f"下载内容过小（{size} 字节），可能不是有效的压缩包")
         tmp.replace(dest)
-        new_etag = resp.headers.get("ETag") or resp.headers.get("Last-Modified") or ""
-        if new_etag:
+        # 按类型存：ETag 原样存，只有 Last-Modified 时存成 "lm:…"，
+        # 下次拼成 If-Modified-Since（见函数开头），让条件请求真的能命中 304。
+        etag = resp.headers.get("ETag") or ""
+        last_modified = resp.headers.get("Last-Modified") or ""
+        new_tag = etag or (f"lm:{last_modified}" if last_modified else "")
+        if new_tag:
             try:
-                ETAG_FILE.write_text(new_etag, encoding="utf-8")
+                ETAG_FILE.write_text(new_tag, encoding="utf-8")
             except OSError:
                 pass
         return size
@@ -636,7 +645,7 @@ def _do_update(reason: str) -> dict:
         except _NotModified:
             report["ok"] = True
             report["skipped"] = True
-            report["message"] = "上游站点库没有变化（ETag 命中），本次跳过下载与解压"
+            report["message"] = "上游站点库没有变化（条件请求命中 304），本次跳过下载与解压"
             logger.info(f"[pre-dessert-sites] {report['message']}")
             report["seconds"] = round(time.time() - started, 1)
             _write_report(report)

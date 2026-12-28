@@ -191,6 +191,18 @@ class RssSpider(BaseSiteSpider):
         torrent_id = int(m.group(1))
         if enclosure:
             self._link_cache[str(torrent_id)] = enclosure
+        elif link:
+            # 没有 <enclosure>、只有 <link> 的源：把「加种时真正会用的地址」提前算好缓存下来。
+            # 以前只缓存 enclosure，这类源走到 parse_torrent_link 时兜底传的是空串，
+            # _resolve_download_link 又直接把它当结果返回 → 链接为空，每颗种子都记
+            # 「获取下载链接失败」，还会把整个站推进失败退避（1440 分钟不再刷）。
+            # 取链接失败（options 畸形等）只影响这一条的下载地址，退回 link 本身，不让解析炸。
+            try:
+                resolved = self._resolve_download_link(str(torrent_id), link)
+            except Exception:  # noqa: BLE001
+                resolved = link
+            if resolved:
+                self._link_cache[str(torrent_id)] = resolved
 
         if not title:
             return _miss("title")
