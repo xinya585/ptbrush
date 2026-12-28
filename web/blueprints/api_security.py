@@ -247,7 +247,10 @@ def update_cookiecloud():
     # 写进配置，之后每轮自动同步都去请求 http://None，站点 cookie 再也更新不了。统一先 or "" 归一。
     server = str(body["server"] or "").strip() if "server" in body else str(old.get("server") or "").strip()
     uuid = str(body["uuid"] or "").strip() if "uuid" in body else str(old.get("uuid") or "").strip()
-    password = (str(body["password"] or "").strip() if "password" in body else (old.get("password", "") or ""))
+    # 密码不做 strip：凭据要按原样存回，前后空格也是密码的一部分（以前 strip 过，
+    # 首尾带空格的 CookieCloud 密码会被静默改写，之后每轮解密都失败，却看不到谁改的）。
+    # 代理密码、站点 cookie 都是原样存的，这里跟它们对齐。
+    password = (str(body["password"] or "") if "password" in body else (old.get("password", "") or ""))
 
     if server and not server.startswith(("http://", "https://")):
         return jsonify({"error": "CookieCloud 地址必须以 http:// 或 https:// 开头"}), 400

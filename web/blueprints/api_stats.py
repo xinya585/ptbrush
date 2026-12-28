@@ -99,7 +99,10 @@ def get_stats():
                 for t in managed_rows:
                     if int(t.upspeed or 0) > 0 or int(t.dlspeed or 0) > 0:
                         total_active += 1
-                    _size = int(getattr(t, "size", 0) or getattr(t, "total_size", 0) or 0)
+                    # 与「未识别」同一口径：优先 total_size（含未勾选的文件），退回 size。
+                    # 反过来（size 优先）会让「只勾了部分文件」的种子体积偏小，
+                    # 做种体积卡片和未识别那块的数字对不上，谁也说不清差在哪。
+                    _size = int(getattr(t, "total_size", 0) or getattr(t, "size", 0) or 0)
                     if _size > 0 and getattr(t, "completed", False) and \
                             str(getattr(t, "state", "") or "") in SEEDING_STATES:
                         seed_volume += _size
@@ -225,6 +228,12 @@ def get_brush_sites():
         # 「正在执行」还包括 qB 里还挂着刷流种的站点：用户可能刚把某站踢出参与名单，
         # 但它的种子还在做种赚上传，这里也要能看到。
         # 做种数/做种量只按 qB 的站点标签统计（老种子缺标签时由定时任务补齐）。
+        #
+        # 「参与刷流的站点数」（target_count）只在白名单口径下有意义：target_none 时一个站都不刷，
+        # 必须是 0。以前这个值取的是最终 picked 的长度，而下面为了「还在做种的旧站也要看得见」
+        # 会往 picked 里追加 qB 里还有标签的站点，于是 target_none 的账号会在这个字段上
+        # 报出「十几站在刷」，和真实配置正好相反。故在追加之前先把口径定下来。
+        target_count = len(picked)
         qb_map = {}
         try:
             from tasks.services import QBTorrentService
@@ -312,7 +321,8 @@ def get_brush_sites():
             {
                 "sites": rows,
                 "count": len(rows),
-                "target_count": len(targets) if targets else len(picked),
+                # 白名单口径（追加「还在做种的旧站」之前的数），见上面 target_count 的注释
+                "target_count": target_count,
                 "updated_at": max([r["updated_at"] for r in rows], default=""),
             }
         )
