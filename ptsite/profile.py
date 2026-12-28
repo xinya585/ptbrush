@@ -635,7 +635,12 @@ def fetch_sites_overview(sites: List[SiteModel], ttl: int = _DEFAULT_TTL, force:
         key = _domain(site)
         cached = _CACHE.get(key)
         if not force and cached and now - cached[0] < ttl:
-            results.append(cached[1])
+            # 给调用方**拷贝**：缓存里存的是原始抓取结果（uploaded 是站点页面原文），
+            # 而调用方（站点页）会往这些 dict 里写 icon / cooldown，并把 uploaded /
+            # downloaded 重排成界面口径（"99.312 TiB"、抓不到时甚至是「—」）。
+            # 直接把缓存对象交出去，就等于让展示层改写缓存：下次命中缓存拿到的
+            # 「原文」已经是展示文本，落库时 parse_bytes("—") 会被记成 0 流量。
+            results.append(dict(cached[1]))
         else:
             todo.append(site)
 
@@ -644,7 +649,8 @@ def fetch_sites_overview(sites: List[SiteModel], ttl: int = _DEFAULT_TTL, force:
         # 并发别开太大：有的站（皇后）响应慢，一起挤会互相拖成超时
         with ThreadPoolExecutor(max_workers=min(4, len(todo))) as pool:
             for site, data in zip(todo, pool.map(fetch_site_profile, todo)):
-                _CACHE[_domain(site)] = (time.time(), data)
+                # 缓存存一份拷贝：本次返回的 dict 交给调用方随便改
+                _CACHE[_domain(site)] = (time.time(), dict(data))
                 fresh.append(data)
         # 保持配置里的顺序：把缓存命中的与新抓到的按 domain 排回去
         by_domain = {d["domain"]: d for d in results + fresh}
