@@ -702,8 +702,6 @@ def _seed_volume_preview(old_dict, new_dict):
         if hr_keys is None:
             return None
         pool = svc.seeding_pool(hr_keys)
-        if pool is None:
-            return None
         items, total = pool
         if getattr(svc, "_pool_partial", False):
             # 有下载器读不到，总量是缺的，报出来的颗数/体积会偏小，干脆不报

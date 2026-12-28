@@ -2733,8 +2733,6 @@ class QBTorrentService():
             return 0
 
         pool = self.seeding_pool(hr_keys)
-        if pool is None:
-            return 0
         seeding, total = pool
         if getattr(self, "_pool_partial", False):
             logger.warning(
@@ -2790,13 +2788,17 @@ class QBTorrentService():
         # 剩下那些种子本来就该留着（以前把整池剩余都算成「留到下一轮」，日志会
         # 出现「删 1 颗，另有 199 颗留到下一轮」，看着像被限流，其实已经够了）。
         deferred = 0
+        # 下一轮「照着现在这个上限还能不能压下去」：只有把剩下的可删种子全删光、
+        # 总量还是超上限，才算真的卡住了（卡在时长或池子不够）。
+        still = total - freed
         if capped:
-            still = total - freed
             for _t, _qb, size in seeding[len(picked):]:
                 if still <= limit_bytes:
                     break
                 still -= size
                 deferred += 1
+        left_eligible = len(seeding) - len(picked)
+        exhausted = capped and left_eligible > 0 and deferred >= left_eligible and still > limit_bytes
         # 删后到底回没回到上限以下，要按真实数字说：以前只要没撞到每轮上限就写
         # 「删后已回到上限以下」，可池子里可能有一大批没做满保种时长的种子被时长优先挡住，
         # 把这些合格的种子全删完仍然超上限——那时日志一边说「已回到上限以下」、
@@ -2817,10 +2819,21 @@ class QBTorrentService():
                 f"，删完预计仍超出 {after / 1024 ** 3:.2f} GiB（池子里已经没有可删的种子，"
                 f"可放宽「保种总量」上限或调小「做种时长」）"
             )
+        if capped:
+            if exhausted:
+                # 撞了每轮上限，但把剩下的可删种子下一轮全删光也回不到上限以下：
+                # 真正卡住的是「时长优先」那批，不能只说「预计再删 N 颗」让人以为在慢慢往下压。
+                tail = "，撞到每轮上限；剩下的可删种子全删完也到不了上限以下"
+                if blocked:
+                    tail += (
+                        f"，另有 {blocked} 颗没做满保种时长 {seed_time_h:g} 小时，要等它们做满"
+                    )
+            elif deferred:
+                tail = f"，撞到每轮上限，下一轮预计再删 {deferred} 颗"
         logger.info(
             f"保种总量 {total / 1024 ** 3:.2f} GiB 超过上限 {limit_gb:g} GiB，"
             f"本轮按做种时长从长到短删 {len(picked)} 颗（约 {freed / 1024 ** 3:.2f} GiB）"
-            + (f"，撞到每轮上限，下一轮预计再删 {deferred} 颗" if capped else tail)
+            + tail
         )
 
         # 按下载器分组批量删：同一台只汇报一次、只发一次删除请求
@@ -2892,7 +2905,15 @@ class QBTorrentService():
             # 真实剩余（已扣掉没删掉的那部分）确实回到上限以下，才可以这样说
             summary += f"（删后回到 {after_real / 1024 ** 3:.2f} GiB，已在上限以下）"
         if deferred:
-            summary += f"（受每轮上限限制，下一轮预计再删 {deferred} 颗）"
+            # 与上面的预告保持一套说法：剩余可删的种子全删光也回不到上限以下时，
+            # 不能再说「下一轮预计再删 N 颗」，否则看起来像在慢慢往下压，其实卡在时长上
+            if exhausted:
+                summary += "（受每轮上限限制，剩下的可删种子全删完也到不了上限以下"
+                if blocked:
+                    summary += f"，另有 {blocked} 颗没做满保种时长 {seed_time_h:g} 小时"
+                summary += "）"
+            else:
+                summary += f"（受每轮上限限制，下一轮预计再删 {deferred} 颗）"
         if deferred_fail:
             summary += (
                 f"（{deferred_fail} 颗删除失败、约 {failed_bytes / 1024 ** 3:.2f} GiB 仍占着盘，"
@@ -2944,7 +2965,7 @@ class QBTorrentService():
     def seeding_pool(
         self,
         hr_keys: Optional[Dict[tuple, float]] = None,
-    ) -> Optional[Tuple[List[tuple], int]]:
+    ) -> Tuple[List[tuple], int]:
         """当前「可回收保种池」：([(torrent, qb, size)], 合计字节)。
 
         删种与加种闸门共用这一个口径，两处不能各算一套：
@@ -5535,11 +5556,10 @@ class BrushService():
         - `seed_pool_unknown` = 有下载器读不到、总量算不全。这时**不能按「没超限」放行**：
           放行等于在总量未知的情况下继续往盘里堆种子，最后靠删种或磁盘满兜底。
           宁可这一轮不加，等下载器恢复。
-        snapshot 是给诊断卡用的「已用 / 上限」，读不到池子时为 None。
+        snapshot 是给诊断卡用的「已用 / 上限」。seeding_pool() 一定会返回结果
+        （读不到的下载器由它自己记进 _pool_partial），这里不再有「读不到池子」的分支。
         """
         pool = cleaner.seeding_pool()
-        if pool is None:
-            return "", "", None
         _items, seeding_bytes = pool
         seeding_gb = seeding_bytes / 1024 ** 3
         snapshot = {
