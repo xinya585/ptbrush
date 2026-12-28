@@ -125,7 +125,31 @@ class PeerGoSpider(BaseSiteSpider):
         try:
             return float(text)
         except (TypeError, ValueError):
+            pass
+        # 带单位的写法（"1.5 TB"）交给 store.parse_bytes，和体积字段同口径。
+        # 以前注释里写了「1.5 TB 也要认」，实现却只 float() 一下，一次解析失败就
+        # 把账号概览的上传/下载显示成 0，看着像站里数据丢了。
+        try:
+            from ptsite.store import parse_bytes
+
+            return float(parse_bytes(text) or 0)
+        except Exception:  # noqa: BLE001 - 兜底解析失败按 0
             return 0.0
+
+    @staticmethod
+    def _as_bool(value: Any) -> bool:
+        """H&R 这类布尔字段：JSON 里可能是 true，也可能是 "false" / "0" / ""。
+
+        直接 bool() 会把字符串 "false" 判成真（非空即真），于是整批种子被当成
+        有 H&R —— add_brush_torrent 的排除 H&R 分支不下载它，保种侧也不敢删。
+        """
+        if isinstance(value, bool):
+            return value
+        if isinstance(value, (int, float)):
+            return value != 0
+        if isinstance(value, str):
+            return value.strip().lower() not in ("", "0", "false", "no", "none", "null")
+        return bool(value)
 
     def profile(self) -> Dict[str, Any]:
         data = self._get_json("/profile")
@@ -163,6 +187,8 @@ class PeerGoSpider(BaseSiteSpider):
             name = {
                 "free": "free",
                 "free_2x": "free_2x",
+                "free2x": "free_2x",
+                "2x_free": "free_2x",
                 "2xfree": "free_2x",
                 "half_down": "half_down",
                 "halfdown": "half_down",
@@ -291,7 +317,7 @@ class PeerGoSpider(BaseSiteSpider):
             size=self._size_bytes(item.get("size") or item.get("size_bytes")),
             site=self.site_name,
             promotion=promotion,
-            hit_and_run=bool(item.get("hit_and_run") or item.get("hr") or False),
+            hit_and_run=self._as_bool(item.get("hit_and_run") or item.get("hr") or False),
         )
 
     def _list_page(self, page: int) -> Dict[str, Any]:
@@ -370,7 +396,7 @@ class PeerGoSpider(BaseSiteSpider):
                     "seeders": self._int(item.get("seeders")),
                     "leechers": self._int(item.get("leechers")),
                     "promotion": self._promotion_of(item),
-                    "hr": bool(item.get("hit_and_run") or item.get("hr") or False),
+                    "hr": self._as_bool(item.get("hit_and_run") or item.get("hr") or False),
                     "created": str(item.get("created_at") or item.get("uploaded_at") or "")[:16].replace("T", " "),
                     "detail_url": f"{self.base_url}/torrents/{item.get('id')}",
                 })
