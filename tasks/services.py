@@ -1090,14 +1090,38 @@ class PtTorrentService():
                          hit_and_run_hours=float(getattr(torrent, "hr_hours", 0) or 0),
                          pub_time=pub_time,
                          ).on_conflict(conflict_target=[TorrentDB.site, TorrentDB.torrent_id], update=dict(
-                             # 名字和体积也要跟着刷新：站点重新发布（改体积、改标题）或上一次
-                             # 详情页没解析出来（体积 0）时，候选库里留着旧值会让「体积区间」
-                             # 「包含/排除关键词」把同一颗种子一直判错，直到它被删掉重抓
-                             name=torrent.name, size=torrent.size,
                              updated_time=updated_time, leechers=torrent.leechers, seeders=torrent.seeders,
                              free_end_time=torrent.free_end_time, score=torrent.score,
                              promotion=torrent.promotion, hit_and_run=torrent.hit_and_run,
                              hit_and_run_hours=float(getattr(torrent, "hr_hours", 0) or 0))).execute()
+        # 名字和体积「有条件地」刷新，故意不放进 on_conflict 的更新字典：
+        # 站点重新发布（改标题、改体积）时要跟着改，但这一轮解析失败拿到的
+        # 空名字 / 0 体积绝不能写回库里——一旦覆盖，上一次解析正确的值就没了：
+        # 「体积区间」会把大种当 0 字节放行、站点体积配额不把它算作占用、
+        # 「包含/排除关键词」按空名字判，一直到这颗种子被删掉重抓才恢复。
+        new_name = str(torrent.name or "").strip()
+        try:
+            new_size = int(torrent.size or 0)
+        except (TypeError, ValueError):
+            new_size = 0
+        if new_name:
+            try:
+                (TorrentDB.update(name=torrent.name)
+                 .where((TorrentDB.site == torrent.site)
+                        & (TorrentDB.torrent_id == torrent.id)
+                        & (TorrentDB.name != torrent.name))
+                 .execute())
+            except Exception as e:  # noqa: BLE001
+                logger.debug(f"刷新候选名字失败（不影响入库）: {e}")
+        if new_size > 0:
+            try:
+                (TorrentDB.update(size=new_size)
+                 .where((TorrentDB.site == torrent.site)
+                        & (TorrentDB.torrent_id == torrent.id)
+                        & (TorrentDB.size != new_size))
+                 .execute())
+            except Exception as e:  # noqa: BLE001
+                logger.debug(f"刷新候选体积失败（不影响入库）: {e}")
         # 老行 pub_time 为空（升级前的历史数据 / 上一轮没解析出来），这一轮拿到了就补上
         if pub_time:
             try:

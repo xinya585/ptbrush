@@ -321,9 +321,22 @@ class PeerGoSpider(BaseSiteSpider):
                 if not self._promotion_allowed(promotion):
                     continue
                 try:
-                    yield self._to_torrent(item, promotion)
+                    t = self._to_torrent(item, promotion)
+                    try:
+                        size_ok = int(getattr(t, "size", 0) or 0) > 0
+                    except (TypeError, ValueError):
+                        size_ok = False
                 except Exception as e:  # noqa: BLE001 - 单条坏数据只丢这一条
                     logger.warning(f"[{self.site_name}] 种子解析失败，跳过（id={tid}）：{e}")
+                    continue
+                # 体积解析不到（接口换了字段名 / 给了认不出的文本）时 _size_bytes 回 0：
+                # 这种条目要丢掉，别拿去入库。与 NexusPHP / Gazelle / RSS 三个适配器同口径
+                # （它们都在产出前判 size<=0）；以前这里直接 yield，0 体积会覆盖候选库里
+                # 上一次解析正确的体积——「体积区间」把大种当 0 字节放行，站点体积配额也不计它。
+                if not size_ok:
+                    logger.debug(f"[{self.site_name}] {tid} 体积解析失败或为 0，跳过")
+                    continue
+                yield t
             if not fresh:
                 return
             total = self._int(data.get("total"))
