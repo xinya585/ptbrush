@@ -223,3 +223,14 @@ def cookiecloud_auto_sync():
     from tasks.cookiecloud_auto import auto_sync
 
     auto_sync()
+
+
+# 每日汇总通知：按自然日统计当日新增做种 / 自动删种 / 当日上传，一个站点一条。
+# 以前调度器直接注册 notify.summary.daily_summary，任务整轮抛异常时只在日志里留 Traceback，
+# 不会推「后台任务异常」，_TASK_TITLES 里的中文名也永远用不上。包一层 catch_error 补齐这件事；
+# daily_summary 延迟导入，通知模块出问题也不影响其它任务注册。
+@catch_error
+def notify_daily_summary():
+    from notify.summary import daily_summary
+
+    daily_summary()

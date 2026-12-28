@@ -1286,6 +1286,11 @@ class QBTorrentService():
     @staticmethod
     def _record_deletion(torrent, reason, rule="", detail=""):
         """记一条删种记录，仪表盘的「删种记录」模块读的就是这张表。"""
+        # 去重窗口的占位时间。写库失败时要把它撤掉：以前占位在写库之前就落下，
+        # 一次 SQLite 写锁失败就让这颗种子白占 3 分钟窗口，同一颗再被另一条规则删掉时
+        # 记录直接丢掉，仪表盘和历史里都看不到这次删种。
+        mark_at = None
+        mark_hash = ""
         try:
             # 「刷流」和「删种与状态检查」两个任务每 10 分钟会在同一秒撞在一起，
             # 两边都读到同一份种子列表，会把同一个种子记两遍（22:49:36 的 Matilda
@@ -1298,6 +1303,7 @@ class QBTorrentService():
                     if last and now - last < 180:
                         return
                     _DELETED_RECENT[h] = now
+                    mark_at, mark_hash = now, h
                     for k, v in list(_DELETED_RECENT.items()):
                         if now - v > 600:
                             _DELETED_RECENT.pop(k, None)
@@ -1337,6 +1343,12 @@ class QBTorrentService():
             except Exception as e:  # noqa: BLE001
                 logger.debug(f"发送删种通知失败（不影响删种）: {e}")
         except Exception as e:  # noqa: BLE001
+            if mark_at is not None:
+                # 写库没成功：撤掉这次占位，让下一轮（或另一条规则）还能记这条删种。
+                # 只在占位仍是自己写的那个时间戳时才撤，避免把别的线程刚占的名额删掉。
+                with _DELETED_LOCK:
+                    if _DELETED_RECENT.get(mark_hash) == mark_at:
+                        _DELETED_RECENT.pop(mark_hash, None)
             logger.warning(f"记录删种记录失败: {e}")
 
     def brush_site_names(self):

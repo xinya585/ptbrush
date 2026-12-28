@@ -633,11 +633,12 @@ def main():
 
     # 每天 09:05 发「每日汇总」：按自然日 0 点起、一个参与刷流的站点一条（加种、删种、当日上传）。
     # 通知总开关没开、或没有渠道勾「每日汇总」时，这个任务只是空转一次（不做查询）。
+    # 注册的是 tasks.notify_daily_summary（带 catch_error）：任务整轮抛异常时会推一条
+    # 「后台任务异常：每日汇总通知」，与其它任务同一口径；daily_summary 在函数内部延迟导入，
+    # 这里不再直接 import notify.summary，注册也就不会因为通知模块的问题一起失败。
     try:
-        from notify.summary import daily_summary as _daily_summary
-
         scheduler.add_job(
-            _daily_summary,
+            tasks.notify_daily_summary,
             "cron",
             hour=9,
             minute=5,
