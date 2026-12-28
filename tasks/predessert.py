@@ -256,12 +256,9 @@ def _sync_names(site_map: dict) -> list:
                 if not isinstance(item, dict):
                     continue
                 domain = _norm_domain(item.get("domain") or item.get("base_url") or "")
-                hit = site_map.get(domain)
-                if not hit:
-                    # 配置里写的是子域名入口、库里的主域名也不同时，按站点键（去掉子域名）
-                    # 再查一次，别让这类站的站名永远跟不上库
-                    canon = site_domain_of(domain)
-                    hit = site_map.get(canon) if canon and canon != domain else None
+                # 配置里写的是子域名入口、库里的主域名也不同时，按站点键（去掉子域名）
+                # 再查一次，别让这类站的站名永远跟不上库（图标与适配比对走同一个 helper）
+                hit = _map_lookup(site_map, domain)
                 if not hit:
                     continue
                 lib_name = str(hit[1] or "").strip()
@@ -450,6 +447,24 @@ def library_icon(domain: str):
     return (hit[0], hit[1]) if hit else None
 
 
+def _map_lookup(site_map: dict, domain: str):
+    """在 domain → (sid, 库名) 表里查一个站，查不到再按站点键口径查一次。
+
+    库里的域名常写子域名入口（pt.luckpt.de、zp.m-team.io），而配置侧存的是站点键
+    （luckpt.de、m-team.io）；反过来，用户手写过 `domain = "pt.xxx"` 的配置又会带着
+    子域名去查主域名口径的表。以前只有站名同步做了这一步，图标和适配比对直接
+    `site_map.get(domain)`，于是这类站「站名跟得上库、图标永远是空白、适配变化也
+    永远不报警」——三条链路对不上同一个站。
+    """
+    hit = site_map.get(domain)
+    if hit:
+        return hit
+    canon = site_domain_of(domain)
+    if canon and canon != domain:
+        return site_map.get(canon)
+    return None
+
+
 def _used_sites() -> dict:
     """我们配置里在用的站点：domain → SiteModel。"""
     cfg = PTBrushConfig()
@@ -468,7 +483,7 @@ def _sync_icons(repo: Path, site_map: dict, used: dict) -> dict:
     online = []
     icons_dir = repo / "site_favicon"
     for domain, site in used.items():
-        hit = site_map.get(domain)
+        hit = _map_lookup(site_map, domain)
         content = b""
         sid = ""
         if hit:
@@ -524,7 +539,7 @@ def _sync_adapters(repo: Path, site_map: dict, used: dict) -> list:
     SNAPSHOT_DIR.mkdir(parents=True, exist_ok=True)
     changed = []
     for domain in used:
-        hit = site_map.get(domain)
+        hit = _map_lookup(site_map, domain)
         if not hit:
             continue
         sid = hit[0]
@@ -556,8 +571,25 @@ def _sync_adapters(repo: Path, site_map: dict, used: dict) -> list:
 
 
 def _write_report(payload: dict) -> None:
+    """写更新报告（原子替换）。
+
+    站点页会在每次打开时读这份报告判断「要不要后台补一次更新」，直接 write_text
+    时读的一方可能读到半截 JSON：解析失败就当成「从没更新过」，于是刚更新完又触发
+    一轮下载。先写临时文件再 replace，读到的要么是旧报告、要么是完整的新报告。
+    """
     REPORT_FILE.parent.mkdir(parents=True, exist_ok=True)
-    REPORT_FILE.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+    tmp = REPORT_FILE.with_name(f"{REPORT_FILE.name}.tmp-{uuid.uuid4().hex[:8]}")
+    text = json.dumps(payload, ensure_ascii=False, indent=2)
+    try:
+        tmp.write_text(text, encoding="utf-8")
+        tmp.replace(REPORT_FILE)
+    except OSError:
+        # 临时文件写不了（磁盘满/权限）时退回直接写：报告本身不是关键数据
+        try:
+            tmp.unlink()
+        except OSError:
+            pass
+        REPORT_FILE.write_text(text, encoding="utf-8")
 
 
 def read_report() -> dict:
@@ -578,11 +610,16 @@ def maybe_update_async(min_hours: float = 72, retry_hours: float = 6) -> bool:
     连续刷新页面不会反复触发下载。
     """
     now = datetime.now()
+    report = read_report()
     try:
-        last = datetime.strptime(str(read_report().get("time") or ""), "%Y-%m-%d %H:%M:%S")
+        last = datetime.strptime(str(report.get("time") or ""), "%Y-%m-%d %H:%M:%S")
     except Exception:  # noqa: BLE001
         last = None
-    if last and (now - last).total_seconds() < min_hours * 3600:
+    # 上一次是失败的话，不该跟着「成功要隔 72 小时」的节奏等：一次临时断网
+    # （GitHub 超时、解压失败）按 72 小时算，等于这周都不再试了，retry_hours 白写。
+    # 成功（含 304 跳过）才用 min_hours，失败用 retry_hours。
+    window = min_hours if report.get("ok") else retry_hours
+    if last and (now - last).total_seconds() < window * 3600:
         return False
     try:
         tried = datetime.strptime(TRY_FILE.read_text(encoding="utf-8").strip(), "%Y-%m-%d %H:%M:%S")
@@ -663,16 +700,18 @@ def _do_update(reason: str) -> dict:
                 pass
 
         site_map = _site_map(REPO_DIR)
-        used = _used_sites()
         report["repo_sites"] = len(list((REPO_DIR / "site_config" / "sites").glob("*.json")))
-        report["matched_sites"] = len([d for d in used if d in site_map])
 
-        # 站名先同步（紧跟库里的中文名），再同步图标：图标写入要用站点当前的名字
+        # 站名先同步（紧跟库里的中文名），再算「在用的站点」：图标记录里写的是站点
+        # 当前名字，拿改名前的 SiteModel 会把旧名写进图标行；更麻烦的是内容没变时
+        # save_icon 直接返回不动那一行，旧名字就永远停在那里了。
         try:
             report["names_updated"] = _sync_names(site_map)
         except Exception as e:  # noqa: BLE001
             logger.warning(f"[pre-dessert-sites] 站名同步异常（跳过）：{e}")
             report["names_updated"] = []
+        used = _used_sites()
+        report["matched_sites"] = len([d for d in used if _map_lookup(site_map, d)])
         icons = _sync_icons(REPO_DIR, site_map, used)
         report["icons"] = icons
         try:
