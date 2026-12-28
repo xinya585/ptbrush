@@ -21,6 +21,7 @@ from ptsite.throttle import (
     MAX_WAIT,
     SiteRateLimited,
     acquire as acquire_slot,
+    cooldown_left,
     defer as defer_site,
     parse_cooldown,
 )
@@ -306,10 +307,20 @@ def _new_session(site: SiteModel) -> requests.Session:
 
 
 def _acquire(site: SiteModel) -> None:
-    """按站点三元组申请一次请求许可；冷却太长就放弃这一轮。"""
+    """按站点三元组申请一次请求许可；只有远端冷却太长时才放弃这一轮。"""
     key = _domain(site)
-    own_gap = float(getattr(site, "limit_seconds", 0) or 0) + 0.05
+    # 自己配的配额上限：相邻最小间隔，以及「每 N 秒最多 M 个」的窗口长度 N。
+    # 两者产生的等待都可能超过 MAX_WAIT，都不是限流信号，等够就该放行。
+    own_wait = max(
+        float(getattr(site, "limit_seconds", 0) or 0),
+        float(getattr(site, "limit_interval", 0) or 0),
+    ) + 0.05
     while True:
+        # 远端 429 的整站冷却先单独看：只有它才可能「等不起」。
+        # 不先看这一项、只按延迟大小判断，会把用户自配的慢速配额当成限流吞掉。
+        left = cooldown_left(key)
+        if left > MAX_WAIT:
+            raise SiteRateLimited(f"站点处于限流冷却中，剩余 {int(left)} 秒")
         delay = acquire_slot(
             key,
             getattr(site, "limit_seconds", 0) or 0,
@@ -318,9 +329,9 @@ def _acquire(site: SiteModel) -> None:
         )
         if delay <= 0:
             return
-        # 自己配的最小间隔（慢站填得比 MAX_WAIT 还大）不是限流，等够就行：
+        # 自己配的最小间隔 / 窗口配额（慢站填得比 MAX_WAIT 还大）不是限流，等够就行：
         # 不然这类站的账号刷新每次都在第二回请求上失败，报「处于限流冷却中」。
-        if delay > own_gap and delay > MAX_WAIT:
+        if delay > own_wait and delay > MAX_WAIT:
             raise SiteRateLimited(f"站点处于限流冷却中，剩余 {int(delay)} 秒")
         time.sleep(delay + 0.03)
 

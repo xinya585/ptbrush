@@ -290,18 +290,31 @@ class BaseSiteSpider(ABC):
             return
 
         while True:
+            # 远端 429 的整站冷却先单独看：只有它才可能「等不起」，剩余太长就放弃本轮。
+            # 不看这一项、只按下面的延迟大小判断，会把用户自己配的慢速配额一起吞掉。
+            left = cooldown_left(self.domain_key)
+            if left > MAX_WAIT:
+                raise SiteRateLimited(
+                    f"站点 {self.site_name} 正在限流冷却中，剩余 {int(left)} 秒，稍后再试"
+                )
             delay = acquire_slot(
                 self.domain_key, self.limit_seconds, self.limit_interval, self.limit_count
             )
             if delay <= 0:
                 return
-            # 自己配的「相邻两次请求最小间隔」不是限流信号，等够就该放行。
+            # 自己配的配额（相邻最小间隔 limit_seconds，**以及窗口内最多几次
+            # limit_interval / limit_count**）都不是限流信号，等够就该放行。
             # 以前这里不分来源，延迟只要超过 MAX_WAIT 就抛「请求过于频繁」：
             # 慢站把间隔填到 120 秒以上（比如 180）之后，该站每一次抓种、下载种子、
             # 刷新账号都会在第二次请求起直接失败，报错还是「请求过于频繁」——
             # 参数看着生效了，实际把站变成完全不可用，也查不到原因。
-            own_gap = float(self.limit_seconds or 0) + 0.05
-            if delay > own_gap and delay > MAX_WAIT:
+            # 那次只补了 limit_seconds；「每 N 秒最多 M 个」这种写法（比如
+            # limit_interval=180 / limit_count=2）的等待同样能达到 N 秒，依然会被判成限流，
+            # 所以这里要取两个自配上限里更大的那个。
+            own_wait = max(
+                float(self.limit_seconds or 0), float(self.limit_interval or 0)
+            ) + 0.05
+            if delay > own_wait and delay > MAX_WAIT:
                 raise SiteRateLimited(
                     f"站点 {self.site_name} 请求过于频繁，需要再等 {int(delay)} 秒"
                 )
