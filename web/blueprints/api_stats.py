@@ -272,7 +272,17 @@ def get_brush_sites():
             up = int(snap.upload or 0) if snap else 0
             dl = int(snap.download or 0) if snap else 0
             today_up = today_dl = 0
-            if snap and base and base.id != snap.id and up and int(base.upload or 0):
+            # 现状快照还停在昨天（今天一条成功快照都没刷出来）时不算「今日增量」：
+            # 否则算出来的是昨天一整天的增量，却被当成「今日上传」显示出来。
+            # 「每日汇总」通知在同一分支上直接回「未知」，两边口径要对齐。
+            if (
+                snap
+                and str(getattr(snap, "updated_day", "") or "") == today
+                and base
+                and base.id != snap.id
+                and up
+                and int(base.upload or 0)
+            ):
                 today_up = max(0, up - int(base.upload or 0))
                 today_dl = max(0, dl - int(base.download or 0))
             # 站点账号页的「下载量」本身只累计计费流量：免费种子下多少都不涨
