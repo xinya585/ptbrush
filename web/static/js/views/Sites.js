@@ -413,6 +413,7 @@ export default defineComponent({
             // 说明展开状态、上一次的凭据报错都不跨站点残留
             helpOpen.value = false;
             secretError.value = '';
+            secretState.value = 'idle';
             const aliases = downloaders.value.map(d => d.alias);
             const bound = (site.downloader || '').trim();
             draft.value = {
@@ -470,6 +471,7 @@ export default defineComponent({
             rssNoteOpen.value = false;
             helpOpen.value = false;
             secretError.value = '';
+            secretState.value = 'idle';
             modal.value = true;
         }
 
@@ -528,6 +530,10 @@ export default defineComponent({
         // 凭据按需取：列表接口只给「有没有」，编辑框打开（或点「查看」）时才拿明文
         const secretBusy = ref(false);
         const secretError = ref('');
+        // 明文的加载状态：idle 没存过凭据 / loading / ok 已拿到明文 / failed 没取到。
+        // 只有 ok 时「输入框空着」才等于「用户要清空」；否则提交 *** 让后端沿用原值，
+        // 免得一次保存把加载失败的站点登录态抹掉（见 buildPayload）。
+        const secretState = ref('idle');
         // 请求序号：连续打开两个站时，先发的请求晚回来不能写进后开的那个站
         // （否则会出现 A 站的 Cookie 被填进 B 站编辑框、一保存就把 B 站凭据改掉）
         let secretSeq = 0;
@@ -538,6 +544,7 @@ export default defineComponent({
             const seq = ++secretSeq;
             secretBusy.value = true;
             secretError.value = '';
+            secretState.value = 'loading';
             try {
                 const res = await api.get(`/api/sites/${encodeURIComponent(key)}/secret`);
                 const d = draft.value;
@@ -551,8 +558,10 @@ export default defineComponent({
                     const loaded = res.headers.map(h => ({ key: (h && h.key) || '', value: (h && h.value) || '' }));
                     if (force || !(d.headers || []).length) d.headers = loaded;
                 }
+                secretState.value = 'ok';
             } catch (e) {
                 if (seq !== secretSeq) return;
+                secretState.value = 'failed';
                 secretError.value = e.message || '凭据加载失败，可以点「查看」重试';
             } finally {
                 if (seq === secretSeq) secretBusy.value = false;
@@ -574,6 +583,12 @@ export default defineComponent({
             const rssUrl = (d.rss_url || '').trim();
             // 优先级留空才回默认 5；填 0 是合法值（最高优先级），不能被当成「没填」
             const priorityRaw = d.priority === '' || d.priority === null || d.priority === undefined ? 5 : Number(d.priority);
+            // 凭据（Cookie / API Key / Token）：列表接口不下发明文，靠 /secret 按需取。
+            // 明文还没取到（没加载完或加载失败）时输入框是空的，这时空值不能当成
+            // 「用户要清空」——提交 *** 让后端沿用原值，否则一次保存就把站点登录态抹掉。
+            // 只有明文确实加载成功（secretState==='ok'），空输入框才代表清空。
+            const secretReady = secretState.value === 'ok';
+            const keepSaved = (has, value) => !secretReady && has === true && !String(value || '').trim();
             return {
                 old_domain: oldDomain.value,
                 name: (d.name || '').trim(),
@@ -590,11 +605,11 @@ export default defineComponent({
                 // 注意别写成 Number(d.priority) || 5：0 是合法值（最高优先级），
                 // 会被 || 当成假值悄悄改成 5，用户设了 P0 保存后变 P5。
                 priority: Math.max(0, Math.min(999, Math.round(Number.isFinite(priorityRaw) ? priorityRaw : 5))),
-                cookie: d.cookie || '',
-                api_key: d.api_key || '',
+                cookie: keepSaved(d.has_cookie, d.cookie) ? '***' : (d.cookie || ''),
+                api_key: keepSaved(d.has_api_key, d.api_key) ? '***' : (d.api_key || ''),
                 // proxy 是站点开关：打开后走常规设置里的全局代理
                 proxy: !!d.proxy,
-                token: d.token || '',
+                token: keepSaved(d.has_token, d.token) ? '***' : (d.token || ''),
                 // public 已从界面下线，不上报，保存时沿用配置文件里的原值
                 // 本站排除关键词：抓种阶段按种子名命中即跳过（只对本站生效）
                 filter: (d.filter || '').trim(),
@@ -1765,7 +1780,7 @@ export default defineComponent({
                                                 type="textarea"
                                                 :rows="5"
                                                 :placeholder="secretPlaceholder(draft.cookie, '粘贴浏览器里该站点的整条 Cookie', draft.has_cookie)" />
-                                            <div class="sm-help">F12 → 网络 → 任意请求 → 请求头里的整条 Cookie；留空保存即沿用旧值。</div>
+                                            <div class="sm-help">F12 → 网络 → 任意请求 → 请求头里的整条 Cookie。清空后保存 = 删除已存的 Cookie（不想动就别清空，直接保存）。</div>
                                             <div v-if="secretError" class="sm-help warn">{{ secretError }}</div>
                                         </div>
                                     </el-tab-pane>
@@ -1794,7 +1809,7 @@ export default defineComponent({
                                                     <el-button v-if="draft.has_token" link size="small" :loading="secretBusy" @click="loadSecret(draft, true)">查看</el-button>
                                                 </div>
                                                 <el-input v-model="draft.token" :placeholder="secretPlaceholder(draft.token, '一般留空', draft.has_token)" />
-                                                <div class="sm-help">有 API Key 时优先用 API Key。M-Team 只填 API Key 只能读账号名，要读上传 / 下载量必须填 Cookie。</div>
+                                                <div class="sm-help">有 API Key 时优先用 API Key。M-Team 只填 API Key 只能读账号名，要读上传 / 下载量必须填 Cookie。清空后保存 = 删除已存的 Key。</div>
                                             </div>
                                         </div>
                                     </el-tab-pane>

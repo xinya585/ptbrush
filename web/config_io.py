@@ -181,12 +181,27 @@ def merge_with_mask(old: Dict[str, Any], new: Dict[str, Any]) -> Dict[str, Any]:
         merged_site.update({k: v for k, v in site.items() if v is not None})
         site = merged_site
 
-        if is_masked(site.get("cookie", "")):
+        # 站点 Cookie：与 api_key 同一口径——显式提交空值 = 清空，掩码 = 沿用旧值。
+        # 顺序同样不能反（is_masked("") 为 True）。
+        raw_cookie = site.get("cookie")
+        if "cookie" in site and not str(raw_cookie or "").strip():
+            site.pop("cookie", None)
+        elif is_masked(raw_cookie or ""):
             site["cookie"] = old_site.get("cookie", "")
         # 站点级 API Key 同属敏感字段。老站点本来没有这个键时不要凭空写上空的 api_key，
         # 免得每保存一次配置就多出一行 `api_key = ""`（纯脏数据，翻 diff 时很吵）
-        if is_masked(site.get("api_key", "") or "") and "api_key" in old_site:
-            site["api_key"] = old_site.get("api_key", "")
+        raw_key = site.get("api_key")
+        # 顺序不能反：is_masked("") 也是 True（空串被视为「保留旧值」），先判显式清空。
+        if "api_key" in site and not str(raw_key or "").strip():
+            # 显式清空（这次确实提交了空 api_key）：toml 里不留 `api_key = ""` 这种脏数据，
+            # 与 rss_url 的清空口径一致；没提交这个键时 `"api_key" in site` 就不成立，
+            # 老站点的 Key 不会被「默认空串」误清。
+            site.pop("api_key", None)
+        elif is_masked(raw_key or ""):
+            if "api_key" in old_site:
+                site["api_key"] = old_site.get("api_key", "")
+            else:
+                site.pop("api_key", None)
 
         # 适配器参数：UI 只改 rss_url 这类少数字段，手工写进 toml 的 pages/request_interval
         # 等不能被保存动作抹掉，所以以老配置为底再叠加新值

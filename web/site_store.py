@@ -159,10 +159,23 @@ def build_site(payload: Dict[str, Any], base: Optional[Dict[str, Any]] = None) -
             src = "library" if (not lib or new_name == lib) else "user"
     merged["name_source"] = src
 
-    # 掩码 / 空值的敏感字段沿用原值
+    # 掩码 / 未提交的敏感字段沿用原值；**显式提交了空值 = 用户要清空**。
+    # 以前「空值一律沿用原值」，结果用户想把某站的 Cookie / API Key 删掉（换用
+    # CookieCloud 自动注入、站点不再需要登录、Key 填错了要清掉）在界面上永远做不到：
+    # 清空保存后旧值又回来，只能手改 config.toml。凭据明文从 /secret 按需取，
+    # 输入框空着有两种含义，前端会在「明文没取到」时提交 *** 而不是空串，
+    # 所以这里收到空串就可以认定是用户主动清空。
     for field in ("cookie", "api_key", "token"):
         value = merged.get(field, "")
-        if is_masked(value) or (value in (None, "") and base and base.get(field)):
+        explicit = field in incoming
+        # 顺序不能反：is_masked("") 也是 True（空串一直被视为「保留旧值」），
+        # 所以「显式清空」必须先判——前端带了这个键、值是空的，就是用户要删掉它；
+        # 没带这个键才是「保留」。
+        if explicit and not str(value or "").strip():
+            merged[field] = ""
+        elif is_masked(value):
+            merged[field] = (base or {}).get(field, "")
+        elif value in (None, "") and base and base.get(field):
             merged[field] = (base or {}).get(field, "")
 
     headers = merged.get("headers")
