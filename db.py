@@ -167,6 +167,9 @@ class SiteUserData(peewee.Model):
         )
 
 
+BASELINE_MAX_AGE_DAYS = 1   # 基线最多能比今天早 1 天（即落在昨天 0 点之后）
+
+
 def site_snapshot_baseline(domain: str, today: str):
     """取「现状快照 + 今日增量基线」，返回 (snap, base, fell_back)。
 
@@ -178,6 +181,8 @@ def site_snapshot_baseline(domain: str, today: str):
     - 现状：最近一条；若这条是失败或无流量的空快照，退回最近一次成功的（fell_back=True）
     - 基线：今天之前最后一条有流量的（≈ 0 点那个点，能把 0 点起的上传全算上）→
       今天最早一条有流量的（昨天没有任何快照时的退路）→ 今天之前最后一条
+    - 基线太老（早于昨天 0 点，站点断更 / 容器停过一整天）时按「没有基线」返回 None，
+      否则相减出来的是好几天的累计增量，会被当成「今天上传」。
     """
     snap = (
         SiteUserData.select()
@@ -241,6 +246,19 @@ def site_snapshot_baseline(domain: str, today: str):
             )
             if base is not None and base.id == snap_id:
                 base = None
+    # 基线太老时不能相减：站点断更、容器停过一整天时，第一档会取到几天前的最后一条，
+    # 用它算「今天上传」等于把好几天的累计增量当成今天的量发出去（仪表盘和每日汇总
+    # 共用这一套，两边会一起虚高）。基线必须落在「昨天 0 点之后」才算能用；
+    # 更早的按「没有基线」返回，调用方本来就有 base 为空的口径（显示 0 / 回未知）。
+    if base is not None:
+        try:
+            today_start = datetime.strptime(str(today), "%Y-%m-%d")
+        except (TypeError, ValueError):
+            today_start = datetime.now().replace(hour=0, minute=0, second=0, microsecond=0)
+        oldest = today_start - timedelta(days=BASELINE_MAX_AGE_DAYS)
+        created = getattr(base, "created_time", None)
+        if created is not None and created < oldest:
+            base = None
     return snap, base, fell_back
 
 

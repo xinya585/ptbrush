@@ -124,9 +124,26 @@ def save_snapshot(site: Any, result: Dict, domain: str = "") -> Optional[SiteUse
             updated_day=now.strftime("%Y-%m-%d"),
             updated_time=now.strftime("%H:%M:%S"),
         )
-        row = SiteUserData.create(**payload)
+        row = (
+            SiteUserData.select()
+            .where(
+                (SiteUserData.domain == key)
+                & (SiteUserData.updated_day == payload["updated_day"])
+                & (SiteUserData.updated_time == payload["updated_time"])
+            )
+            .first()
+        )
+        if row is None:
+            return SiteUserData.create(**payload)
+        # 同一秒又抓到一次（手动刷新正好撞上定时轮询）：把这一秒的快照覆盖成本次结果。
+        # 以前直接 create，唯一键冲突后整条丢弃、只留一行 warning —— 快照序列少一个点，
+        # 仪表盘与每日汇总的「今日增量基线」可能因此落到更早的那条上（或干脆找不到基线）。
+        # 同一秒本来就分不出先后，用后到的数据覆盖是唯一不丢信息的做法。
+        for field, value in payload.items():
+            setattr(row, field, value)
+        row.save()
         return row
-    except Exception as e:  # 唯一键冲突（同一秒重复抓）/ 站点改版导致字段怪值，都不该拖垮抓取
+    except Exception as e:  # 站点改版导致字段怪值等，不该拖垮抓取
         logger.warning(f"站点 {key} 快照写入失败：{e}")
         return None
 
