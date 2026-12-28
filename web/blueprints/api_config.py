@@ -226,7 +226,13 @@ def _payload_to_toml_dict(payload: ConfigPayload) -> dict:
         options = {"rss_url": s.rss_url, "user_agent": s.user_agent}
         if s.timeout is not None:
             options["timeout"] = s.timeout
-        item["options"] = {k: v for k, v in options.items() if v not in (None, "")}
+        # rss_url 即使为空也要提交：空串在 merge_with_mask 里就是「这站不再用 RSS」的
+        # 信号（那边会真的把 options.rss_url 删掉）。这里若把空值一起过滤掉，键就整个
+        # 消失，下游只能当成「页面没提交这个字段」而保留老地址——用户把 RSS 地址清空
+        # 再保存，地址又变回原样，站点仍在按旧地址抓种，界面上却看不出区别。
+        item["options"] = {
+            k: v for k, v in options.items() if k == "rss_url" or v not in (None, "")
+        }
         sites_dict.append(item)
 
     brush_dict = {

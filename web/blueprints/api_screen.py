@@ -15,7 +15,7 @@ from web.auth import login_required
 api_screen_bp = Blueprint("api_screen", __name__)
 
 # 屏幕上的顺序、名字和配色。id 就是 main.py 里 add_job 的 id；
-# 没写 id 的几个任务 APScheduler 用函数名当 id，这里照样能对上。
+# 万一哪天有任务没写 id（APScheduler 会拿函数名当 id），按函数名兜底也能对上。
 # accent 只影响前端配色，四个一组循环用完即可。
 SCREEN_TASKS = [
     {
@@ -242,8 +242,8 @@ def screen_tasks():
 
         jobs = {}
         for job in (snap.get("jobs") or []):
-            # 有显式 id 的任务按 id 认；main.py 里没写 id 的三个（速率采样/种子采样/VACUUM）
-            # 拿到的是随机 uuid，只能按函数名认
+            # 有显式 id 的任务按 id 认（main.py 现在每个任务都显式给了 id）；
+            # 函数名再兜一层，以后新增任务忘写 id 时屏幕也不会静默漏掉它
             if job.get("id"):
                 jobs[job["id"]] = job
             if job.get("func_name"):

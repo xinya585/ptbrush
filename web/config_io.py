@@ -248,13 +248,19 @@ def merge_with_mask(old: Dict[str, Any], new: Dict[str, Any]) -> Dict[str, Any]:
 
 
 def ensure_secret_key() -> str:
-    """启动时调用：若 [web].secret_key 为空，生成并写回；返回当前 secret_key。"""
-    raw = read_raw()
-    web = raw.get("web") or {}
-    if web.get("secret_key"):
-        return web["secret_key"]
-    new_key = os.urandom(32).hex()
-    web["secret_key"] = new_key
-    raw["web"] = web
-    atomic_write(raw)
-    return new_key
+    """启动时调用：若 [web].secret_key 为空，生成并写回；返回当前 secret_key。
+
+    生成动作也是「读-判断-写」，必须整段持锁：不然两个写者（Web 启动 + CLI
+    `--reset-password`、或便携版被双击两次）各自读到空值、各自生成一把新 key、
+    后写的覆盖前面的，先那一批 session 就全失效了。
+    """
+    with _LOCK:
+        raw = read_raw()
+        web = raw.get("web") or {}
+        if web.get("secret_key"):
+            return web["secret_key"]
+        new_key = os.urandom(32).hex()
+        web["secret_key"] = new_key
+        raw["web"] = web
+        atomic_write(raw)
+        return new_key
