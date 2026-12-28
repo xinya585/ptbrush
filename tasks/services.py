@@ -4567,7 +4567,10 @@ class BrushService():
             # 下载前再兜一道：配置可能刚刚被改过
             if torrent.hit_and_run and site_exclude_hr:
                 logger.info(f"跳过 H&R 种子（按站点/全局排除H&R设置）: {torrent.name} (站点:{torrent.site})")
-                self._set_brushed(torrent)
+                # 不标记为「已处理」：和站点配额那条同理，「排除 H&R」是用户随时能改回的开关。
+                # 以前这里顺手 _set_brushed，之后用户把「排除 H&R」关掉（想刷 H&R 种），
+                # 这批候选已经被永久打成 brushed，再也不会被挑中——明明是配置过滤掉的，
+                # 却被当成「已经处理过了」。
                 continue
 
             # 站点体积配额：该站已有占用 + 这颗的体积 超过该站上限就跳过（体积未知的放行，
