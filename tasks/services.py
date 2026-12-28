@@ -2884,6 +2884,11 @@ class QBTorrentService():
         failed_bytes = 0
         for qb, torrents, qb_bytes in by_qb.values():
             hashes = [t.hash for t in torrents if t.hash]
+            # 这一批里「拿不到 hash、删不了」的体积。删除失败时要从 qb_bytes 里扣掉它，
+            # 因为这份体积上面已经加进 failed_bytes 过一次了：qb_bytes 是整批（含 missing），
+            # 再加一次就是把这几颗算了两遍 —— 「删后总量」虚高，日志会据此建议用户去放宽
+            # 「保种总量」上限，实际盘上并没有那么满。
+            missing_bytes = 0
             if not hashes:
                 # 全都没有 hash（qB 拉不到指纹）：这批没法删，体积同样要算回未腾出
                 deferred_fail += len(torrents)
@@ -2910,12 +2915,12 @@ class QBTorrentService():
                 qb.reannounce(hashes)
                 if not qb.delete_torrents(hashes):
                     deferred_fail += len(hashes)
-                    failed_bytes += qb_bytes
+                    failed_bytes += max(0, qb_bytes - missing_bytes)
                     continue
             except Exception as e:  # noqa: BLE001
                 logger.warning(f"保种总量删种执行失败（下一轮重试）: {e}")
                 deferred_fail += len(hashes)
-                failed_bytes += qb_bytes
+                failed_bytes += max(0, qb_bytes - missing_bytes)
                 continue
             deleted += len(hashes)
             for t in torrents:
