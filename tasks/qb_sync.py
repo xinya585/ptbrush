@@ -60,11 +60,17 @@ def _bdecode_skip(data: bytes, i: int) -> int:
         return data.index(b"e", i) + 1
     if c in (b"l", b"d"):
         i += 1
-        while data[i:i + 1] != b"e":
+        while True:
+            # 必须显式判越界：data[i:i+1] 取到头之后是 b""，而 b"" != b"e" 恒真，
+            # 截断的 .torrent（导出中断、种子损坏）会在这里死循环，把整个同步任务
+            # 连同调度线程一起挂住，只能重启容器才恢复。抛出去由调用方按解析失败处理。
+            if i >= len(data):
+                raise ValueError("bencode 数据被截断（长度 %d）" % len(data))
+            if data[i:i + 1] == b"e":
+                return i + 1
             if c == b"d":
                 i = _bdecode_skip(data, i)  # key
             i = _bdecode_skip(data, i)      # value
-        return i + 1
     return _bdecode_str(data, i)[1]
 
 
@@ -76,18 +82,24 @@ def _bdecode_value(data: bytes, i: int) -> Tuple[Any, int]:
     if c == b"l":
         i += 1
         out = []
-        while data[i:i + 1] != b"e":
+        while True:
+            if i >= len(data):  # 同上：截断时不能让 while data[i:i+1] != b"e" 空转
+                raise ValueError("bencode 列表被截断（长度 %d）" % len(data))
+            if data[i:i + 1] == b"e":
+                return out, i + 1
             value, i = _bdecode_value(data, i)
             out.append(value)
-        return out, i + 1
     if c == b"d":
         i += 1
         out = {}
-        while data[i:i + 1] != b"e":
+        while True:
+            if i >= len(data):
+                raise ValueError("bencode 字典被截断（长度 %d）" % len(data))
+            if data[i:i + 1] == b"e":
+                return out, i + 1
             key, i = _bdecode_str(data, i)
             value, i = _bdecode_value(data, i)
             out[key] = value
-        return out, i + 1
     return _bdecode_str(data, i)
 
 
