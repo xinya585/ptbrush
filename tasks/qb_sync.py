@@ -321,6 +321,19 @@ def _pick_by_size(fetcher, picks: List[Tuple[int, Dict[str, Any]]],
 
     if not hits:
         return "", None, checks, "候选体积都对不上（可能只选了部分文件，或站内已无此资源）"
+
+    # 名字完全一致（squash 后一字不差、rel==2）是比「体积相近」更强的证据。体积校验的职责
+    # 是从模糊命中里挑一条，不能反过来把唯一一条完全同名的候选否掉：H.265 / H265、
+    # HDR10+ 这类只差标点的同名种子，以前会因为另有模糊命中体积几乎一样，被判「无法唯一
+    # 确定」而白留给「同步 qB 种子」。
+    strong = [h for h in hits if h[0] == 2]
+    if strong:
+        strong.sort(key=lambda x: abs(x[3] - qb_size))
+        if len(strong) > 1 and abs(strong[0][3] - strong[1][3]) <= max(strong[0][3] * 0.01, 16 * 1024 * 1024):
+            return "", None, checks, "有多条同名同体积的候选，无法唯一确定"
+        best = strong[0]
+        return best[1], best[2], checks, "搜索 + 体积校验（名字完全一致）"
+
     if len(hits) > 1:
         hits.sort(key=lambda x: (-x[0], abs(x[3] - qb_size)))
         # 前两条体积几乎一样又都只是模糊匹配：无法唯一确定，宁可不认
@@ -552,11 +565,13 @@ def sync_unknown_torrents(apply: bool = True, limit: int = MAX_ITEMS,
                 if not qb_hash:
                     continue
                 total += 1
-                hash_key = qb_hash.strip().lower()
-                if hash_key in known:
+                # 变量名不能叫 hash_key：那是 db 里导入的归一化函数，同名会把函数遮蔽成字符串，
+                # 本函数以后任何一次 hash_key(...) 调用都会 TypeError。
+                hkey = qb_hash.strip().lower()
+                if hkey in known:
                     recognized += 1
                     continue
-                if only_hash and hash_key != str(only_hash).strip().lower():
+                if only_hash and hkey != str(only_hash).strip().lower():
                     continue
                 if qb_hash in seen:
                     continue

@@ -152,7 +152,8 @@ def update_node():
     body = request.get_json(silent=True) or {}
     key = str(body.get("node") or "").strip().lower()
     if key not in update.NODES:
-        return jsonify({"error": "节点只能是 cf / ov"}), 400
+        # 别把「cf / ov」写死：节点表在 update.NODES，加/换节点后这句提示就会说谎
+        return jsonify({"error": "节点只能是 " + " / ".join(update.NODE_ORDER)}), 400
 
     raw = read_raw()
     section = dict(raw.get("update") or {})

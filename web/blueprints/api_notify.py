@@ -108,7 +108,12 @@ def update_notify():
             cid += "_"
         ids.add(cid)
         channel.id = cid
-        channel.params = {k: str(v) for k, v in (channel.params or {}).items()}
+        # 空值必须落成空串：前端某格没填会传 null，str(None) 会变成字符串 "None"，
+        # 于是「必填校验」认为已经填了、发送侧带着字面量 None 去请求平台，报一段看不懂的错。
+        # 与 CookieCloud 那次（传 null 落成 "None"）是同一种坑。
+        channel.params = {
+            k: ("" if v is None else str(v)) for k, v in (channel.params or {}).items()
+        }
         channel.name = (channel.name or "").strip()[:40]
         channels.append(channel)
 
