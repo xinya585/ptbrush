@@ -20,6 +20,9 @@ from model import Torrent
 from ptsite.base import BaseSiteSpider, opt_number, strip_tags
 
 ID_RE = re.compile(r"(?:id|torrent_id|tid)=(\d+)", re.I)
+# 「id → 下载地址」缓存的上限：每轮每站整页 ~50 条，长年累月会一直涨。
+# 超过就丢掉最早的一半，保证内存有天花板，同时最近用到的全留着。
+LINK_CACHE_LIMIT = 20000
 SIZE_RE = re.compile(r"^([\d,]+(?:\.\d+)?)\s*(TiB|GiB|MiB|KiB|TB|GB|MB|KB|B)$", re.I)
 SIZE_UNITS = {
     # 同 nexusphp：PT 站/RSS 里写的 "GB" 是 1024 进制（NexusPHP 按 /1024 格式化，
@@ -180,6 +183,34 @@ class RssSpider(BaseSiteSpider):
                     continue
             self.rss_round_ok = True
 
+    def _cache_link(self, torrent_id: str, link: str) -> None:
+        """把「id → 下载地址」记进缓存，并按上限裁掉最早的一半。"""
+        if not link:
+            return
+        self._link_cache[str(torrent_id)] = link
+        if len(self._link_cache) > LINK_CACHE_LIMIT:
+            drop = len(self._link_cache) - LINK_CACHE_LIMIT // 2
+            for key in list(self._link_cache.keys())[:drop]:
+                self._link_cache.pop(key, None)
+
+    @staticmethod
+    def _usable_enclosure(url: str, enc_type: str) -> bool:
+        """enclosure 是不是「种子下载地址」。
+
+        有些站的 <enclosure> 放的是封面图（type=image/jpeg）甚至详情页跳转：原来只要
+        有 enclosure 就拿它当下载地址缓存，而 id 又是从 <link> 里解出来的——加种时拿一张
+        图片的 URL 去下载，必然失败，还会把该站推进失败退避。判据放宽一点：地址里带
+        id（下载页）、以 .torrent 结尾、或 type 声明 Bittorrent 都算；其它一律不信。
+        """
+        if not url:
+            return False
+        low = url.lower()
+        if ID_RE.search(url):
+            return True
+        if low.split("?", 1)[0].endswith(".torrent"):
+            return True
+        return "bittorrent" in (enc_type or "").lower()
+
     def _parse_item(self, item, stats: Optional[Dict[str, int]] = None) -> Optional[Torrent]:
         def _miss(reason: str):
             if stats is not None:
@@ -189,19 +220,21 @@ class RssSpider(BaseSiteSpider):
         title = strip_tags(self._text(item, "title"))
         link = self._text(item, "link")
         enclosure = ""
+        enc_type = ""
         for child in item:
             if child.tag.split("}")[-1].lower() == "enclosure":
                 enclosure = child.attrib.get("url", "")
+                enc_type = child.attrib.get("type", "") or ""
                 break
         target = enclosure or link
         m = ID_RE.search(target or "") or ID_RE.search(link or "")
         if not m:
             return _miss("id")
         torrent_id = int(m.group(1))
-        if enclosure:
-            self._link_cache[str(torrent_id)] = enclosure
+        if self._usable_enclosure(enclosure, enc_type):
+            self._cache_link(str(torrent_id), enclosure)
         elif link:
-            # 没有 <enclosure>、只有 <link> 的源：把「加种时真正会用的地址」提前算好缓存下来。
+            # 没有可用的 <enclosure>、只有 <link> 的源：把「加种时真正会用的地址」提前算好缓存下来。
             # 以前只缓存 enclosure，这类源走到 parse_torrent_link 时兜底传的是空串，
             # _resolve_download_link 又直接把它当结果返回 → 链接为空，每颗种子都记
             # 「获取下载链接失败」，还会把整个站推进失败退避（1440 分钟不再刷）。
@@ -211,7 +244,7 @@ class RssSpider(BaseSiteSpider):
             except Exception:  # noqa: BLE001
                 resolved = link
             if resolved:
-                self._link_cache[str(torrent_id)] = resolved
+                self._cache_link(str(torrent_id), resolved)
 
         if not title:
             return _miss("title")
