@@ -111,6 +111,13 @@ def _send_wechat(params, msg, proxies) -> Tuple[bool, str]:
         resp = _post(url, proxies=proxies, json={"msgtype": "markdown", "markdown": {"content": part}})
         ok, detail = _http_ok(resp)
         if not ok:
+            if idx > 1:
+                # 前面的段已经真的发出去了。这里再报 False，上层会重试整条消息（3 次）
+                # 外加两轮补发，用户会收到同一份日报好几遍。按「已发送」收口，把哪一段
+                # 没发出去写进说明，页面的发送记录里能看到。
+                return True, (
+                    f"前 {idx - 1}/{len(parts)} 段已发出，第 {idx} 段发送失败（为避免重复不再补发）：{detail}"
+                )
             return False, (f"第 {idx}/{len(parts)} 段：{detail}" if len(parts) > 1 else detail)
     return True, _join_note(parts)
 
@@ -282,12 +289,21 @@ def _send_wecom_app(params, msg, proxies) -> Tuple[bool, str]:
                          params={"access_token": token}, json=body)
             ok, detail = _http_ok(resp)
         if not ok:
+            if idx > 1:
+                # 同上：前几段已经发出去了，报 False 只会让上层整条重试 + 补发，
+                # 剩下的人收到重复内容。
+                return True, (
+                    f"前 {idx - 1}/{len(parts)} 段已发出，第 {idx} 段发送失败（为避免重复不再补发）：{detail}"
+                )
             return False, (f"第 {idx}/{len(parts)} 段：{detail}" if len(parts) > 1 else detail)
         bad = _wecom_invalid_receivers(resp)
         if bad and bad not in bad_receivers:
             bad_receivers.append(bad)
     if bad_receivers:
-        return False, "平台接受了请求，但这些接收人不存在或已停用：" + "；".join(bad_receivers)
+        # 平台已经接受了请求（errcode=0），消息投给了有效接收人，只是这里列出的成员/部门/标签
+        # 无效。以前返回 False，上层按「没发出去」重试整条再补发两轮，等于给收到的人重复轰炸；
+        # 发送记录里也一直是 ✗，看不出「其实大部分送到了」。
+        return True, _join_note(parts) + "；但这些接收人不存在或已停用：" + "；".join(bad_receivers)
     return True, _join_note(parts)
 
 
