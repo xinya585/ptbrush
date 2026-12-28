@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import json
 import os
+import threading
 import time
 from datetime import datetime
 from typing import Any, Dict, List, Optional
@@ -49,6 +50,11 @@ MINE_LIMIT = 30
 SHARED_KEYS: List[str] = list(SHARE_KEYS)
 SHARED_KEY_SET = set(SHARED_KEYS)
 
+# share_mine.json 的读改写要串起来：发布 / 删除 / 计数三条路径都在改同一份小 JSON。
+# 以前临时文件名固定成 path+".tmp" 又不加锁，两个请求同时进来会互相踩掉对方的临时文件
+# （一个 os.replace 时另一个的 tmp 已经没了 → FileNotFoundError；或者丢一条刚记下的分享）。
+_MINE_LOCK = threading.RLock()
+
 
 def _mine_path() -> str:
     from paths import data_dir
@@ -71,20 +77,32 @@ def _read_mine() -> List[Dict[str, Any]]:
 def _write_mine(items: List[Dict[str, Any]]) -> None:
     path = _mine_path()
     os.makedirs(os.path.dirname(path), exist_ok=True)
-    tmp = path + ".tmp"
-    with open(tmp, "w", encoding="utf-8") as fh:
-        json.dump(items[:MINE_LIMIT], fh, ensure_ascii=False, indent=2)
-    os.replace(tmp, path)
+    with _MINE_LOCK:
+        # 临时文件名带上 pid + 线程 id：同进程多线程、或旧进程还没退出时都不会撞名
+        tmp = "%s.%d.%d.tmp" % (path, os.getpid(), threading.get_ident())
+        try:
+            with open(tmp, "w", encoding="utf-8") as fh:
+                json.dump(items[:MINE_LIMIT], fh, ensure_ascii=False, indent=2)
+            os.replace(tmp, path)
+        finally:
+            if os.path.exists(tmp):
+                try:
+                    os.unlink(tmp)
+                except OSError:
+                    pass
 
 
 def _remember_share(entry: Dict[str, Any]) -> None:
-    items = [it for it in _read_mine() if it.get("id") != entry.get("id")]
-    items.insert(0, entry)
-    _write_mine(items)
+    # 读改写整段持锁：只锁写入的话，两个并发发布仍会一个覆盖另一个的「新增一条」
+    with _MINE_LOCK:
+        items = [it for it in _read_mine() if it.get("id") != entry.get("id")]
+        items.insert(0, entry)
+        _write_mine(items)
 
 
 def _forget_share(share_id: str) -> None:
-    _write_mine([it for it in _read_mine() if it.get("id") != share_id])
+    with _MINE_LOCK:
+        _write_mine([it for it in _read_mine() if it.get("id") != share_id])
 
 
 def _check_share_values(picked: Dict[str, Any]) -> None:
@@ -693,8 +711,11 @@ def api_share_delete(share_id: str):
     try:
         _call("DELETE", "/api/share/%s" % share_id, headers={"X-Delete-Token": token})
     except Exception as exc:
-        # 平台上已经没有了（删过、被举报隐藏、库被清过），本机记录也一并清掉
-        if "不存在" in str(exc) or "已下架" in str(exc):
+        # 平台上已经没有了（删过、被举报隐藏、库被清过），本机记录也一并清掉。
+        # 主判据是上游状态码：以前只按错误文案里的「不存在/已下架」匹配，上游改一句措辞
+        # 就会退化成 502，用户看到「广场服务异常」却查不出原因。
+        status = int(getattr(exc, "status", 0) or 0)
+        if status in (404, 410) or "不存在" in str(exc) or "已下架" in str(exc):
             _forget_share(share_id)
             _SITES_CACHE["ts"] = 0.0
             return jsonify({"ok": True, "gone": True})
