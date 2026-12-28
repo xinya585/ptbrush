@@ -391,6 +391,24 @@ def backup_import():
                 pass
             auto_name = ""
 
+        # 2.5) 替换前先记下这台机器当前的登录凭据。备份是「站点 / 刷流 / 下载器」的配置快照，
+        # 但 [web].password 是打开这台机器的钥匙：整份覆盖会把密码换成备份里那份
+        # （导入很久以前的备份就是旧密码，导入别人的备份包就是别人的密码），
+        # secret_key 一起被换掉还会让当前会话全部失效——用户当场被踢回登录页，
+        # 又不知道旧密码，只能去容器里 --reset-password 才能回来。
+        # 所以只保留 password / secret_key 两项，[web] 的其它设置照备份恢复。
+        try:
+            from web.config_io import read_raw
+
+            keep_web = {
+                k: v
+                for k, v in ((read_raw().get("web") or {}).items())
+                if k in ("password", "secret_key")
+            }
+        except Exception as e:  # noqa: BLE001
+            logger.warning(f"导入前读取当前登录凭据失败，按备份原样导入：{e}")
+            keep_web = None
+
         # 3) 关闭数据库连接后替换文件（Windows 下打开着的 db 是换不掉的）
         db_closed = False
         try:
@@ -495,6 +513,30 @@ def backup_import():
                 "not_rolled_back": unrestored,
             }), 500
 
+        # 3.5) 把当前登录凭据写回新配置（见 2.5 的理由）。这一步失败不影响导入本身：
+        # 各文件已经替换好了，只是登录设置跟着备份走了一趟，提示一下让用户留意即可。
+        login_kept = False
+        if keep_web is not None:
+            try:
+                from web.config_io import atomic_write, locked_update
+
+                def _restore_web(raw):
+                    web = dict(raw.get("web") or {})
+                    for key in ("password", "secret_key"):
+                        if key in keep_web:
+                            web[key] = keep_web[key]
+                        else:
+                            # 当前就没设密码 / 没有 key：不能让备份把它带回来
+                            web.pop(key, None)
+                    raw["web"] = web
+                    atomic_write(raw)
+
+                locked_update(_restore_web)
+                login_kept = True
+                logger.info("导入备份：已保留当前的 Web 登录密码与 secret_key（[web] 其它设置按备份恢复）")
+            except Exception as e:  # noqa: BLE001
+                logger.warning(f"导入备份：恢复当前登录凭据失败（登录设置已变成备份里的值）：{e}")
+
         # 4) 清缓存；调度器里的站点对象要重启才会重新加载
         try:
             from ptsite.profile import clear_cache
@@ -526,7 +568,10 @@ def backup_import():
         "need_restart": True,
         "replaced": replaced,
         "auto_backup": auto_name,
-        "message": "配置已导入，重启 PTBrush 后全部生效",
+        # 前端据此提示「登录密码没被备份里的值替换」
+        "login_kept": bool(login_kept),
+        "message": "配置已导入，重启 PTBrush 后全部生效"
+                   + ("；Web 登录密码与密钥保持当前不变" if login_kept else ""),
     })
 
 
