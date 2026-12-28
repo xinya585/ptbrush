@@ -129,7 +129,14 @@ def check_brush_torrents():
             fn()
         except Exception as e:  # noqa: BLE001
             logger.error(f"检查任务「{label}」异常，本轮跳过该规则、继续跑后面的规则: {e}")
-    service.check_all()
+    # seed 映射对账单独兜异常：check_all 是「条件删种 + 在途种体检」那一整套，
+    # 里面任何一处意外（下载器 409、库被锁）都会抛上来，以前它没包 try，一挂就把
+    # 后面的映射清理一起带走，下面这段注释承诺的「失败不影响本轮其它规则」反过来
+    # 不成立。
+    try:
+        service.check_all()
+    except Exception as e:  # noqa: BLE001
+        logger.error(f"检查任务「删种与体检」异常，本轮跳过、继续跑映射清理: {e}")
     # 种子-站点映射对账：清掉指向「qB 里已不存在」的种子映射。
     # 不并进 check_all() 的返回：那个 dict 前端是逐项求和当「删种数」显示的，
     # 映射清理条数塞进去会被当成「删了 N 颗种子」，提示直接对不上。

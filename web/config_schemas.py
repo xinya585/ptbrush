@@ -32,7 +32,10 @@ class BrushInput(BaseModel):
     slow_up_delete_enabled: bool = False
     slow_up_delete_minutes: int = Field(default=0, ge=0, le=1440)
     slow_up_delete_speed: float = Field(default=0.1, ge=0, le=1024)
-    max_no_activate_time: int
+    # 无上传超时（分钟，0 = 关闭）：只对已下完的种生效，判的是「连续 N 分钟上传都是 0」。
+    # 必须挡住负数——-1 分钟等于「所有已完成的种都超时」，下一次删种检查会把整批保种删掉，
+    # 而这一项在 config.config 里没有边界，只能在校验层拦。
+    max_no_activate_time: int = Field(default=0, ge=0, le=100000)
     free_end_delete_minutes: int = Field(default=20, ge=0, le=60)
     work_time: str = ""
     # 下载低速判定窗口（秒）：低于 download_speed_min 持续这么久就不占下载位

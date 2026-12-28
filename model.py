@@ -52,11 +52,21 @@ def brush_score(leechers, seeders, size, created_time=None, promotion="free", no
 
     fresh = 0.5
     if created_time is not None:
-        try:
-            age_hours = max(0.0, (now - created_time).total_seconds() / 3600.0)
-        except TypeError:
-            age_hours = 0.0
-        fresh = 1.0 if age_hours <= 2 else max(0.15, math.exp(-(age_hours - 2) / 24.0))
+        # 只有能真算出年龄时才按年龄给新鲜度。带时区的 pub_time（适配器直接
+        # fromisoformat 出来的是 aware）和 naive 的 now 相减会抛 TypeError，
+        # 以前这里 except 之后 age_hours 归 0 → fresh 拿满分 1.0，等于把「算不
+        # 出多老」当成了「刚发布」，老种反而比新种优先，和「不能用入库时间冒充
+        # 发布时间」是同一类错误。现在算不出来就退回中性 0.5。
+        age_hours = None
+        tz_created = getattr(created_time, "tzinfo", None) is not None
+        if tz_created == (now.tzinfo is not None):
+            try:
+                age_hours = max(0.0, (now - created_time).total_seconds() / 3600.0)
+            except (TypeError, ValueError, OverflowError):
+                age_hours = None
+        fresh = 0.5 if age_hours is None else (
+            1.0 if age_hours <= 2 else max(0.15, math.exp(-(age_hours - 2) / 24.0))
+        )
 
     promo = PROMO_WEIGHT.get(str(promotion or "free").lower(), 1.0)
     size_gb = size / 1024.0 ** 3
