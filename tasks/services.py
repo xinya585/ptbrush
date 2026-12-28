@@ -359,12 +359,20 @@ from ptsite import TorrentFetch
 
 
 def _opt_truthy(value, default: bool = True) -> bool:
-    """站点 options 里的开关容错：true/1/yes 为真，false/0/no/off/否 为假。"""
+    """站点 options 里的开关容错：true/1/yes 为真，false/0/no/off/否 为假。
+
+    空串与纯空白按「没填」处理，跟随 default。以前把空串也归进「假」：
+    站点编辑框清空后提交 ""，`exclude_hr` 会被静默关掉（H&R 种照样加进来）、
+    `rss_fetch` 会被静默关掉（RSS 站点退回翻旧库），和「没填就跟随全局」的语义正好相反。
+    """
     if value is None:
         return default
     if isinstance(value, bool):
         return value
-    return str(value).strip().lower() not in ("", "0", "false", "no", "off", "否")
+    text = str(value).strip().lower()
+    if not text:
+        return default
+    return text not in ("0", "false", "no", "off", "否")
 
 
 def _site_uses_rss(site: Any) -> bool:

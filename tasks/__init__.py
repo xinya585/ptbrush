@@ -27,7 +27,6 @@ _TASK_TITLES = {
     "fetch_qb_status": "采集下载器状态",
     "brush": "刷流加种",
     "sync_qb_site_tags": "同步站点标签",
-    "clean_long_time_no_activate_torrents": "清理无上传种子",
     "check_brush_torrents": "删种与体检",
     "tracker_check": "Tracker 状态核对",
     "history_purge": "历史数据清理",
@@ -113,14 +112,6 @@ def brush():
 @catch_error
 def sync_qb_site_tags():
     QBTorrentService().sync_site_tags()
-
-
-# 清理长时间没有上传的种子
-@catch_error
-def clean_long_time_no_activate_torrents():
-    QBTorrentService().clean_long_time_no_activate()
-
-# 清理即将过期种子
 
 
 # 定期检查刷流种子：到期清理 + 无活跃清理 + 条件删种 + 动态删种（周期由 check_interval 控制）
