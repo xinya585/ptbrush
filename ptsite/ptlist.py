@@ -45,18 +45,23 @@ NON_SITE_PREFIXES = ("api.", "mtapi.", "tracker.", "www2.", "wiki.", "docs.")
 M_TEAM_MARK = "m-team.cc"
 
 _LISTS: Optional[Dict[str, Any]] = None
+_LISTS_AT: float = 0.0
 
 
 def normalize_host(host: str) -> str:
     return (host or "").strip().lstrip(".").lower()
 
 
-def parse_list(text: str) -> List[Dict[str, str]]:
-    """把 .list 文本解析成 [{"domain": ...}]。
+def _parse(text: str) -> "tuple[List[Dict[str, str]], List[str]]":
+    """把 .list 文本拆成（域名条目, 关键词）。
 
-    只取域名：行尾 `#` 后面的状态注释直接丢掉，不往系统里带任何站点状态。
+    `DOMAIN-KEYWORD` 的语义是「域名里包含这个词」，不是「以此结尾」：以前把它当
+    域名收进 entries，lookup 按 `h.endswith("." + d)` 比较，一条 `DOMAIN-KEYWORD,pt`
+    就能让全世界的 `.pt` 域名（葡萄牙国别域）都被判成 PT 站。所以关键词单独存，
+    只做包含匹配，而且排在域名命中之后。
     """
-    entries = []
+    entries: List[Dict[str, str]] = []
+    keywords: List[str] = []
     for raw in (text or "").splitlines():
         line = raw.strip()
         if not line or line.startswith("#"):
@@ -67,14 +72,29 @@ def parse_list(text: str) -> List[Dict[str, str]]:
             continue
         if "," in line:
             kind, _, domain = line.partition(",")
-            if kind.strip().upper() not in ("DOMAIN-SUFFIX", "DOMAIN", "DOMAIN-KEYWORD"):
+            kind = kind.strip().upper()
+            if kind == "DOMAIN-KEYWORD":
+                kw = normalize_host(domain)
+                if kw:
+                    keywords.append(kw)
+                continue
+            if kind not in ("DOMAIN-SUFFIX", "DOMAIN"):
                 continue
         else:
             domain = line
         domain = normalize_host(domain)
         if domain:
             entries.append({"domain": domain})
-    return entries
+    return entries, keywords
+
+
+def parse_list(text: str) -> List[Dict[str, str]]:
+    """把 .list 文本解析成 [{"domain": ...}]。
+
+    只取域名：行尾 `#` 后面的状态注释直接丢掉，不往系统里带任何站点状态；
+    `DOMAIN-KEYWORD` 行也不混进域名表（见 `_parse`）。
+    """
+    return _parse(text)[0]
 
 
 def load_lists(force: bool = False, timeout: int = 10) -> Dict[str, Any]:
@@ -94,13 +114,17 @@ def load_lists(force: bool = False, timeout: int = 10) -> Dict[str, Any]:
         try:
             resp = requests.get(url, timeout=timeout)
             resp.raise_for_status()
-            result[group] = parse_list(resp.text)
+            entries, keywords = _parse(resp.text)
+            result[group] = entries
+            result[group + "_keywords"] = keywords
         except Exception as e:
             if cache and cache.get(group):
                 result[group] = cache[group]
                 result["errors"].append(f"{group} 拉取失败（用缓存）：{e}")
             else:
                 result["errors"].append(f"{group} 拉取失败：{e}")
+            if cache and cache.get(group + "_keywords"):
+                result[group + "_keywords"] = cache[group + "_keywords"]
 
     if result["domestic"] or result["foreign"]:
         try:
@@ -112,10 +136,18 @@ def load_lists(force: bool = False, timeout: int = 10) -> Dict[str, Any]:
 
 
 def get_lists(force: bool = False) -> Dict[str, Any]:
-    """进程内缓存，避免每次预览都读文件。"""
-    global _LISTS
-    if _LISTS is None or force:
+    """进程内缓存，避免每次预览都读文件；但**到期要重新取一次**。
+
+    以前只在第一次调用时 load，之后进程活着就一直用同一份：容器一跑几个月，
+    「每周新增的 PT 站」永远进不来，用户只能重启容器或者手动点一次刷新。
+    这里把 get_lists 自己的取回时刻记住，超过 CACHE_TTL 就再走 load_lists
+    （它自带文件缓存的 TTL 判断，没真过期时不会打网络）。
+    """
+    global _LISTS, _LISTS_AT
+    now = time.time()
+    if _LISTS is None or force or (now - _LISTS_AT) >= CACHE_TTL:
         _LISTS = load_lists(force=force)
+        _LISTS_AT = now
     return _LISTS
 
 
@@ -132,7 +164,15 @@ def lookup(host: str, lists: Optional[Dict[str, Any]] = None) -> Optional[Dict[s
             if h == d or h.endswith("." + d):
                 if best is None or len(d) > len(best["domain"]):
                     best = {"domain": d, "group": group}
-    return best
+    if best:
+        return best
+    # 域名后缀都没命中，再看关键词（清单里的 DOMAIN-KEYWORD 行）：包含匹配，
+    # 命中的是「某个站的自定义域名」，所以只在域名没命中时才用，避免抢了精确结果。
+    for group in ("domestic", "foreign"):
+        for kw in lists.get(group + "_keywords") or []:
+            if kw and kw in h:
+                return {"domain": kw, "group": group, "type": "keyword"}
+    return None
 
 
 def skip_reason(host: str, hit: Dict[str, str]) -> str:

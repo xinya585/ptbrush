@@ -42,6 +42,7 @@ _STATUS_RE = re.compile(r'data-status="([^"]*)"')
 _TAG_RE = re.compile(r"<[^>]+>")
 
 _NAMES: Optional[Dict[str, Any]] = None
+_NAMES_AT: float = 0.0
 
 
 def normalize_host(host: str) -> str:
@@ -141,10 +142,16 @@ def load_names(force: bool = False, timeout: int = 15) -> Dict[str, Any]:
 
 
 def get_names(force: bool = False) -> Dict[str, Any]:
-    """进程内缓存，避免每次预览都读文件。"""
-    global _NAMES
-    if _NAMES is None or force:
+    """进程内缓存，避免每次预览都读文件；到期（CACHE_TTL）后会重新取。
+
+    只判断 `_NAMES is None` 的话，容器连跑几个月就一直用启动那一刻的站点名表，
+    新开的站永远拿不到中文名、改名了也不跟着变，用户只能重启。
+    """
+    global _NAMES, _NAMES_AT
+    now = time.time()
+    if _NAMES is None or force or (now - _NAMES_AT) >= CACHE_TTL:
         _NAMES = load_names(force=force)
+        _NAMES_AT = now
     return _NAMES
 
 
