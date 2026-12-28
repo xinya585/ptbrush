@@ -130,6 +130,11 @@ class MTeamSpider(BaseSiteSpider):
         except Exception:
             meta = f"server={resp.headers.get('server', '?')} peer={self._peer_of(resp) or '?'}"
             return None, ("non_json", meta, text)
+        # 正常是 {"code":0,"data":{...}}，但被劫持/被网关改写时可能回顶层数组或纯字符串：
+        # 直接 .get 会 AttributeError，而这里没有被上层 try 包住，会把整轮抓种打断。
+        if not isinstance(payload, dict):
+            meta = f"server={resp.headers.get('server', '?')} peer={self._peer_of(resp) or '?'}"
+            return None, ("non_json", meta, text)
         code = payload.get("code")
         if code not in (0, "0", None):
             return None, ("api", f"code={code} message={payload.get('message')}", "")
@@ -244,8 +249,19 @@ class MTeamSpider(BaseSiteSpider):
     def _is_hit_and_run(self, item: dict) -> bool:
         for path in ("$.status.hr", "$.status.hitAndRun", "$.status.hitandrun", "$.hr"):
             values = jsonpath.jsonpath(item, path)
-            if values and values[0] not in (False, 0, "0", "", None, "NO", "no"):
+            if not values:
+                continue
+            value = values[0]
+            # 接口把布尔写成 "false" / "0" / "no" 时不能当「非空即真」：以前只排了
+            # 小写 "no"，"false"/"FALSE"/"N" 这些写法都会把整站种子标成有 H&R，
+            # 排除 H&R 的加种分支于是一颗都不加。
+            if isinstance(value, str):
+                if value.strip().lower() in ("", "0", "false", "no", "none", "null", "n"):
+                    continue
                 return True
+            if value in (False, 0, None):
+                continue
+            return True
         return False
 
 
@@ -273,9 +289,15 @@ class MTeamSpider(BaseSiteSpider):
             logger.warning("mt 条目缺少 id，跳过")
             return None
         try:
-            size = int(item.get("size"))
+            size = int(str(item.get("size")).replace(",", "").strip())
         except (TypeError, ValueError):
             logger.warning(f"mt 种子体积解析失败，跳过这一条（id={tid} size={item.get('size')!r}）")
+            return None
+        if size <= 0:
+            # 体积 0 / 字段缺失：和 NexusPHP、Gazelle、PeerGo 三个适配器同口径，
+            # 产出前就丢掉。0 体积一旦入库会覆盖候选库里上一次解析正确的体积，
+            # 「体积区间」把大种当 0 字节放行，站点体积配额也不计它。
+            logger.warning(f"mt 种子体积为 0 或缺失，跳过这一条（id={tid} size={item.get('size')!r}）")
             return None
 
         status = item.get("status") or {}
@@ -302,7 +324,7 @@ class MTeamSpider(BaseSiteSpider):
 
         published = self._created_time(item)
         torrent = Torrent(
-            name=item.get("name"),
+            name=item.get("name") or str(tid),
             id=tid,
             seeders=self._int(status.get("seeders")),
             leechers=self._int(status.get("leechers")),
