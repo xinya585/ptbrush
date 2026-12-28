@@ -524,19 +524,6 @@ body {
     width: 14px;
     height: 14px;
 }
-/* QQ 群：白圆底 + QQ 企鹅（点一下复制群号——没有群分享码时不能拿群号拼加群链接，那样是 404） */
-.app-footer-icon.is-qq {
-    background: #ffffff;
-    cursor: pointer;
-    box-shadow: 0 0 0 1px rgba(255, 255, 255, .28);
-}
-.app-footer-icon.is-qq:hover {
-    background: #e8f7ff;
-}
-.app-footer-icon.is-qq svg {
-    width: 14px;
-    height: 14px;
-}
 .app-footer-link {
     display: inline-flex;
     align-items: center;
@@ -582,10 +569,6 @@ body {
     .app-footer-icon svg {
         width: 10px;
         height: 10px;
-    }
-    .app-footer-icon.is-qq svg {
-        width: 11px;
-        height: 11px;
     }
     .app-footer-link {
         width: 17px;

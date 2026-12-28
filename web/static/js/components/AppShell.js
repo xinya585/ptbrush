@@ -34,62 +34,6 @@ export default defineComponent({
 
         const version = ref('');
 
-        // QQ 群：手机浏览器点一下直接唤起手机 QQ 的群资料页（这就是群二维码里的 mqqapi 协议，
-        // 只需要群号 + card_type=group），在 QQ 里点「加入」即可，不用手打群号。
-        // 桌面 QQ 不认这个协议（实测只弹「当前QQ暂不支持该内容」，文档也指向手机 QQ），
-        // 所以桌面端退回复制群号。若群主在群后台生成了分享链接（https://qm.qq.com/q/xxxx），
-        // 填进 QQ_GROUP_LINK，两端都优先走它 —— 网页端也能直接打开群介绍页。
-        const QQ_GROUP_NO = '1125088733';
-        const QQ_GROUP_LINK = '';
-        const QQ_GROUP_SCHEME = 'mqqapi://card/show_pslcard?src_type=internal&version=1&uin='
-            + QQ_GROUP_NO + '&card_type=group&source=qrcode';
-        function qqIsMobile() {
-            return /Android|iPhone|iPad|iPod|HarmonyOS|Mobile/i.test(navigator.userAgent || '');
-        }
-        async function qqCopyGroupNo() {
-            // http:// 内网地址下 navigator.clipboard 不可用（非安全上下文），要留 execCommand 兜底
-            if (navigator.clipboard && window.isSecureContext) {
-                await navigator.clipboard.writeText(QQ_GROUP_NO);
-                return true;
-            }
-            const ta = document.createElement('textarea');
-            ta.value = QQ_GROUP_NO;
-            ta.setAttribute('readonly', '');
-            ta.style.position = 'fixed';
-            ta.style.left = '-9999px';
-            document.body.appendChild(ta);
-            ta.select();
-            const ok = document.execCommand('copy');
-            document.body.removeChild(ta);
-            return ok;
-        }
-        async function openQqGroup() {
-            if (QQ_GROUP_LINK) {
-                window.open(QQ_GROUP_LINK, '_blank', 'noopener');
-                return;
-            }
-            if (qqIsMobile()) {
-                window.location.href = QQ_GROUP_SCHEME;
-                // 唤起成功页面会被 QQ 切到后台；仍在前台说明这台设备没装 QQ，退回复制群号
-                setTimeout(async () => {
-                    if (document.visibilityState !== 'visible') return;
-                    try {
-                        await qqCopyGroupNo();
-                        ElMessage.success('没检测到 QQ，群号 ' + QQ_GROUP_NO + ' 已复制，去 QQ 里搜索加群');
-                    } catch (e) {
-                        ElMessage.warning('QQ 群号：' + QQ_GROUP_NO);
-                    }
-                }, 1500);
-                return;
-            }
-            try {
-                await qqCopyGroupNo();
-                ElMessage.success('QQ 群号 ' + QQ_GROUP_NO + ' 已复制，打开 QQ 搜索加群');
-            } catch (e) {
-                ElMessage.warning('QQ 群号：' + QQ_GROUP_NO);
-            }
-        }
-
         // 底部公告：作者手上的站点有限，做不到站站完美，遇到问题引导到电报反馈。
         // 一句话放不下就横向慢速滚动（悬停暂停，方便读完再点图标），放得下就静止显示。
         const NOTICE_TEXT = '作者手上的 PT 账号有限，无法保证每个站点都完美匹配。发现问题请点右侧电报反馈，能提供测试账号会更快。群策群力，软件才更好用。';
@@ -235,7 +179,6 @@ export default defineComponent({
             whatsNew, whatsNewOpen, whatsNewNever, whatsNewKind,
             openWhatsNew, openChangelog, onWhatsNewClosed,
             noticeText, noticeScroll, noticeBox,
-            QQ_GROUP_NO, openQqGroup,
         };
     },
     template: `
@@ -335,21 +278,6 @@ export default defineComponent({
                                 <circle cx="8.6" cy="14.8" r="0.95" fill="currentColor"/>
                                 <circle cx="13.4" cy="13.3" r="1.4" fill="currentColor"/>
                                 <circle cx="16.6" cy="15.4" r="0.85" fill="currentColor"/>
-                            </svg>
-                        </a>
-                        <a class="app-footer-icon is-qq" href="#" role="button"
-                            :aria-label="'QQ 群：' + QQ_GROUP_NO"
-                            :title="'QQ 群：' + QQ_GROUP_NO + '（手机点开直接加群，桌面版复制群号）'"
-                            @click.prevent="openQqGroup">
-                            <!-- 白圆底 + QQ 企鹅（蓝身、白肚、橙喙）：14px 下也能一眼认出是企鹅，不是一团白 -->
-                            <svg viewBox="0 0 24 24" aria-hidden="true">
-                                <path fill="#12b7f5" d="M12 3.2c-3.05 0-5.3 2.3-5.3 5.35 0 .95.2 1.85.55 2.63-1.2 1.45-2.1 3.3-2.4 5-.2 1.05-.62 1.78-1.22 2.42-.6.63-.3 1.63.5 1.95.8.32 1.7.08 2.45-.42.42.82 1.05 1.5 1.8 2.02.75.52 1.62.8 2.62.8s1.87-.28 2.62-.8c.75-.52 1.38-1.2 1.8-2.02.75.5 1.65.74 2.45.42.8-.32 1.1-1.32.5-1.95-.6-.64-1.02-1.37-1.22-2.42-.3-1.7-1.2-3.55-2.4-5 .35-.78.55-1.68.55-2.63C17.3 5.5 15.05 3.2 12 3.2Z"/>
-                                <ellipse cx="9.4" cy="19.9" rx="2.15" ry="1.2" fill="#12b7f5"/>
-                                <ellipse cx="14.6" cy="19.9" rx="2.15" ry="1.2" fill="#12b7f5"/>
-                                <ellipse cx="12" cy="14.4" rx="3.05" ry="3.8" fill="#ffffff"/>
-                                <circle cx="10.1" cy="7.7" r="1.15" fill="#ffffff"/>
-                                <circle cx="13.9" cy="7.7" r="1.15" fill="#ffffff"/>
-                                <path fill="#ffab2e" d="M12 9.1l1.15 1.65h-2.3Z"/>
                             </svg>
                         </a>
                         <a class="app-footer-link" href="https://t.me/+sfl6a3I76h45ZWQ1" target="_blank" rel="noopener" aria-label="Telegram 反馈群" title="Telegram 反馈群">
