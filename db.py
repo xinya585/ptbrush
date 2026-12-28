@@ -245,7 +245,10 @@ def site_snapshot_baseline(domain: str, today: str):
 
 
 class SiteStatistic(peewee.Model):
-    """站点健康统计：每站一行累加成功/失败次数与平均耗时。"""
+    """站点健康统计：每站一行，累加成功/失败次数，并记**最后一次**访问的耗时与状态。
+
+    `seconds` 是最近一次的耗时（不是平均值），`lst_state` 0=成功 / 1=失败。
+    """
 
     domain = peewee.CharField(unique=True)
     success = peewee.IntegerField(default=0)

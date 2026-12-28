@@ -57,6 +57,11 @@ def parse_bytes(value: Any) -> int:
         except (TypeError, ValueError):
             return 0
     digits = re.sub(r"[^\d]", "", text)
+    if "." in text and len(digits) > 1:
+        # 带小数点又没走到上面的分支，说明原文是「多段数字 / 小数 + 怪字符」的混合写法
+        # （"12.5x"、"1.5 万" 这类）。这里把非数字全删掉会把小数变成整数（"12.5"→"125"，
+        # 放大 10 倍），流量口径错一个数量级比返回 0 危险得多：宁可当「没给数」。
+        return 0
     return int(digits) if digits else 0
 
 
