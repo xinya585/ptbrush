@@ -20,7 +20,7 @@ from model import Torrent
 from ptsite.base import BaseSiteSpider, opt_number, strip_tags
 
 ID_RE = re.compile(r"(?:id|torrent_id|tid)=(\d+)", re.I)
-SIZE_RE = re.compile(r"^(\d+(?:\.\d+)?)\s*(TiB|GiB|MiB|KiB|TB|GB|MB|KB|B)$", re.I)
+SIZE_RE = re.compile(r"^([\d,]+(?:\.\d+)?)\s*(TiB|GiB|MiB|KiB|TB|GB|MB|KB|B)$", re.I)
 SIZE_UNITS = {
     # 同 nexusphp：PT 站/RSS 里写的 "GB" 是 1024 进制（NexusPHP 按 /1024 格式化，
     # 只是标签写成 GB），按 1000 进制算会系统性低估 7.4%，体积闸与配额都跟着偏。
@@ -100,19 +100,28 @@ class RssSpider(BaseSiteSpider):
         return ""
 
     def _parse_size(self, item) -> int:
+        """体积：enclosure 的 length 最准；其次是 <size>/<contentLength> 里的字节数或 "1.2 GB"。
+
+        体积上万兆时站点常写成 "1,234.56 MB"（千分位逗号），原来的 `isdigit()` 与
+        `SIZE_RE` 都不认逗号，整条体积解析成 0 后被判「缺体积」丢掉。
+        """
         for child in item:
             tag = child.tag.split("}")[-1].lower()
             if tag == "enclosure":
-                length = child.attrib.get("length")
-                if length and length.isdigit() and int(length) > 0:
+                length = (child.attrib.get("length") or "").replace(",", "").strip()
+                if length.isdigit() and int(length) > 0:
                     return int(length)
             if tag in ("size", "contentlength", "length"):
                 length = (child.text or "").strip()
-                if length.isdigit():
-                    return int(length)
+                plain = length.replace(",", "")
+                if plain.isdigit():
+                    return int(plain)
                 m = SIZE_RE.match(length)
                 if m:
-                    return int(float(m.group(1)) * SIZE_UNITS[m.group(2).upper()])
+                    try:
+                        return int(float(m.group(1).replace(",", "")) * SIZE_UNITS[m.group(2).upper()])
+                    except (TypeError, ValueError):
+                        continue
         return 0
 
     # ---------------- 抓取 ---------------------------

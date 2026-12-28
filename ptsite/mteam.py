@@ -133,7 +133,15 @@ class MTeamSpider(BaseSiteSpider):
         code = payload.get("code")
         if code not in (0, "0", None):
             return None, ("api", f"code={code} message={payload.get('message')}", "")
-        return (payload.get("data") or {}).get("data"), None
+        data = payload.get("data")
+        # search 接口正常是 {"data": {"data": [...], "total": N}}，但个别版本/网关会把
+        # data 直接给成列表；以前固定 .get("data") 遇到 list 就 AttributeError，
+        # 而这个异常在最外层没有被接住，会把整轮抓种打断。
+        if isinstance(data, dict):
+            return data.get("data"), None
+        if isinstance(data, list):
+            return data, None
+        return None, None
 
     # 出口被劫持时拿回的是网页而不是 JSON，重试多半就通了；3 次足够把偶发失败压到很低
     SEARCH_TRIES = 3

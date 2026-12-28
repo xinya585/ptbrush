@@ -45,8 +45,14 @@ REMAIN_EN_HOUR_RE = re.compile(r"(\d+)\s*hours?\b", re.I)
 
 
 def _parse_size(text: str) -> int:
-    """把 "265.31 MB" 这类文本换成字节数；Gazelle 小数位不固定，不能走整数解析。"""
-    m = re.match(r"\s*([\d.]+)\s*([KMGT])(?:i?B)?\s*$", (text or "").strip(), re.I)
+    """把 "265.31 MB" 这类文本换成字节数；Gazelle 小数位不固定，不能走整数解析。
+
+    体积上千兆时 Gazelle 的模板会用 `number_format` 写成 "1,234.56 MB"（千分位逗号），
+    原来的正则只认 ``[\\d.]+``，这种写法直接解析成 0，于是整颗种子被当成「体积解析失败」
+    跳过——站里体积最大的那批种子正是 FREE 主力，等于白白少一个候选。
+    """
+    text = (text or "").strip().replace(",", "").replace("，", "")
+    m = re.match(r"\s*([\d.]+)\s*([KMGT])(?:i?B)?\s*$", text, re.I)
     if not m:
         return 0
     factor = {"K": 1024, "M": 1024 ** 2, "G": 1024 ** 3, "T": 1024 ** 4}
