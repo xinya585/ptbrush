@@ -220,7 +220,9 @@ def run_daily_summary():
     elif result.get("sent"):
         msg = "今天各站点都没有刷流动作，已发送一条空汇总"
     elif result.get("reason"):
-        msg = f"没有生成汇总：{result.get('reason')}"
+        # 「没有生成汇总：空汇总没有入队（…）」读起来是自相矛盾的（其实生成了，只是没入队）；
+        # 统一说成「没有发送」，后面的 reason 自己会讲清楚是没入队、没参与站点还是统计出错。
+        msg = f"没有发送：{result.get('reason')}"
     else:
         msg = "汇总没有入队（通知总开关关闭、没有渠道订阅「每日汇总」，或今天已经报过）"
     return jsonify({"ok": bool(result.get("sent")), "message": msg, "result": result}), 200

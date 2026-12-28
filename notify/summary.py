@@ -192,7 +192,21 @@ def collect_summary_by_site(pairs: list = None, keep_unknown: bool = False) -> l
     day_start = _day_start()
     result = []
     for name, domain in (pairs if pairs is not None else _site_pairs()):
-        row = _summarize_site(name, domain, day_start)
+        try:
+            row = _summarize_site(name, domain, day_start)
+        except Exception as e:  # noqa: BLE001
+            # 单个站点统计炸了不能拖累整批：以前这里不兜，一场异常直接冒到 daily_summary，
+            # 接口回 {"sent": False, "error": ...}，其它站点当天一条汇总都没有。
+            # 这一站按「三项都算不出来」处理，让 keep_unknown 的复核把它列进「统计不完整」，
+            # 其它站照常出明细。
+            logger.warning(f"站点「{name}」当日统计失败（按未知处理，不影响其它站点）: {e}")
+            row = {
+                "site": name,
+                "added": UNKNOWN,
+                "deleted": UNKNOWN,
+                "reasons": {},
+                "upload_bytes": UNKNOWN,
+            }
         if _has_news(row) or (keep_unknown and _has_unknown(row)):
             result.append(row)
     return result
@@ -285,7 +299,11 @@ def daily_summary() -> dict:
         rows = collect_summary_by_site(pairs) if pairs else []
     except Exception as e:  # noqa: BLE001
         logger.warning(f"生成每日汇总失败: {e}")
-        return {"sent": False, "error": str(e)}
+        # 带着 sites / date / reason 一起回：接口按这几个键组织文案，只给 error 的话
+        # 页面上会落到「汇总没有入队（通知总开关关闭…）」那段兜底文案，把「统计查询炸了」
+        # 说成「开关没开 / 今天报过了」，用户照着去改配置也修不好。
+        return {"sent": False, "sites": [], "date": day, "error": str(e),
+                "reason": f"生成汇总时出错：{e}"}
 
     # 压根没在刷流：这不是「今天没动静」，没必要每天报一条
     if not pairs:
