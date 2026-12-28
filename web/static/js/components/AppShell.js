@@ -34,6 +34,37 @@ export default defineComponent({
 
         const version = ref('');
 
+        // QQ 群：群号加群链接（https://qm.qq.com/q/xxxx）要群主在群后台生成分享码，
+        // 没有分享码时不能拿群号拼地址（那样打开是 404）。所以这里点一下就复制群号，
+        // 用户打开 QQ 粘贴搜索即可；将来拿到分享码，只改 QQ_GROUP_LINK 常量即可切过去。
+        const QQ_GROUP_NO = '1125088733';
+        const QQ_GROUP_LINK = '';
+        async function openQqGroup() {
+            if (QQ_GROUP_LINK) {
+                window.open(QQ_GROUP_LINK, '_blank', 'noopener');
+                return;
+            }
+            try {
+                // http:// 内网地址下 navigator.clipboard 不可用（非安全上下文），要留 execCommand 兜底
+                if (navigator.clipboard && window.isSecureContext) {
+                    await navigator.clipboard.writeText(QQ_GROUP_NO);
+                } else {
+                    const ta = document.createElement('textarea');
+                    ta.value = QQ_GROUP_NO;
+                    ta.setAttribute('readonly', '');
+                    ta.style.position = 'fixed';
+                    ta.style.left = '-9999px';
+                    document.body.appendChild(ta);
+                    ta.select();
+                    document.execCommand('copy');
+                    document.body.removeChild(ta);
+                }
+                ElMessage.success('QQ 群号 ' + QQ_GROUP_NO + ' 已复制，打开 QQ 搜索加群');
+            } catch (e) {
+                ElMessage.warning('QQ 群号：' + QQ_GROUP_NO);
+            }
+        }
+
         // 底部公告：作者手上的站点有限，做不到站站完美，遇到问题引导到电报反馈。
         // 一句话放不下就横向慢速滚动（悬停暂停，方便读完再点图标），放得下就静止显示。
         const NOTICE_TEXT = '作者手上的 PT 账号有限，无法保证每个站点都完美匹配。发现问题请点右侧电报反馈，能提供测试账号会更快。群策群力，软件才更好用。';
@@ -179,6 +210,7 @@ export default defineComponent({
             whatsNew, whatsNewOpen, whatsNewNever, whatsNewKind,
             openWhatsNew, openChangelog, onWhatsNewClosed,
             noticeText, noticeScroll, noticeBox,
+            QQ_GROUP_NO, openQqGroup,
         };
     },
     template: `
@@ -278,6 +310,20 @@ export default defineComponent({
                                 <circle cx="8.6" cy="14.8" r="0.95" fill="currentColor"/>
                                 <circle cx="13.4" cy="13.3" r="1.4" fill="currentColor"/>
                                 <circle cx="16.6" cy="15.4" r="0.85" fill="currentColor"/>
+                            </svg>
+                        </a>
+                        <a class="app-footer-icon is-qq" href="#" role="button"
+                            :aria-label="'QQ 群：' + QQ_GROUP_NO" :title="'QQ 群：' + QQ_GROUP_NO + '（点击复制群号）'"
+                            @click.prevent="openQqGroup">
+                            <!-- 白圆底 + QQ 企鹅（蓝身、白肚、橙喙）：14px 下也能一眼认出是企鹅，不是一团白 -->
+                            <svg viewBox="0 0 24 24" aria-hidden="true">
+                                <path fill="#12b7f5" d="M12 3.2c-3.05 0-5.3 2.3-5.3 5.35 0 .95.2 1.85.55 2.63-1.2 1.45-2.1 3.3-2.4 5-.2 1.05-.62 1.78-1.22 2.42-.6.63-.3 1.63.5 1.95.8.32 1.7.08 2.45-.42.42.82 1.05 1.5 1.8 2.02.75.52 1.62.8 2.62.8s1.87-.28 2.62-.8c.75-.52 1.38-1.2 1.8-2.02.75.5 1.65.74 2.45.42.8-.32 1.1-1.32.5-1.95-.6-.64-1.02-1.37-1.22-2.42-.3-1.7-1.2-3.55-2.4-5 .35-.78.55-1.68.55-2.63C17.3 5.5 15.05 3.2 12 3.2Z"/>
+                                <ellipse cx="9.4" cy="19.9" rx="2.15" ry="1.2" fill="#12b7f5"/>
+                                <ellipse cx="14.6" cy="19.9" rx="2.15" ry="1.2" fill="#12b7f5"/>
+                                <ellipse cx="12" cy="14.4" rx="3.05" ry="3.8" fill="#ffffff"/>
+                                <circle cx="10.1" cy="7.7" r="1.15" fill="#ffffff"/>
+                                <circle cx="13.9" cy="7.7" r="1.15" fill="#ffffff"/>
+                                <path fill="#ffab2e" d="M12 9.1l1.15 1.65h-2.3Z"/>
                             </svg>
                         </a>
                         <a class="app-footer-link" href="https://t.me/+sfl6a3I76h45ZWQ1" target="_blank" rel="noopener" aria-label="Telegram 反馈群" title="Telegram 反馈群">
