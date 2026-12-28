@@ -34,31 +34,56 @@ export default defineComponent({
 
         const version = ref('');
 
-        // QQ 群：群号加群链接（https://qm.qq.com/q/xxxx）要群主在群后台生成分享码，
-        // 没有分享码时不能拿群号拼地址（那样打开是 404）。所以这里点一下就复制群号，
-        // 用户打开 QQ 粘贴搜索即可；将来拿到分享码，只改 QQ_GROUP_LINK 常量即可切过去。
+        // QQ 群：手机浏览器点一下直接唤起手机 QQ 的群资料页（这就是群二维码里的 mqqapi 协议，
+        // 只需要群号 + card_type=group），在 QQ 里点「加入」即可，不用手打群号。
+        // 桌面 QQ 不认这个协议（实测只弹「当前QQ暂不支持该内容」，文档也指向手机 QQ），
+        // 所以桌面端退回复制群号。若群主在群后台生成了分享链接（https://qm.qq.com/q/xxxx），
+        // 填进 QQ_GROUP_LINK，两端都优先走它 —— 网页端也能直接打开群介绍页。
         const QQ_GROUP_NO = '1125088733';
         const QQ_GROUP_LINK = '';
+        const QQ_GROUP_SCHEME = 'mqqapi://card/show_pslcard?src_type=internal&version=1&uin='
+            + QQ_GROUP_NO + '&card_type=group&source=qrcode';
+        function qqIsMobile() {
+            return /Android|iPhone|iPad|iPod|HarmonyOS|Mobile/i.test(navigator.userAgent || '');
+        }
+        async function qqCopyGroupNo() {
+            // http:// 内网地址下 navigator.clipboard 不可用（非安全上下文），要留 execCommand 兜底
+            if (navigator.clipboard && window.isSecureContext) {
+                await navigator.clipboard.writeText(QQ_GROUP_NO);
+                return true;
+            }
+            const ta = document.createElement('textarea');
+            ta.value = QQ_GROUP_NO;
+            ta.setAttribute('readonly', '');
+            ta.style.position = 'fixed';
+            ta.style.left = '-9999px';
+            document.body.appendChild(ta);
+            ta.select();
+            const ok = document.execCommand('copy');
+            document.body.removeChild(ta);
+            return ok;
+        }
         async function openQqGroup() {
             if (QQ_GROUP_LINK) {
                 window.open(QQ_GROUP_LINK, '_blank', 'noopener');
                 return;
             }
+            if (qqIsMobile()) {
+                window.location.href = QQ_GROUP_SCHEME;
+                // 唤起成功页面会被 QQ 切到后台；仍在前台说明这台设备没装 QQ，退回复制群号
+                setTimeout(async () => {
+                    if (document.visibilityState !== 'visible') return;
+                    try {
+                        await qqCopyGroupNo();
+                        ElMessage.success('没检测到 QQ，群号 ' + QQ_GROUP_NO + ' 已复制，去 QQ 里搜索加群');
+                    } catch (e) {
+                        ElMessage.warning('QQ 群号：' + QQ_GROUP_NO);
+                    }
+                }, 1500);
+                return;
+            }
             try {
-                // http:// 内网地址下 navigator.clipboard 不可用（非安全上下文），要留 execCommand 兜底
-                if (navigator.clipboard && window.isSecureContext) {
-                    await navigator.clipboard.writeText(QQ_GROUP_NO);
-                } else {
-                    const ta = document.createElement('textarea');
-                    ta.value = QQ_GROUP_NO;
-                    ta.setAttribute('readonly', '');
-                    ta.style.position = 'fixed';
-                    ta.style.left = '-9999px';
-                    document.body.appendChild(ta);
-                    ta.select();
-                    document.execCommand('copy');
-                    document.body.removeChild(ta);
-                }
+                await qqCopyGroupNo();
                 ElMessage.success('QQ 群号 ' + QQ_GROUP_NO + ' 已复制，打开 QQ 搜索加群');
             } catch (e) {
                 ElMessage.warning('QQ 群号：' + QQ_GROUP_NO);
@@ -313,7 +338,8 @@ export default defineComponent({
                             </svg>
                         </a>
                         <a class="app-footer-icon is-qq" href="#" role="button"
-                            :aria-label="'QQ 群：' + QQ_GROUP_NO" :title="'QQ 群：' + QQ_GROUP_NO + '（点击复制群号）'"
+                            :aria-label="'QQ 群：' + QQ_GROUP_NO"
+                            :title="'QQ 群：' + QQ_GROUP_NO + '（手机点开直接加群，桌面版复制群号）'"
                             @click.prevent="openQqGroup">
                             <!-- 白圆底 + QQ 企鹅（蓝身、白肚、橙喙）：14px 下也能一眼认出是企鹅，不是一团白 -->
                             <svg viewBox="0 0 24 24" aria-hidden="true">
