@@ -415,8 +415,8 @@ export default defineComponent({
                 }
                 const added = Number((res && res.added) || 0);
                 const chk = (res && res.check) || {};
-                // 手点这一轮会把「免费到期 / 无上传超时」和下面六条规则一起跑掉，
-                // 只加其中三条会让提示里的数字比实际少（删了好几颗却显示删 0 个）。
+                // 手点这一轮会连「免费到期 / 无上传超时 / 低速删种」这三条一起跑，
+                // 它们和下面六条规则都在 check 里，漏任何一条提示里的删种数就比实际少。
                 const deleted = Object.values(chk).reduce((sum, v) => sum + (Number(v) || 0), 0);
                 if (added > 0) {
                     ElMessage.success(`已运行一轮：新增 ${added} 个种子，删种检查完成（删 ${deleted} 个）`);

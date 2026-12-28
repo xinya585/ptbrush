@@ -1162,13 +1162,17 @@ def brush_run():
     result = {"added": int(added or 0)}
     try:
         checker = QBTorrentService()
-        # 这两条不在 check_all() 里（定时任务分开调度），手点这一轮也会跑，
-        # 它们的删种数必须一起回给前端，否则提示里的「删 N 个」比实际少。
+        # 这三条不在 check_all() 里（定时任务 check_brush_torrents 把它们分开调度），
+        # 手点这一轮也会跑，它们的删种数必须一起回给前端，否则提示里的「删 N 个」比实际少。
+        # 以前只补了「免费到期 / 无上传」，漏了「低速删种」：定时任务会清慢下载的种，
+        # 手点这一轮不清，提示里的删种数也少算这一条。
         expired = int(checker.clean_will_expired() or 0)
         no_activate = int(checker.clean_long_time_no_activate() or 0)
+        slow_speed = int(checker.clean_by_slow_speed() or 0)
         check = dict(checker.check_all())
         check["expired"] = expired
         check["no_activate"] = no_activate
+        check["slow_speed"] = slow_speed
         result["check"] = check
     except Exception as e:
         logger.exception(f"手动删种检查失败: {e}")
