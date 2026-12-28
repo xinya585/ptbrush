@@ -341,16 +341,26 @@ class QBittorrent:
                 for site_key, tid, sname, end_t, thash in backfill:
                     if not thash:
                         continue
+                    # 冲突时保留已有那一行，不覆盖：能走到 backfill 说明这次「按 hash
+                    # 没查到映射」，有两种原因——(a) 确实是老种子没写过，(b) 上面那次
+                    # SeedMeta 批量查询刚好失败 / 老行是混合大小写没被 hash_variants 覆盖。
+                    # 后两种情况下库里其实有这一颗的映射，而它记的是加种当时算出来的
+                    # 免费截止时间与站点原名；这里兜底拿到的是候选池（TorrentDB）的值，
+                    # 可能是默认占位（now+1 天 / now+365 天）。用 replace 写回去就把准确
+                    # 的免费期换成了占位值，免费到期删种会提前或永远不触发。
+                    # ignore 只补缺的行，已有的一律不动。
                     SeedMeta.insert(
                         hash=hash_key(thash),
                         site=site_key,
                         torrent_id=tid,
                         name=sname or "",
                         free_end_time=end_t,
-                    ).on_conflict_replace().execute()
+                    ).on_conflict_ignore().execute()
                     written += 1
                 if written:
-                    logger.info(f"已为 {written} 颗种子补记 hash 映射")
+                    # 这里数的是「走了补记这条路的种子」，不是「真的新插入了多少行」：
+                    # 冲突被忽略的那些本来就有映射，日志别报成新写入
+                    logger.info(f"已补记 {written} 颗种子的 hash 映射（已有的行保留原值，不覆盖）")
             except Exception as e:  # noqa: BLE001
                 logger.warning(f"补记种子 hash 映射失败: {e}")
         self._scan_cache = (now_sec, result, unmatched)

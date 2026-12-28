@@ -221,6 +221,13 @@ def backup_export():
         meta = write_backup(dest, reason="export")
     except Exception as e:  # noqa: BLE001
         logger.exception("导出备份失败")
+        # 失败时 dest 是个半截 zip：留着的话 `_list_backups` 会把它当成一份可用备份
+        # 显示出来（它还是最新的一份，`_prune_backups` 也会保它），用户下载回来导入
+        # 只会得到「不是有效的 zip」。打包失败就当场删掉，别让坏包混进备份列表。
+        try:
+            dest.unlink(missing_ok=True)
+        except OSError:
+            pass
         return jsonify({"error": f"打包失败：{e}"}), 500
     _prune_backups()
     logger.info(f"已导出备份 {name}（{meta['archive_size'] // 1024} KiB，{len(meta['files'])} 个文件）")
@@ -376,6 +383,12 @@ def backup_import():
             _prune_backups()
         except Exception as e:  # noqa: BLE001
             logger.warning(f"导入前自动备份失败（继续导入）：{e}")
+            # 同上：失败留下的半截包会被当成「导入前自动备份」，真出问题时拿它回滚
+            # 才发现是坏包。删掉更诚实——这一步本来就在失败分支里。
+            try:
+                auto_path.unlink(missing_ok=True)
+            except OSError:
+                pass
             auto_name = ""
 
         # 3) 关闭数据库连接后替换文件（Windows 下打开着的 db 是换不掉的）
