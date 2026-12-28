@@ -3801,6 +3801,65 @@ class QBTorrentService():
             _TRACKER_CHECK_AT.pop(k, None)
         return deleted
 
+    def purge_stale_seedmeta(self, grace_minutes: int = 10) -> int:
+        """清掉指向「qB 里已不存在」的种子映射（脏账），返回删除条数。
+
+        为什么要清：正常删种会顺手清 SeedMeta，但在 qB 里手动删、qB 按自身的
+        目标参数删、加种后又被别的工具清走这几种情况，映射会留下来只增不减。
+        攒久了这张表里一大半都指向不存在的种子（生产上实测 904 行里 466 行已失效），
+        按 hash 做归属/免费期核对时全是空转，表也一直长。
+
+        两条保护：
+        1. 只在「配置里的下载器全部连上」时才做。某台掉线时它的种子不在集合里，
+           照删会把那台盘上的映射整批抹掉，它一回来种子就全成「未识别」。
+        2. 最近 grace_minutes 分钟内有加种流水的 hash 不删：加种成功先写映射，
+           qB 还没把它列进种子列表的这几秒里，不能当成「已不存在」。
+        """
+        if not self._qbs or self._qb_failures:
+            return 0
+        alive = set()
+        for qb in self._qbs:
+            try:
+                data = qb.qb.torrents_info().data or []
+            except Exception as e:  # noqa: BLE001
+                # 读不到就当这轮没算过：宁可留着，也不能拿半份集合去删
+                logger.warning(f"核对种子映射时读取下载器种子失败，本轮跳过: {e}")
+                return 0
+            for item in data:
+                h = hash_key(item.get("hash"))
+                if h:
+                    alive.add(h)
+        if not alive:
+            # 连得上却一颗种子都读不到：要么真是空库，要么接口返回异常，别把整张表清空
+            return 0
+        cutoff = datetime.now() - timedelta(minutes=max(0, int(grace_minutes)))
+        fresh = set()
+        try:
+            for r in BrushAddLog.select(BrushAddLog.hash).where(BrushAddLog.created_time >= cutoff):
+                h = hash_key(r.hash)
+                if h:
+                    fresh.add(h)
+        except Exception as e:  # noqa: BLE001
+            logger.debug(f"读加种流水失败，本轮按「无保护」处理: {e}")
+        victims = []
+        for r in SeedMeta.select():
+            h = hash_key(r.hash)
+            if not h or h in alive or h in fresh:
+                continue
+            victims.append(r.id)
+        if not victims:
+            return 0
+        removed = 0
+        for i in range(0, len(victims), 500):
+            chunk = victims[i:i + 500]
+            try:
+                removed += int(SeedMeta.delete().where(SeedMeta.id.in_(chunk)).execute() or 0)
+            except Exception as e:  # noqa: BLE001
+                logger.warning(f"清理失效种子映射失败（这一批 {len(chunk)} 条）: {e}")
+        if removed:
+            logger.info(f"清理失效种子映射 {removed} 条（对应种子在 qB 里已不存在）")
+        return removed
+
     def check_all(self) -> dict:
         """一次检查里跑完条件删种 + 保种总量 + 促销复核 + 低速上传清理 + 黑车/慢车 + 添加超时，
         供 check_interval 调度。

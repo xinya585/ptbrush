@@ -139,6 +139,14 @@ def check_brush_torrents():
         except Exception as e:  # noqa: BLE001
             logger.error(f"检查任务「{label}」异常，本轮跳过该规则、继续跑后面的规则: {e}")
     service.check_all()
+    # 种子-站点映射对账：清掉指向「qB 里已不存在」的种子映射。
+    # 不并进 check_all() 的返回：那个 dict 前端是逐项求和当「删种数」显示的，
+    # 映射清理条数塞进去会被当成「删了 N 颗种子」，提示直接对不上。
+    # 只在下载器全连上时才真删（方法内部自己判断），失败不影响本轮其它规则。
+    try:
+        service.purge_stale_seedmeta()
+    except Exception as e:  # noqa: BLE001
+        logger.error(f"清理失效种子映射异常，本轮跳过: {e}")
 
 
 # Tracker 状态扫描：qB 里 tracker 报错的种，去站点核对是否被删，站点确实删了才删本地种子和文件。
