@@ -53,6 +53,10 @@ _SLOW_IDLE_SINCE: Dict[str, float] = {}
 # 「刷流」（10 分钟）与「删种与状态检查」（5 分钟）会在同一秒同时触发，
 # 两个任务读到的是同一份种子列表，同一个种子会被删两次、记两条记录。
 _DELETED_RECENT: Dict[str, float] = {}
+# 这两个任务跑在不同线程里，「先 get 再 setitem」不是原子操作：
+# 两边可以同时读到「没有记录」再各自写一条，去重形同虚设（生产上就是这么留下
+# 只差 1 毫秒的两条删种记录的）。判重与写标记一起放进这把锁。
+_DELETED_LOCK = threading.Lock()
 
 # 删前 H&R 复核缓存：{(站点, 种子ID): (核对时间戳, (是否H&R, 站点要求小时))}。
 # 只缓存最近 12 小时的结果（含「不是 H&R」的否定结论），
@@ -1281,13 +1285,14 @@ class QBTorrentService():
             h = str(getattr(torrent, "hash", "") or "")
             if h:
                 now = time.time()
-                last = _DELETED_RECENT.get(h)
-                if last and now - last < 180:
-                    return
-                _DELETED_RECENT[h] = now
-                for k, v in list(_DELETED_RECENT.items()):
-                    if now - v > 600:
-                        _DELETED_RECENT.pop(k, None)
+                with _DELETED_LOCK:
+                    last = _DELETED_RECENT.get(h)
+                    if last and now - last < 180:
+                        return
+                    _DELETED_RECENT[h] = now
+                    for k, v in list(_DELETED_RECENT.items()):
+                        if now - v > 600:
+                            _DELETED_RECENT.pop(k, None)
             BrushDelRecord.create(
                 hash=str(getattr(torrent, "hash", "") or ""),
                 # qB 里的名字带 __meta.站点.id.endTime.时间 后缀，记录里只留干净名
