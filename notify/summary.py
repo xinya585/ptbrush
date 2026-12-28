@@ -160,19 +160,41 @@ def _summarize_site(name: str, domain: str, day_start: datetime) -> dict:
     }
 
 
-def collect_summary_by_site(pairs: list = None) -> list:
+def _has_news(row: dict) -> bool:
+    """这个站点今天要不要单发一条明细：任一项明确大于 0。
+
+    各项都是 0（真没动作）不出明细，免得推几条全是 0 的噪音；
+    有 UNKNOWN（统计不出来）的站点也不单发——「不知道」不该当成一条站的日报。
+    但「不知道」绝不能被当成「没有」：全站都没有明细时，daily_summary 会再看一遍
+    有没有统计失败，改用「统计不完整」的文案（见 `_send_idle_notice`）。
+    以前的过滤条件是「三项都 <= 0 就跳过」，UNKNOWN 正好是 -1，于是「表读不动、
+    账号页不给流量」被静默当成「没有动作」，整批查不动时还会推一句
+    「所有站点都没有新的刷流动作」——统计已经失败，却说成没动作。
+    """
+    return any(
+        isinstance(v, int) and v > 0
+        for v in (row.get("added"), row.get("deleted"), row.get("upload_bytes"))
+    )
+
+
+def _has_unknown(row: dict) -> bool:
+    """这一站的统计里有没有「算不出来」的项（UNKNOWN）。"""
+    return any(v == UNKNOWN for v in (row.get("added"), row.get("deleted"), row.get("upload_bytes")))
+
+
+def collect_summary_by_site(pairs: list = None, keep_unknown: bool = False) -> list:
     """当日各站点的概况：[{site, added, deleted, reasons, upload_bytes}]。
 
-    只有当天真有动静（加种 / 删种 / 上传任一大于 0）的站点才进列表，
-    免得推几条全是 0 的噪音。
+    默认只收「今天真有动作」的站点（判定见 `_has_news`）。
+    `keep_unknown=True` 额外带上「没有明确动作、但有统计不出来的项」的站点，
+    只给 daily_summary 在「一条明细都没有」时判断是「真没动作」还是「统计失败」用。
     """
     day_start = _day_start()
     result = []
     for name, domain in (pairs if pairs is not None else _site_pairs()):
         row = _summarize_site(name, domain, day_start)
-        if row["added"] <= 0 and row["deleted"] <= 0 and row["upload_bytes"] <= 0:
-            continue
-        result.append(row)
+        if _has_news(row) or (keep_unknown and _has_unknown(row)):
+            result.append(row)
     return result
 
 
@@ -218,15 +240,31 @@ def _site_message(row: dict) -> tuple:
     return title, fields, blocks
 
 
-def _send_idle_notice(day: str) -> dict:
-    """参与刷流的站点今天全都没动作：仍留一条，避免「没收到」被当成通知坏了。"""
+def _send_idle_notice(day: str, unknown_sites: list = None) -> dict:
+    """参与刷流的站点今天全都没有明细：仍留一条，避免「没收到」被当成通知坏了。
+
+    unknown_sites 非空说明这些站点有统计不出来的项（表读不动 / 账号页不给流量），
+    这时文案必须说「统计不完整」，不能写成「所有站点都没有新的刷流动作」——
+    那等于把「不知道」说成「没有」。
+    """
     from notify import notify_event
+
+    unknown = [str(s) for s in (unknown_sites or []) if s]
+    if unknown:
+        names = "、".join(unknown[:5])
+        if len(unknown) > 5:
+            names += f" 等 {len(unknown)} 个站点"
+        fields = {"当日情况": "统计不完整"}
+        blocks = [f"{day} 00:00 起，{names} 的加种/删种/上传没能统计出来，不代表今天没有动作"]
+    else:
+        fields = {"当日情况": "没有加种、删种与上传"}
+        blocks = [f"{day} 00:00 起，所有站点都没有新的刷流动作"]
 
     ok = notify_event(
         "daily",
         "PTBrush 每日汇总",
-        fields={"当日情况": "没有加种、删种与上传"},
-        blocks=[f"{day} 00:00 起，所有站点都没有新的刷流动作"],
+        fields=fields,
+        blocks=blocks,
         dedup_key=f"daily:{day}",
         dedup_seconds=DEDUP_SECONDS,
         single=True,
@@ -254,7 +292,15 @@ def daily_summary() -> dict:
         logger.info("每日汇总跳过：没有参与刷流的站点")
         return {"sent": False, "sites": [], "date": day, "reason": "没有参与刷流的站点"}
     if not rows:
-        return _send_idle_notice(day)
+        # 没有任何明细：再核一遍是「真没动作」还是「统计失败」。
+        # 只在没有明细时多查一轮（每天最多一次），换掉「统计失败也说没动作」的误导。
+        try:
+            unknown_rows = collect_summary_by_site(pairs, keep_unknown=True)
+        except Exception as e:  # noqa: BLE001
+            logger.warning(f"复核统计是否失败时出错（按没有动作处理）: {e}")
+            unknown_rows = []
+        unknown_sites = [r.get("site") for r in unknown_rows if r.get("site")]
+        return _send_idle_notice(day, unknown_sites)
 
     sent_sites = []
     for row in rows:
