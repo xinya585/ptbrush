@@ -287,6 +287,9 @@ def upsert_site(payload: Dict[str, Any], old_domain: str = "") -> Dict[str, Any]
     _check_unique(sites, site, skip_index=index)
 
     dumped = _dump(site)
+    # 旧键要在替换前取：改名 / 换域名后旧键的流控状态留着也没人用，
+    # 下面顺手清掉它
+    old_key = _domain_of(sites[index]) if index >= 0 else ""
     if index >= 0:
         sites[index] = dumped
     else:
@@ -299,7 +302,14 @@ def upsert_site(payload: Dict[str, Any], old_domain: str = "") -> Dict[str, Any]
     from ptsite import throttle
 
     clear_cache()
-    throttle.reset()
+    # 只清这个站点自己的流控状态。以前这里无条件 throttle.reset() 全清，
+    # 于是改一个站的备注就把其它站刚撞上的 429 冷却一起抹掉，
+    # 那些慢站立刻又被拿去请求，限流只会被拉得更长。
+    if old_key:
+        throttle.reset(old_key)
+    new_key = _domain_of(dumped)
+    if new_key and new_key != old_key:
+        throttle.reset(new_key)
     return dumped
 
 

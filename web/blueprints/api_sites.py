@@ -928,15 +928,36 @@ def sites_probe():
     now = datetime.now()
 
     def reason_of(torrent) -> str:
-        promo = str(getattr(torrent, "promotion", "") or "").lower()
+        # 促销缺省值和 tasks.services.filter_candidate_reason 保持同一口径：适配器没给
+        # promotion 时按 free 算（真实选种就是这么判的）。这里留空串会让这种种子在模拟里
+        # 报「促销不符」、真正刷流却放行，用户对着模拟结果白改配置。
+        promo = str(getattr(torrent, "promotion", "") or "free").lower()
         if "all" not in allowed and promo not in allowed:
             return "促销不符"
         if exclude_hr and bool(getattr(torrent, "hit_and_run", False)):
             return "H&R 排除"
         if promo in ("free", "free_2x") and min_free_hours and getattr(torrent, "free_end_time", None):
-            if torrent.free_end_time < now + timedelta(hours=min_free_hours):
-                return "免费时间不足"
+            # 手改配置留下字符串时间戳时不能让整个模拟接口 500，按「这条没结论」跳过
+            try:
+                if torrent.free_end_time < now + timedelta(hours=min_free_hours):
+                    return "免费时间不足"
+            except TypeError:
+                pass
         return ""
+
+    def fmt_dt(value) -> str:
+        """时间字段格式化：拿到字符串/数字这类脏值时退回原样，别让整次模拟作废。
+
+        手改 config.toml 或适配器解析失败都可能留下非 datetime 的
+        free_end_time / created_time，以前这里直呼 .strftime()，AttributeError
+        一出整份结果变「模拟抓取失败」，前面已经判好的种子也一起丢掉。
+        """
+        if not value:
+            return ""
+        try:
+            return value.strftime("%Y-%m-%d %H:%M")
+        except (AttributeError, ValueError):
+            return str(value)
 
     started = time.time()
     items: list = []
@@ -954,13 +975,15 @@ def sites_probe():
                 "id": torrent.id,
                 "name": torrent.name,
                 "site": torrent.site,
-                "promotion": torrent.promotion,
+                # 和 reason_of 同一份归一值：下面促销统计按它分组，
+                # 空值直接当 free，不然「缺促销」的种子自成一类、还和判定结论矛盾
+                "promotion": str(getattr(torrent, "promotion", "") or "free").lower(),
                 "size": int(torrent.size or 0),
                 "size_text": human_bytes(int(torrent.size or 0)),
                 "seeders": int(torrent.seeders or 0),
                 "leechers": int(torrent.leechers or 0),
-                "created": torrent.created_time.strftime("%Y-%m-%d %H:%M") if torrent.created_time else "",
-                "free_end": torrent.free_end_time.strftime("%Y-%m-%d %H:%M") if torrent.free_end_time else "",
+                "created": fmt_dt(torrent.created_time),
+                "free_end": fmt_dt(torrent.free_end_time),
                 "free_left_hours": free_left,
                 "hit_and_run": bool(torrent.hit_and_run),
                 "hr_hours": float(getattr(torrent, "hr_hours", 0) or 0),
