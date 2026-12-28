@@ -91,6 +91,11 @@ def get_stats():
             total_managed = 0
             seed_volume = 0
             unrecognized = {"count": 0, "size": 0, "items": []}
+            if not svc._qbs:
+                # 配了下载器但一台都建不起客户端（关着 / 密码错 / 网络断）：这时上面的
+                # 0 会被当成「盘上确实没种子」。与「qB 连不上就显示 —」的既定口径对齐，
+                # 走下面的回退分支把这几个实时指标一律作废成 None。
+                raise RuntimeError("没有可用的下载器连接：下载器配置存在但客户端全部建立失败")
             for qb in svc._qbs:
                 # 「管理种子」只数认得出站点归属的；认不出的单独归到「未识别」一类，
                 # 两类加起来才是 qB 分类里的总数（以前卡片直接数分类总数，两种口径混在一起）
@@ -110,6 +115,8 @@ def get_stats():
                         {
                             "name": re.sub(r"__meta\..*$", "", t.name or ""),
                             "site": t.site,
+                            # 表格里显示「已选体积」（size 优先），与上面卡片的「占盘体积」
+                            # （total_size 优先）是两个用途，第 115 轮已定，不要统一。
                             "size": int(getattr(t, "size", 0) or getattr(t, "total_size", 0) or 0),
                             "upspeed": int(t.upspeed or 0),
                             "dlspeed": int(t.dlspeed or 0),
