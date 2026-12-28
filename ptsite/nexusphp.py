@@ -474,6 +474,11 @@ class NexusPhpSpider(BaseSiteSpider):
         for pattern, name in self.DETAIL_PROMO_TEXT:
             if pattern.search(html):
                 return name
+        # 与 _parse_detail_page 对齐：那边还会认正文里「本种子…免费下载」这类声明。
+        # 这里不认的话，同一个详情页加种时判 free、到「促销复核」却判 none，复核会把
+        # 刚到手的免费种当「促销已结束」直接删掉（白烧下载量，还可能踩 H&R）。
+        if SELF_FREE_RE.search(strip_tags(html)):
+            return "free"
         return "none"
 
     def free_torrents(self) -> Generator[Torrent, Torrent, Torrent]:
@@ -991,7 +996,9 @@ class NexusPhpSpider(BaseSiteSpider):
             return ""
         seg = re.sub(r"<img\b[^>]*>", " ", m.group(1), flags=re.I)
         text = html.unescape(strip_tags(seg)).replace("\xa0", " ")
-        text = re.sub(r"\(?\s*限时\s*[\d天日時时分秒\s]*\)?", " ", text)
+        # 只清「(限时 6天22时)」这种促销尾巴：「限时」后面必须紧跟数字，否则片名里的
+        # 「限时救援」「限时同居」会被前面的两个字削掉，名字从此少一截。
+        text = re.sub(r"[（(]?\s*限时\s*[0-9０-９][\d天日時时分秒\s]*[)）]?", " ", text)
         return re.sub(r"\s+", " ", text).strip()
 
     # ---------------- 行解析 ---------------------------
@@ -1384,7 +1391,11 @@ class NexusPhpSpider(BaseSiteSpider):
         limit_stamp = REMAIN_LIMIT_ABS_RE.search(raw)
         if limit_stamp:
             limit_dt = self._abs_to_datetime(limit_stamp.group(1))
-            if limit_dt:
+            # 过期照实返回（交给选种按「免费时间不足」拦掉，绝不回退去别处挑时间戳）；
+            # 但离谱的未来值不能当截止：页面里别的「限时」字样顺带捞到活动时间/预告
+            # 就会让免费期被高估几个月，免费结束后种子还在跑，站点把流量记成下载量。
+            # 上限与上面的绝对时间戳保持一致（FREE_END_MAX_DAYS）。
+            if limit_dt and limit_dt <= latest:
                 return limit_dt
         texts = [raw[max(0, anchor.start() - 300): anchor.end() + 300]] if anchor else []
         texts.append(raw)

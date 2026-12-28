@@ -177,14 +177,27 @@ def _site_index(cfg) -> List[Dict[str, Any]]:
 
 
 def _match_site(host: str, index: List[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+    """按域名认站点：完全相等优先，其次取最长（最具体）的子域匹配。
+
+    配置里同时有 x.com 和 pt.x.com 时，pt.x.com 的种子只能算 pt.x.com 那个站。
+    原来按配置顺序返回第一个「相等或互为子域」的站点，父域排前面就把子域的种子
+    全认到父域上——站点写错，促销、免费期、站点配额、当日流量、删种阈值全都按错
+    的那个站判定。
+    """
     h = _norm_host(host)
     if not h:
         return None
     for row in index:
         for candidate in row["hosts"]:
-            if _same_host(h, candidate):
+            if h == candidate:
                 return row
-    return None
+    best: Optional[Dict[str, Any]] = None
+    best_len = -1
+    for row in index:
+        for candidate in row["hosts"]:
+            if _same_host(h, candidate) and len(candidate) > best_len:
+                best, best_len = row, len(candidate)
+    return best
 
 
 def _tid_of(url: str) -> str:
@@ -197,16 +210,55 @@ def _urls_in(text: str) -> List[str]:
 
 
 def _resolve_site(comment: str, announce_hosts: List[str], index: List[Dict[str, Any]]):
-    """从 comment（优先）和 tracker 域名里认出站点，返回 (站点行, 种子ID, 来源说明)。
+    """从 comment（取种子 ID）和 tracker 域名（定站点）里认出站点。
 
-    comment 里常有多个 URL（详情页 + 发布组主页 + 别的站），所以要记住「第一个命中
-    配置站点」的那条：后面再遇到不认识的链接不能把已认出的站点冲掉，否则轻则误报
-    unknown_site，重则拿别的站的站点去搜 ID、把站点写错（种子关联到错误的站）。
+    返回 (站点行, 种子ID, 来源说明)。
+
+    站点以 **tracker 域名**为主依据：qB 里这颗种子是靠 announce 连的，它属于哪个站由
+    tracker 决定。comment 只负责给种子 ID，而且优先用「与 tracker 同一个站」的那条。
+    原来 comment 无条件优先，转载来的种子（comment 留着原发站的详情页 URL、tracker
+    指向当前站）会被认成原发站，再拿原发站的详情去写当前站这颗种子的映射——站点写错，
+    促销、免费期、站点配额、当日流量、删种阈值全跟着错，候选池里原发站同 ID 的那颗
+    种子还会被一起改成「已刷」。
+
+    认站顺序：
+    1. comment 里属于 tracker 站集合、且带种子 ID 的链接（站点与连接方式互相印证，最准）；
+    2. tracker 认得出站、comment 说的却是别的站 → 以 tracker 为准，ID 交给站内搜索；
+    3. tracker 认不出（公共 tracker、或域名不在配置里）→ 退回 comment 优先，保持原行为。
     """
-    comment_row = None
-    for url in _urls_in(comment):
-        if not url.lower().startswith("http"):
+    urls = [u for u in _urls_in(comment) if u.lower().startswith("http")]
+
+    tracker_rows: List[Dict[str, Any]] = []
+    for host in [h for h in announce_hosts if h]:
+        row = _match_site(host, index)
+        if row is None or any(row is r for r in tracker_rows):
             continue
+        tracker_rows.append(row)
+
+    def _in_tracker(row: Optional[Dict[str, Any]]) -> bool:
+        return row is not None and any(row is r for r in tracker_rows)
+
+    for url in urls:
+        matched = _match_site(_host_of(url), index)
+        if not _in_tracker(matched):
+            continue
+        tid = _tid_of(url)
+        if tid:
+            return matched, tid, "comment"
+
+    if tracker_rows:
+        for url in urls:
+            matched = _match_site(_host_of(url), index)
+            if matched is not None and matched is not tracker_rows[0] and _tid_of(url):
+                logger.debug(
+                    f"comment 指向 {matched['name']}，tracker 指向 {tracker_rows[0]['name']}，"
+                    f"按 tracker 认站（转载/原帖链接）：{comment[:80]}"
+                )
+                break
+        return tracker_rows[0], "", "tracker+搜索"
+
+    comment_row = None
+    for url in urls:
         matched = _match_site(_host_of(url), index)
         if not matched:
             continue
@@ -217,10 +269,6 @@ def _resolve_site(comment: str, announce_hosts: List[str], index: List[Dict[str,
             return matched, tid, "comment"
     if comment_row is not None:
         return comment_row, "", "comment+搜索"
-    for host in [h for h in announce_hosts if h]:
-        matched = _match_site(host, index)
-        if matched:
-            return matched, "", "tracker+搜索"
     return None, "", ""
 
 
