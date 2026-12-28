@@ -266,4 +266,8 @@ def cookie_domains(data: Dict[str, Any]) -> Dict[str, List[Dict[str, Any]]]:
     cookie_data = data.get("cookie_data")
     if isinstance(cookie_data, dict):
         return {k: v for k, v in cookie_data.items() if isinstance(v, list)}
-    return {}
+    # 这里原来只有上面那一条，注释却写着「兼容个别版本把 cookie 直接放顶层」——
+    # 那些版本返回的是 {"站点域名": [ {...cookie...} ], ...}，没有 cookie_data 这一层，
+    # 于是这里返回空字典，自动同步报「CookieCloud 里没有 cookie_data（插件可能还没上传过）」，
+    # 用户去插件里看明明有数据，怎么排查都对不上。现在真按顶层兜一次。
+    return {k: v for k, v in (data or {}).items() if isinstance(v, list)}

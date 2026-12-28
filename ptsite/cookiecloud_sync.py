@@ -121,7 +121,10 @@ def write_state(**fields) -> Dict[str, Any]:
         state = read_state()
         state.update({k: v for k, v in fields.items() if v is not None})
         path = state_path()
-        tmp = Path(str(path) + ".tmp")
+        # 临时文件名带 pid：便携版同时开两个实例时，两边都在自动同步 / 用户手动点同步，
+        # 固定叫 .tmp 会让一个进程的 json.dump 和另一个的 open(..., "w") 撞在一起，
+        # 最后 replace 上来的可能是一份两种内容混着的坏 JSON，状态（上次同步时间/指纹）就丢了。
+        tmp = path.with_name("%s.tmp-%d" % (path.name, os.getpid()))
         try:
             with open(tmp, "w", encoding="utf-8") as f:
                 json.dump(state, f, ensure_ascii=False, indent=2)
