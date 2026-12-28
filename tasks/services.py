@@ -1983,6 +1983,38 @@ class QBTorrentService():
         logger.info(f"记录种子状态: {torrent.name} - 上传速度: {torrent.upspeed/1024/1024:.2f} MiB/s, 下载速度: {torrent.dlspeed/1024/1024:.2f} MiB/s, 已上传: {torrent.up_total_size/1024/1024:.2f} MiB, 已下载: {torrent.dl_total_size/1024/1024:.2f} MiB")
 
     @staticmethod
+    def _hold_paused_zero_upload(records) -> int:
+        """暂停/停止的种：把「连续 0 上传」采样收成一条并刷新到当前时刻。
+
+        「无上传超时」按 BrushTorrent 里连续 0 上传采样的时间跨度算窗口，而状态采集照常
+        每轮给暂停的种也写一条 0 上传采样。不处理的话：暂停 30 分钟 → 恢复 → 第一轮就按
+        「已经 30 分钟没上传」把它连文件删掉，正是用户口径里要防的「暂停不删、恢复后重新
+        起算」。这里把这段收成一条并把时间刷成现在，等价于暂停期间不计时。
+
+        返回收掉的重复采样条数（0 表示只有一条或没有，无需处理）。
+        """
+        zero = []
+        for rec in reversed(list(records or [])):
+            if getattr(rec, "upspeed", 0) != 0:
+                break
+            zero.append(rec)
+        if not zero:
+            return 0
+        keep = zero[0]
+        others = [rec.id for rec in zero[1:]]
+        if others:
+            try:
+                BrushTorrent.delete().where(BrushTorrent.id << others).execute()
+            except Exception as e:  # noqa: BLE001
+                logger.warning(f"暂停种收拢重复 0 上传采样失败: {e}")
+        try:
+            keep.created_time = datetime.now()
+            keep.save()
+        except Exception as e:  # noqa: BLE001
+            logger.warning(f"暂停种刷新 0 上传采样时间失败: {e}")
+        return len(others)
+
+    @staticmethod
     def _zero_upload_minutes(records) -> float:
         """最近一段「连续 0 上传」持续了多少分钟；最近一次采样还在上传时返回 0。
 
@@ -2127,7 +2159,9 @@ class QBTorrentService():
                 continue
             if (getattr(target_qb_torrent, "state", "") or "") in USER_PAUSED_STATES:
                 # 用户手动暂停/停止的做种：上传速度恒为 0，不是「没人拉」而是「先停一下」。
-                # 采样记录保留（恢复做种后照常按窗口统计），这里只是不拿它判超时删种。
+                # 跳过之外还要把暂停期间的 0 上传采样收成一条：采样是持续写库的，光跳过不
+                # 重算，恢复第一轮就会把暂停时长算进窗口、刚恢复就被删。
+                self._hold_paused_zero_upload(brush_torrent_records)
                 continue
             if self._is_protected(target_qb_torrent, keep):
                 # 保护名单里的种子不做「无上传」回收，保种目录要留着
