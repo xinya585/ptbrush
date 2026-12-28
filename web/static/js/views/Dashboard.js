@@ -224,6 +224,11 @@ export default defineComponent({
             try {
                 const res = await api.get('/api/brush/idle?hours=1');
                 const items = (res && res.items) || [];
+                // 你手动暂停/停止的种一律不进「一键清理」：列表侧已跳过，这里把跳过的颗数说清
+                const pausedSkipped = Number((res && res.skipped_paused) || 0);
+                const pausedText = pausedSkipped
+                    ? '\n\n另有 ' + pausedSkipped + ' 个是你手动暂停/停止的种，按规矩不参与清理，已跳过。'
+                    : '';
                 // 有下载器连不上时，这次只查了连得上的那几台，不能把 0 个当「全都干净」
                 const down = (res && res.unavailable) || [];
                 const downText = down.map(function (it) {
@@ -232,6 +237,10 @@ export default defineComponent({
                 if (!items.length) {
                     if (down.length) {
                         ElMessage.warning('这次没查到空转种，但有 ' + down.length + ' 台下载器连不上，结果不完整：' + downText);
+                        return;
+                    }
+                    if (pausedSkipped) {
+                        ElMessage.success('没有需要清理的空转种（另有 ' + pausedSkipped + ' 个你暂停/停止的种已跳过）');
                         return;
                     }
                     ElMessage.success('没有需要清理的空转种（免费期剩余 1 小时内且零上传的种子为 0）');
@@ -244,12 +253,14 @@ export default defineComponent({
                 await ElMessageBox.confirm(
                     '将删除 ' + items.length + ' 个空转种（种子 + 文件一起删）：\n\n' + lines.join('\n') + more
                         + '\n\n这些种子免费期不足 1 小时且一点没上传，留着只会占磁盘和下载位。'
+                        + pausedText
                         + (down.length ? ('\n\n注意：另有 ' + down.length + ' 台下载器连不上，那些台上的空转种这次没列入：' + downText) : ''),
                     '清理空转种',
                     { type: 'warning', confirmButtonText: '全部删除', cancelButtonText: '取消' },
                 );
                 const done = await api.post('/api/brush/idle/clean', { hashes: items.map(function (it) { return it.hash; }) });
-                ElMessage.success('已删除 ' + (done.deleted || 0) + ' 个空转种');
+                // 后端会把「暂停/停止已跳过」「保护名单已跳过」「H&R 已跳过」「没删掉」都写进 message
+                ElMessage.success((done && done.message) || ('已删除 ' + (done.deleted || 0) + ' 个空转种'));
                 loadStats();
             } catch (e) {
                 if (e !== 'cancel') ElMessage.error(e.message || '清理失败');

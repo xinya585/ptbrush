@@ -1198,7 +1198,7 @@ def brush_idle():
     """列出「空转种」：免费期剩余不足 hours 小时（含已结束）且一点上传都没有的种子。"""
     from datetime import datetime, timedelta
 
-    from tasks.services import QBTorrentService
+    from tasks.services import USER_PAUSED_STATES, QBTorrentService
 
     try:
         hours = float(request.args.get("hours", 1) or 1)
@@ -1218,6 +1218,7 @@ def brush_idle():
     keep = svc._keep_tokens()
 
     items = []
+    paused_skipped = 0
     for qb in svc._qbs:
         # 一台下载器掉线时列表少这一台的条目即可；以前整个面板直接 500，
         # 用户在「一键清理」前根本看不到其它台上真实的空转种
@@ -1243,6 +1244,11 @@ def brush_idle():
                 continue
             if QBTorrentService._is_protected(t, keep):
                 continue
+            # 用户手动暂停/停止的种不算「空转」：这是用户按住的种，免费期到了也不该由
+            # 「一键清理」替人做决定（口径与自动删种九条路径一致，一律跳过）。
+            if (getattr(t, "state", "") or "") in USER_PAUSED_STATES:
+                paused_skipped += 1
+                continue
             items.append({
                 "hash": t.hash,
                 "name": t.name,
@@ -1266,7 +1272,15 @@ def brush_idle():
         {"alias": alias, "url": url, "reason": reason}
         for alias, url, reason in getattr(svc, "_qb_failures", [])
     ]
-    return jsonify({"hours": hours, "count": len(items), "items": items, "unavailable": unavailable})
+    return jsonify({
+        "hours": hours,
+        "count": len(items),
+        "items": items,
+        "unavailable": unavailable,
+        # 因为「用户手动暂停/停止」被跳过的颗数：列表里不出现它们，但要让面板说清
+        # 为什么比 qB 里数出来的少，别让人以为是漏查
+        "skipped_paused": paused_skipped,
+    })
 
 
 def _record_idle_deletions(svc, before: dict, hit: list) -> int:
@@ -1309,7 +1323,7 @@ def _record_idle_deletions(svc, before: dict, hit: list) -> int:
 @login_required
 def brush_idle_clean():
     """按 hash 删除指定的空转种（种子 + 文件一起删，删前 reannounce 声明）。"""
-    from tasks.services import QBTorrentService
+    from tasks.services import USER_PAUSED_STATES, QBTorrentService
 
     payload = request.get_json(silent=True) or {}
     hashes = [str(h) for h in (payload.get("hashes") or []) if h]
@@ -1332,6 +1346,7 @@ def brush_idle_clean():
             "failed": [],
         }), 503
     deleted, failed, skipped, skipped_hr = 0, [], [], []
+    skipped_paused = []
     for qb in svc._qbs:
         matched = [h for h in hashes if h]
         try:
@@ -1354,6 +1369,15 @@ def brush_idle_clean():
         if hr_hit:
             skipped_hr.extend(hr_hit)
             hit = [h for h in hit if h not in hr_hit]
+        # 用户手动暂停/停止的种永不由「一键清理」删：列表那侧已经滤掉，这里再兜一次，
+        # 前端混进来（页面数据过期、手输 hash）也不动它们
+        paused_hit = [
+            h for h in hit
+            if (getattr(before[h], "state", "") or "") in USER_PAUSED_STATES
+        ]
+        if paused_hit:
+            skipped_paused.extend(paused_hit)
+            hit = [h for h in hit if h not in paused_hit]
         if not hit:
             continue
         try:
@@ -1383,6 +1407,9 @@ def brush_idle_clean():
     if skipped_hr:
         out["skipped_hr"] = skipped_hr
         msg += f"，{len(skipped_hr)} 个带 H&R 标记已跳过"
+    if skipped_paused:
+        out["skipped_paused"] = skipped_paused
+        msg += f"，{len(skipped_paused)} 个是你手动暂停/停止的已跳过"
     out["message"] = msg
     return jsonify(out)
 
