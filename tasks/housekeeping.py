@@ -182,12 +182,28 @@ def purge_snapshots() -> Dict[str, float]:
 
 
 def checkpoint_wal(trigger_mib: int = WAL_TRIGGER_MIB) -> bool:
-    """WAL 涨过 32MiB 就做一次 TRUNCATE 检查点，把文件收回去。"""
+    """WAL 涨过 32MiB 就做一次 TRUNCATE 检查点，把文件收回去。
+
+    必须看 PRAGMA 的返回值：SQLite 返回 (busy, log_frames, checkpointed_frames)，
+    busy=1 表示还有别的连接占着库（网页正在读仪表盘、或某个任务持着读事务）——
+    这时 TRUNCATE 一个页面都截不了，wal 文件还是原来那么大。以前只要 SQL 没抛异常
+    就返回 True，日志写「WAL 已截断」，可文件体积一点没变，排查磁盘占用时对不上账。
+    """
     wal = data_dir() / "ptbrush.db-wal"
     try:
         if not wal.exists() or wal.stat().st_size < trigger_mib * 1024 * 1024:
             return False
-        database.execute_sql("PRAGMA wal_checkpoint(TRUNCATE);")
+        cur = database.execute_sql("PRAGMA wal_checkpoint(TRUNCATE);")
+        row = cur.fetchone() if cur is not None else None
+        busy = 0
+        if row:
+            try:
+                busy = int(row[0] or 0)
+            except (TypeError, ValueError):
+                busy = 0
+        if busy:
+            logger.info("WAL 这轮没能截断：还有连接占着数据库，等下一轮 03:39 再试")
+            return False
         return True
     except Exception as e:  # noqa: BLE001
         logger.warning(f"WAL 检查点失败（下次再试）: {e}")
