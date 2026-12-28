@@ -78,7 +78,11 @@ def api_preset_import(preset_id):
     pack = get_preset(preset_id)
     if not pack:
         return jsonify({"error": "套餐不存在，或自定义位还没有保存参数"}), 404
-    return jsonify(apply_preset(pack))
+    try:
+        return jsonify(apply_preset(pack))
+    except ValueError as exc:
+        # 套餐文件被手改坏（参数不是键值对之类）：按 400 说清楚，别落到 500
+        return jsonify({"error": str(exc)}), 400
 
 
 @api_quickstart_bp.route("/api/presets/custom/<int:slot>/save", methods=["POST"])

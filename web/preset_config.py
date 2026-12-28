@@ -430,6 +430,11 @@ def _as_float(value: Any, default: float = 0.0) -> float:
 _RANGE_KEYS = {"size", "seeder", "pubtime"}  # 「10」或「10-80」这类区间文本
 _TIME_KEYS = {"delete_window", "work_time"}  # 「1-4,12-18」这类时间段文本
 
+# 套餐一律不碰的键：站点名单属于「站点配置」域（本模块开头两份白名单都不含它们）。
+# preview 从头到尾不展示这两项，套用却会把它们原样写进 config.toml —— 一份手改过的
+# custom_presets.json 就能把用户的刷流范围改掉，甚至让刷流静默空转。
+_BLOCKED_PRESET_KEYS = {"target_sites", "target_none"}
+
 
 def _range_norm(value: Any) -> tuple:
     """体积 / 人数 / 时间区间的比较口径：只比数字本身。
@@ -552,7 +557,18 @@ def apply_preset(pack: Dict[str, Any]) -> Dict[str, Any]:
 
     raw = read_raw()
     brush = dict(raw.get("brush") or {})
-    brush.update(pack.get("brush") or {})
+    pack_brush = pack.get("brush")
+    if pack_brush is None:
+        pack_brush = {}
+    if not isinstance(pack_brush, dict):
+        # 手改过 / 别的版本写坏的自定义套餐：给一句人话，别在 with_config_lock 里抛一团栈
+        raise ValueError("这套套餐里的参数不是键值对，无法套用")
+    skipped: List[str] = []
+    for key, value in pack_brush.items():
+        if key in _BLOCKED_PRESET_KEYS:
+            skipped.append(key)
+            continue
+        brush[key] = value
     # 历史套餐 / 历史 config.toml 里可能残留已经删掉的键（如 upload_cycle、torrent_max_size）：
     # 这里按当前模型的字段表过一遍，避免套用一次就把死键重新写回 config.toml。
     known = set(_BrushConfig.model_fields)
@@ -596,6 +612,8 @@ def apply_preset(pack: Dict[str, Any]) -> Dict[str, Any]:
         "clamped": clamped,
         # 被校验器规范化过的文本参数（如 seeder 0 → 不限制），同样拼在提示后面
         "normalized": normalized,
+        # 套餐里带进来但按边界丢弃的键（只会是 target_sites / target_none）
+        "skipped_keys": sorted(skipped),
         "brush": _current_raw(PTBrushConfig()),
     }
 

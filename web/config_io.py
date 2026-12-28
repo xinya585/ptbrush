@@ -28,7 +28,18 @@ from web.config_serializer import is_masked
 
 # 可重入：一个请求里往往是「进锁 → 改 → atomic_write（内部也要进同一把锁）」
 _LOCK = threading.RLock()
-_TMP_PATH = Path(str(CONFIG_FILE_PATH) + ".tmp")
+
+
+def _tmp_path() -> Path:
+    """临时文件名带上进程号。
+
+    `_LOCK` 只是进程内可重入锁，挡不住另一个进程：便携版被双击两次、或 CLI
+    `--reset-password` 与运行中的 Web 同时写配置，两边会往同一个固定
+    `config.toml.tmp` 里写——一个 `os.replace` 之后另一个的临时文件就没了
+    （或者两份 toml 交错写进同一份文件，读回校验通过不了直接放弃本次写入）。
+    带上 pid 之后各写各的，最后 `os.replace` 仍然是原子的。
+    """
+    return Path("%s.%d.tmp" % (CONFIG_FILE_PATH, os.getpid()))
 
 T = TypeVar("T")
 
@@ -77,20 +88,29 @@ def atomic_write(data: Dict[str, Any]) -> None:
     全程持锁。不再留任何备份副本（快照与 .bak 都已下线）。
     """
     with _LOCK:
-        with open(_TMP_PATH, "wb") as f:
-            tomli_w.dump(data, f)
+        tmp = _tmp_path()
+        try:
+            with open(tmp, "wb") as f:
+                tomli_w.dump(data, f)
+        except Exception:
+            # 序列化失败（值不可写进 toml）时别把自己的临时文件留在数据目录里
+            try:
+                os.remove(tmp)
+            except OSError:
+                pass
+            raise
         # 落盘前把刚写出的内容读回来验一遍：配置读不动就等于整个应用挂掉
         # （鉴权、状态、所有接口都要读它），宁可不换文件也不能留下一份坏配置。
         try:
-            with open(_TMP_PATH, "rb") as f:
+            with open(tmp, "rb") as f:
                 tomllib.load(f)
         except Exception as e:  # noqa: BLE001
             try:
-                os.remove(_TMP_PATH)
+                os.remove(tmp)
             except OSError:
                 pass
             raise RuntimeError(f"配置序列化结果无法解析，已放弃本次写入：{e}") from e
-        os.replace(_TMP_PATH, CONFIG_FILE_PATH)
+        os.replace(tmp, CONFIG_FILE_PATH)
 
 
 def merge_with_mask(old: Dict[str, Any], new: Dict[str, Any]) -> Dict[str, Any]:
