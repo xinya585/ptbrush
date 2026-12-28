@@ -523,8 +523,13 @@ def _sync_icons(repo: Path, site_map: dict, used: dict) -> dict:
         changed = bool(cur)
         url = f"repo:pre-dessert-sites/{sid}.png"
         # 图标记录里的站名用当前配置里的名字：用户自定义过名字时显示他自己的叫法
-        site_store.save_icon(domain, getattr(site, "name", "") or hit[1], url, content, "image/png")
-        (updated if changed else filled).append(f"{domain}←{sid}")
+        if site_store.save_icon(
+                domain, getattr(site, "name", "") or hit[1], url, content, "image/png"):
+            (updated if changed else filled).append(f"{domain}←{sid}")
+        else:
+            # save_icon 返回 False 表示没写进库（库被锁、磁盘满、域名空）：不能记成「已更新」，
+            # 否则报告写着「图标更新 N 个」，页面上还是旧图或空白，下一个更新周期也不知道要再试。
+            missing.append(domain)
     return {
         "filled": filled,
         "updated": updated,
@@ -566,7 +571,15 @@ def _sync_adapters(repo: Path, site_map: dict, used: dict) -> list:
                     "sections": _diff_summary(paths),
                     "paths": paths[:12],
                 })
-        snap.write_text(json.dumps(new_cfg, ensure_ascii=False, indent=2), encoding="utf-8")
+        # 原子替换：半截 JSON 会让下一轮把「解析失败」当成「从没有旧快照」，适配变化就漏报一次——
+        # 而适配变化是站点抓取规则改动时唯一的预警。写不进去（磁盘满 / 权限）也只跳过这一站，
+        # 不能让一次写盘失败把整轮更新标成失败（图标可能已经同步成功了）。
+        try:
+            snap_tmp = snap.with_name(f"{snap.name}.tmp-{uuid.uuid4().hex[:8]}")
+            snap_tmp.write_text(json.dumps(new_cfg, ensure_ascii=False, indent=2), encoding="utf-8")
+            snap_tmp.replace(snap)
+        except OSError as e:
+            logger.warning(f"[pre-dessert-sites] {domain} 适配快照写入失败（跳过该站）：{e}")
     return changed
 
 
