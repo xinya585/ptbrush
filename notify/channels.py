@@ -122,6 +122,11 @@ _WECOM_LOCK = threading.Lock()
 WECOM_API = "https://qyapi.weixin.qq.com"
 
 
+# 分段被截断时加在最后一段末尾的提示。`_join_note` 靠这个后缀判断「是否真的丢了内容」，
+# 所以两处必须共用同一个常量，不能各写一份字符串。
+TRUNCATE_NOTE = "\n…（内容过长，后面的未发送）"
+
+
 def _bytes_cut(text: str, limit: int = 2048) -> str:
     """企业微信 markdown/text 正文上限 2048 字节，按字节截断（中文 3 字节，不能按字符数算）。"""
     raw = str(text or "").encode("utf-8")
@@ -160,13 +165,21 @@ def _split_markdown(text: str, limit: int = 2000, max_parts: int = 4) -> List[st
         parts.append("\n".join(buf))
     if len(parts) > max_parts:
         parts = parts[:max_parts]
-        parts[-1] += "\n…（内容过长，后面的未发送）"
+        parts[-1] += TRUNCATE_NOTE
     return parts
 
 
 def _join_note(parts: List[str], ok_note: str = "已发送") -> str:
-    """分段发送时把「分了几条」写进结果，页面的发送记录能看出来。"""
-    return ok_note if len(parts) <= 1 else f"内容较长，已分 {len(parts)} 条发送"
+    """分段发送时把「分了几条」写进结果，页面的发送记录能看出来。
+
+    真被 max_parts 截断时也得说清楚：只写「已分 4 条发送」会让发送记录看起来
+    「全都发出去了」，而实际上后面的内容没发出——正文末尾那行提示在记录里看不到
+    （记录只存 detail 与字段摘要）。
+    """
+    if len(parts) <= 1:
+        return ok_note
+    tail = "，后面的内容未发送" if parts and parts[-1].endswith(TRUNCATE_NOTE) else ""
+    return f"内容较长，已分 {len(parts)} 条发送{tail}"
 
 
 def _wecom_token(corpid: str, secret: str, api: str, proxies) -> Tuple[str, str]:
