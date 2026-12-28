@@ -306,10 +306,20 @@ class QBittorrent:
 
             progress = float(i.get('progress') or 0)
             ratio = float(i.get('ratio') or 0)
-            # 完成判定用真实进度，比 completion_on 更贴近实际
-            completed = progress >= 1 if progress else completion_on > 0
-            total_size = i.get('total_size') or size
             state = i.get('state') or ''
+            # 完成判定：进度到 1 最准。但 qB 给的 progress 会被「未选中文件 / 边界校验」
+            # 压到 0.9999 这种值，completion_on 在重新校验、重新加种后也可能为 0，
+            # 单看任意一个都会把「其实已经在下做种」的种子判成没完成 ——
+            # 于是「下载完成后的做种时长」这类判据永远不计入，该删的一直不删。
+            # 补两条：进度 ≥ 0.9999，或状态已经进入上传阶段（UP 系列）。
+            up_states = ("uploading", "stalledup", "pausedup", "queuedup",
+                         "checkingup", "forcedup")
+            completed = (
+                progress >= 0.9999
+                or state.lower() in up_states
+                or completion_on > 0
+            )
+            total_size = i.get('total_size') or size
             avg_upspeed = int(up_total_size / dltime) if dltime else 0
 
             result.append(QBitorrentTorrent(

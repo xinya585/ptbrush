@@ -46,6 +46,8 @@ UNLIMITED_READ_TIMEOUT = 600.0
 _TAG_RE = re.compile(r"<[^>]+>")
 _SPACE_RE = re.compile(r"[ \t\u3000]+")
 _CHARSET_RE = re.compile(r"charset=([\w\-]+)", re.I)
+# 「options 里有 proxy_url 但代理开关关着」每站只提示一次，别让每轮抓种都刷一条
+_PROXY_IGNORE_WARNED = set()
 
 
 def fix_encoding(response: requests.Response) -> requests.Response:
@@ -266,9 +268,20 @@ class BaseSiteSpider(ABC):
             for kw in re.split(r"[,，\n]", str(self.options.get("filter") or ""))
             if kw.strip()
         ]
-        # 代理：站点开关打开时，上层会把系统设置里的全局代理拼成 proxy_url 注入
+        # 代理：站点开关打开时，上层会把系统设置里的全局代理拼成 proxy_url 注入。
+        # options 里可能残留旧的 proxy_url（手改 config.toml、套餐文件带过来的）：只要
+        # 站点「走代理」开关是关的，就不能用它 —— 以前只要 proxy_url 非空就装进
+        # session.proxies，于是界面把开关关掉、甚至系统设置里停用了全局代理，这个站
+        # 照样走代理，用户看不出来，日志里也没有任何痕迹。
         self.proxy_url = str(self.options.get("proxy_url") or "")
         self.use_proxy = bool(self.options.get("proxy", False))
+        if self.proxy_url and not self.use_proxy:
+            if self.site_name not in _PROXY_IGNORE_WARNED:
+                _PROXY_IGNORE_WARNED.add(self.site_name)
+                logger.warning(
+                    f"[{self.site_name}] options 里有 proxy_url 但站点代理开关是关的，已忽略这个代理"
+                )
+            self.proxy_url = ""
         self._session.trust_env = self.use_proxy
         if self.proxy_url:
             self._session.proxies = {"http": self.proxy_url, "https": self.proxy_url}
