@@ -346,7 +346,10 @@ def _queries_of(name: str) -> List[str]:
             query = " ".join(tokens[:n])
             if query and query not in out:
                 out.append(query)
-    return out[:6]
+    # 别再按 6 条截断：完整名 + 六档缩短一共 7 条，截成 6 条正好把最后一档
+    # （前 3 / 前 2 个词）砍掉，而「中文片名 / 别名的长查询被站点回落成最新发布」
+    # 恰恰要靠最短那一档才能搜出来，等于把注释里写的那条路堵死了。
+    return out[:7]
 
 
 def _size_close(a: int, b: int) -> bool:
@@ -665,8 +668,12 @@ def sync_unknown_torrents(apply: bool = True, limit: int = MAX_ITEMS,
                     content = qb.qb.torrents_export(torrent_hash=qb_hash)
                     meta = parse_torrent_meta(content or b"")
                     comment = str(meta.get("comment") or "")
-                    for url in _urls_in(comment):
-                        announce_hosts.append(_host_of(url))
+                    # announce_hosts 只放 tracker / web seed 的域名：它是「这颗种靠哪个站
+                    # 连出去的」的唯一依据。以前把 comment 里的 URL 域名也塞进来，等于让
+                    # comment 站也进了 tracker 集合，_resolve_site 里「comment 优先但要
+                    # 属于 tracker 站集合」这道闸门形同虚设 —— 转载种子的 comment 指向
+                    # 原发站时，站点又会被认成原发站（认错站 → 促销/免费期/配额/删种阈值
+                    # 全跟着错）。comment 的 URL 由 _resolve_site 自己解析。
                     for key in ("announce", "url-list"):
                         value = meta.get(key)
                         if isinstance(value, str):
