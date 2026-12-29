@@ -13,6 +13,8 @@
 """
 
 import json
+import os
+import threading
 from typing import Any, Dict, List, Optional
 
 from loguru import logger
@@ -1003,6 +1005,12 @@ CHANGELOG: List[Dict[str, Any]] = [
 _STATE_FILE = "ui_state.json"
 _KEY = "whatsnew_seen"
 
+# ui_state.json 是「读 → 改 → 写」的小整份文件：两个请求同时进来时，固定临时名
+# （path.with_suffix(".tmp")）会被彼此踩掉 —— 一个已经 replace 走了，另一个写 tmp
+# 时拿到的是新文件，或者 unlink 时报告不存在；两条 dismiss 也会一条覆盖另一条。
+# 这里按第 145 轮的口径：整段持锁 + 临时名带 pid/线程号。
+_STATE_LOCK = threading.RLock()
+
 
 def _state_path():
     return data_dir() / _STATE_FILE
@@ -1022,10 +1030,18 @@ def _load_state() -> Dict[str, Any]:
 
 def _save_state(state: Dict[str, Any]) -> None:
     path = _state_path()
-    tmp = path.with_suffix(".tmp")
-    with open(tmp, "w", encoding="utf-8") as fp:
-        json.dump(state, fp, ensure_ascii=False, indent=2)
-    tmp.replace(path)
+    tmp = path.with_name("%s.%d.%d.tmp" % (path.name, os.getpid(), threading.get_ident()))
+    try:
+        with open(tmp, "w", encoding="utf-8") as fp:
+            json.dump(state, fp, ensure_ascii=False, indent=2)
+        tmp.replace(path)
+    finally:
+        # replace 成功后 tmp 已经不存在，这个清理只在写失败时兜底
+        if tmp.exists():
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
 
 
 def _entry_for(version: str) -> Optional[Dict[str, Any]]:
@@ -1053,10 +1069,12 @@ def state() -> Dict[str, Any]:
 def dismiss(version: str = "") -> Dict[str, Any]:
     """记住「这个版本不再弹」。"""
     target = (version or get_version()).strip()
-    state_data = _load_state()
-    state_data[_KEY] = target
     try:
-        _save_state(state_data)
+        # 读改写整段持锁：只锁写入的话，两条并发的 dismiss 仍会一条覆盖另一条
+        with _STATE_LOCK:
+            state_data = _load_state()
+            state_data[_KEY] = target
+            _save_state(state_data)
     except Exception as e:  # noqa: BLE001
         logger.warning(f"保存更新提示状态失败: {e}")
         return {"ok": False, "error": str(e)}
