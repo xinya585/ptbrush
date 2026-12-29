@@ -244,14 +244,33 @@ class _DelSnapshot:
         self.name = str(name or "")
         self.site = str(site or "")
         self.torrent_id = str(torrent_id or "")
-        info = info or {}
-        size = int(info.get("size") or 0)
+        info = info if isinstance(info, dict) else {}
+
+        # 字段换算一律兜底：这个快照是在「种子已经从 qB 里删掉」之后才构造的，
+        # 它一抛异常，删种记录就写不进去（仪表盘/日报/删种历史永久缺这一条）、
+        # 便宜期映射也不会被清，异常还会穿出整条核对循环、让这一轮剩下的候选都不处理。
+        # qB 版本差异（size 是字符串、completion_on 缺失/为 0）在这里只降级成 0，不打断记账。
+        def _int(key: str) -> int:
+            try:
+                return int(info.get(key) or 0)
+            except (TypeError, ValueError, AttributeError):
+                return 0
+
+        def _float(key: str) -> float:
+            try:
+                return float(info.get(key) or 0)
+            except (TypeError, ValueError, AttributeError):
+                return 0.0
+
+        size = _int("size")
         self.size = size
-        self.total_size = int(info.get("total_size") or size or 0)
-        self.up_total_size = int(info.get("uploaded") or 0)
-        self.ratio = float(info.get("ratio") or 0)
-        completion_on = int(info.get("completion_on") or 0)
-        self.seeding_time = int(time.time() - completion_on) if completion_on > 0 else 0
+        self.total_size = _int("total_size") or size
+        self.up_total_size = _int("uploaded")
+        self.ratio = _float("ratio")
+        completion_on = _int("completion_on")
+        # completion_on 是 qB 的完成时间戳（秒）。取到未来时间（时钟漂移/版本差异）时
+        # 不记成负的做种时长：删种记录里出现「做种 -3.2 h」比记 0 更误导。
+        self.seeding_time = max(0, int(time.time() - completion_on)) if completion_on > 0 else 0
 
 
 def site_quota_bytes(cfg) -> int:
