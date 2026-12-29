@@ -98,6 +98,17 @@ if ARGS.check_update:
     run_update_check()
     sys.exit(0)
 
+# 自绘窗口（更新进度、错误提示）必须在创建任何窗口之前把进程切成 DPI 感知：
+# 不切的话在 125%/150% 缩放的屏幕上，窗口是按 96 DPI 画完再被 DWM 整体放大，字是糊的。
+# 放在 --check-update 之后、其余所有窗口之前；非 Windows 直接跳过。
+if os.name == "nt":
+    try:
+        from win_ui import ensure_dpi_aware
+
+        ensure_dpi_aware()
+    except Exception:
+        pass
+
 DEFAULT_PORT = 44445
 
 # 设置不打印 debug 级别的日志，最小级别为 INFO

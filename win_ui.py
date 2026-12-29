@@ -132,6 +132,51 @@ _HTCAPTION = 2
 _IDC_HAND = 32649
 _IDC_ARROW = 32512
 
+# ---- DPI 感知（开窗之前必须先切，切晚了就一直是糊的）
+_DPI_STATE = {"done": False}
+
+
+def ensure_dpi_aware() -> bool:
+    """把进程切成 DPI 感知，让更新/提示窗口按物理像素渲染。
+
+    进程默认是 DPI 不感知的：在 125%/150% 缩放的屏幕上，640×384 的窗口会被 DWM 整体
+    拉伸到 800×480/960×576，窗口里每一行 GDI 文字都是先按 96 DPI 画一遍再被放大 ——
+    看上去就是糊的（细笔画尤其明显）。这里在**创建任何窗口之前**切成
+    PER_MONITOR_AWARE_V2，退而求其次用 SHCORE 的 PER_MONITOR、再退 System DPI Aware。
+
+    失败静默返回 False：老系统上没有这组 API，保持原来的「糊但能用」，不能让更新窗口
+    因为一句 DPI 调用直接开不出来。已切过就直接返回，避免重复调用。
+    """
+    if _DPI_STATE["done"]:
+        return True
+    # -4 = DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2
+    try:
+        _user32.SetProcessDpiAwarenessContext.argtypes = [ctypes.c_void_p]
+        _user32.SetProcessDpiAwarenessContext.restype = ctypes.c_int
+        if _user32.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4)):
+            _DPI_STATE["done"] = True
+            return True
+    except Exception:
+        pass
+    try:
+        shcore = ctypes.WinDLL("shcore")
+        shcore.SetProcessDpiAwareness.argtypes = [ctypes.c_int]
+        shcore.SetProcessDpiAwareness.restype = ctypes.c_int
+        if shcore.SetProcessDpiAwareness(2) == 0:  # PROCESS_PER_MONITOR_DPI_AWARE
+            _DPI_STATE["done"] = True
+            return True
+    except Exception:
+        pass
+    try:
+        _user32.SetProcessDPIAware.restype = ctypes.c_int
+        if _user32.SetProcessDPIAware():
+            _DPI_STATE["done"] = True
+            return True
+    except Exception:
+        pass
+    return False
+
+
 _DT_LEFT = 0x00000000
 _DT_CENTER = 0x00000001
 _DT_VCENTER = 0x00000004
@@ -596,8 +641,13 @@ class SkinnedWindow:
 
     # ------------------------------------------------------------ 窗口过程
     def _state(self):
+        # 这份元组就是「需不需要重画」的判据：凡是绘在窗口上、又会被后台线程改的字段
+        # 都必须在这里。以前漏了 note / telemetry：下载完成后只改 note（比如把
+        # 「下载后自动校验 SHA256」换成「安装约需 10 秒」）而别的字段恰好没变时，
+        # 窗口不会重画，用户看到的还是上一句。
         return (round(self.pct, 2), bool(self.finished), self.state, self.head,
-                self.version, self.sub, self.meta_left, self.meta_right, self.body, self.hint)
+                self.version, self.sub, self.meta_left, self.meta_right, self.body, self.hint,
+                self.note, self.telemetry)
 
     def _invalidate(self):
         if self._hwnd:
@@ -683,6 +733,14 @@ class SkinnedWindow:
                     if f:
                         _gdi32.DeleteObject(f)
                 self._fonts.clear()
+                # 标题栏那个 HICON 也是自己 LoadImage 来的：不 DestroyIcon 就一直挂在
+                # 进程里（每开一次更新窗口漏一个）。SendMessage 已经用完了，这里可以释放。
+                if self._icon:
+                    try:
+                        _user32.DestroyIcon(self._icon)
+                    except Exception:
+                        pass
+                    self._icon = None
                 _user32.PostQuitMessage(0)
                 return 0
         except Exception as e:
@@ -737,6 +795,7 @@ class SkinnedWindow:
 
     # ------------------------------------------------------------ 对外
     def run(self) -> str:
+        ensure_dpi_aware()  # 必须早于 RegisterClass/CreateWindow，切晚了整窗都是拉伸出来的糊字
         self._cls_name = f"PTBrushSkin{id(self)}"
         self._proc = _WNDPROC(self._wndproc)
         wc = _WNDCLASSEXW()

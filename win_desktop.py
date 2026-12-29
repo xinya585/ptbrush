@@ -234,10 +234,12 @@ _gdi32.SetTextColor.restype = ctypes.c_uint
 _gdi32.SetTextColor.argtypes = [_HP, ctypes.c_uint]
 
 from win_ui import SkinnedWindow as _NativeWindow  # 自绘赛博霓虹皮肤（方案 B）
+from win_ui import ensure_dpi_aware as _ensure_dpi_aware
 
 
 def _show_info(title: str, message: str, ok_text: str = "确定", height: int = 200) -> None:
     """只有「确定」的提示窗口：失败原因停在这里，不会一闪而过。"""
+    _ensure_dpi_aware()  # 提示窗口也走同一套皮肤，开窗前先切 DPI 感知
     # 按行数把窗口撑到够高，别把最后一行「到官网下载」裁掉
     lines = len(str(message).split("\n"))
     need = 58 + lines * 18 + 13 + 26 + 22
@@ -254,6 +256,9 @@ def _show_info(title: str, message: str, ok_text: str = "确定", height: int = 
 def _run_update_flow(icon=None) -> None:
     """检查更新 → 进度条窗口下载 → 点「确定」才退出安装。"""
     import update as updater
+
+    if os.name == "nt":
+        _ensure_dpi_aware()  # 托盘线程里也可能先弹提示窗，别等到 _NativeWindow.run() 才切
 
     try:
         snap = updater.check()
