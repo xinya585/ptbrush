@@ -67,12 +67,29 @@ _HR_VERIFY_CACHE: Dict[tuple, tuple] = {}
 _HR_VERIFY_FAILS: Dict[tuple, int] = {}
 _HR_VERIFY_MAX_FAILS = 3
 _HR_VERIFY_TTL = 12 * 3600
+# 缓存条目上限：按「站点 × 种子ID」增长，TTL 只在读的时候判，过期 key 不会自己消失。
+# 每轮最多核 4 颗、5 分钟一轮，一天上限几百条，一年就是十几万条常驻内存（进程只有重启才释放）。
+# 超上限整表清空：清掉最多让这些种子下一轮重新核一次，代价远小于内存一直涨。
+_HR_VERIFY_CACHE_MAX = 2000
 # 每轮最多核对几颗：详情页有站点限速（默认 3 秒一颗），一轮里核对太多会把
 # 5 分钟的检查任务拖长。超出的这轮先保留、下一轮继续核，宁可晚删也不误删。
 _HR_VERIFY_PER_ROUND = 4
 # 「H&R 做种时长填 0 且站点没给时数」的提示只打一次：这种情况每轮都会遇到，
 # 每颗种子打一条会把日志刷满。用列表当可变标志，重启后重新提示一次。
 _HR_NO_HOURS_WARNED = [False]
+
+
+def _cache_hr_verify(key, stamp, value) -> None:
+    """写 H&R 复核缓存；超过上限整表清空（连续失败计数一起清）。
+
+    TTL 只在读的时候判，旧 key 不会自己消失，条目数按「核过的种子」单调增长。
+    和 _DETAIL_STATUS_CACHE / _link_cache 同一处理：清空的代价只是这些种子下一轮
+    重新核一次详情页，比常驻内存一路涨小得多。
+    """
+    if len(_HR_VERIFY_CACHE) >= _HR_VERIFY_CACHE_MAX:
+        _HR_VERIFY_CACHE.clear()
+        _HR_VERIFY_FAILS.clear()
+    _HR_VERIFY_CACHE[key] = (stamp, value)
 
 # 「下载不计量」的促销只有这两种。注意别拿「促销白名单」当免费判定：
 # promotions 里的 2x / half_down / all 表示「这种促销也允许下载」，下载照样按站点规则计量，
@@ -2534,7 +2551,7 @@ class QBTorrentService():
             except Exception:  # noqa: BLE001
                 continue
         if site is None:
-            _HR_VERIFY_CACHE[key] = (now_ts, "unsupported")
+            _cache_hr_verify(key, now_ts, "unsupported")
             return "unsupported"
 
         client = None
@@ -2543,7 +2560,7 @@ class QBTorrentService():
             reader = getattr(getattr(client, "_spider", None), "_detail_status", None)
             if reader is None:
                 # 站点适配器没有详情页解析：永远核不出来，缓存后放行，别把它卡死
-                _HR_VERIFY_CACHE[key] = (now_ts, "unsupported")
+                _cache_hr_verify(key, now_ts, "unsupported")
                 return "unsupported"
             detail = reader(int(key[1]), getattr(torrent, "name", "") or "")
         except Exception as e:  # noqa: BLE001
@@ -2561,9 +2578,14 @@ class QBTorrentService():
             return "failed"
 
         is_hr = bool(detail.get("hit_and_run"))
-        hours = float(detail.get("hr_hours") or 0)
+        try:
+            hours = float(detail.get("hr_hours") or 0)
+        except (TypeError, ValueError):
+            # 详情页小时数是脏值（解析残留、"3day" 之类）：按「要求未知」当 0 处理，
+            # 别让一个非数字把整条条件删种规则抛掉（这一行在下面的 try 之外）。
+            hours = 0.0
         result = ("hr", hours) if is_hr else ("not_hr", 0)
-        _HR_VERIFY_CACHE[key] = (now_ts, result)
+        _cache_hr_verify(key, now_ts, result)
         _HR_VERIFY_FAILS.pop(key, None)
         logger.info(
             f"H&R 复核：{key[0]}.{key[1]} → {'是 H&R' if is_hr else '不是 H&R'}"
