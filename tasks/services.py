@@ -1586,7 +1586,10 @@ class QBTorrentService():
                 continue
             for i in infos:
                 progress = float(i.get("progress") or 0)
-                if progress < 1.0:
+                # 阈值与 qbittorrent 的「完成判定」一致：qB 会把「未选中文件 / 边界校验」
+                # 的种子 progress 压到 0.9999，按 < 1.0 判就永远不算做种，这些种子在
+                # 仪表盘按标签的做种数/做种量里一直是漏的（做种体积因此偏小）。
+                if progress < 0.9999:
                     continue
                 size = int(i.get("total_size") or i.get("size") or 0)
                 for tag in self._tags_of(i):
@@ -3109,7 +3112,10 @@ class QBTorrentService():
         删种与加种闸门共用这一个口径，两处不能各算一套：
         - 只算已下完、状态在 SEEDING_STATES 的种子（正在做种）；
         - 保护名单、H&R 名单里的种子不算——它们不能被删，计进总量只会逼规则去删别的种；
-        - 体积优先取 qB 的 `size`（选中文件大小），退回 `total_size`（含未选中文件）。
+        - 体积与仪表盘「做种体积」、站点配额统计同一口径：优先 qB 的 `total_size`
+          （种子总大小，含未选中的文件），退回 `size`（已选中文件）。以前这里反着取
+          `size` 优先，于是仪表盘显示「做种体积 3692 GiB」、保种总量规则却算出 3400 GiB，
+          用户按仪表盘设的上限永远触发不了，两块数字对不上还查不出原因。
 
         hr_keys 不传时按 `_hit_and_run_keys()`（读失败当没有 H&R）——只用于闸门这类
         「算大一点没关系」的场景；真正要删的路径必须传严格读出来的名单。
@@ -3170,7 +3176,7 @@ class QBTorrentService():
                     continue
                 if str(getattr(t, "state", "") or "") not in SEEDING_STATES:
                     continue
-                size = int(getattr(t, "size", 0) or 0) or int(getattr(t, "total_size", 0) or 0)
+                size = int(getattr(t, "total_size", 0) or 0) or int(getattr(t, "size", 0) or 0)
                 if size <= 0:
                     continue
                 if self._is_protected(t, keep):
