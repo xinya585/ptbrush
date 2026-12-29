@@ -246,7 +246,9 @@ export default defineComponent({
             }, 350);
         }
 
-        async function persistTargets() {
+        async function persistTargets(options) {
+            // 离开页面时补存的那一次静默处理：组件已经卸载，再弹「已保存」是很怪的一下
+            const silent = !!(options && options.silent);
             if (!loaded.value) return;
             if (saving.value) {
                 targetSaveQueued = true;
@@ -262,9 +264,9 @@ export default defineComponent({
                 if (res?.rev) rev.value = res.rev;
                 targetsTouched.value = false;
                 ok = true;
-                ElMessage.success(`已保存：${targetSummary.value}`);
+                if (!silent) ElMessage.success(`已保存：${targetSummary.value}`);
             } catch (e) {
-                ElMessage.error(e.message || '保存参与站点失败');
+                if (!silent) ElMessage.error(e.message || '保存参与站点失败');
                 await load();
             } finally {
                 saving.value = false;
@@ -282,7 +284,7 @@ export default defineComponent({
             if (targetSaveTimer) {
                 clearTimeout(targetSaveTimer);
                 targetSaveTimer = null;
-                persistTargets();
+                persistTargets({ silent: true });
             }
         });
 
@@ -418,7 +420,15 @@ export default defineComponent({
                 // 手点这一轮会连「免费到期 / 无上传超时 / 低速删种」这三条一起跑，
                 // 它们和下面六条规则都在 check 里，漏任何一条提示里的删种数就比实际少。
                 const deleted = Object.values(chk).reduce((sum, v) => sum + (Number(v) || 0), 0);
-                if (added > 0) {
+                // 删种检查整体失败时后端会把原因放在 check_error（加种已经执行完）：
+                // 这时 check 是空的，绝不能报「删种检查完成（删 0 个）」—— 那是假成功。
+                const checkError = (res && res.check_error) || '';
+                if (checkError) {
+                    ElMessage.warning({
+                        message: `已运行一轮：新增 ${added} 个种子，但删种检查失败（${checkError}），本轮没有删除任何种子`,
+                        duration: 9000,
+                    });
+                } else if (added > 0) {
                     ElMessage.success(`已运行一轮：新增 ${added} 个种子，删种检查完成（删 ${deleted} 个）`);
                 } else {
                     ElMessage.warning(`已运行一轮：本轮未加种，删种检查完成（删 ${deleted} 个），原因见仪表盘诊断`);

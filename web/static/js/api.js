@@ -15,7 +15,18 @@ async function request(method, path, body) {
         throw new Error('未登录');
     }
     const ct = res.headers.get('content-type') || '';
-    const data = ct.includes('application/json') ? await res.json() : null;
+    let data = null;
+    if (ct.includes('application/json')) {
+        try {
+            data = await res.json();
+        } catch (e) {
+            // 反代顶回来一段 HTML 错误页（content-type 仍写着 json）、响应被截断、
+            // 或者 204 空体：不让它抛 SyntaxError —— 那样 err.status 是 undefined，
+            // 调用方按 401/409 分支处理的地方全部失效，用户看到的是
+            // "Unexpected token '<'" 这种完全不知所云的提示。
+            data = null;
+        }
+    }
     if (!res.ok) {
         const err = new Error(data?.error || data?.message || `请求失败 (${res.status})`);
         err.status = res.status;
