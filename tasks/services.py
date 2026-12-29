@@ -327,10 +327,17 @@ def site_usage_bytes(qbs, names) -> Dict[str, int]:
             logger.warning(f"统计站点占用体积失败: {e}")
             continue
         for i in infos:
-            size = int(i.get("total_size") or i.get("size") or 0)
-            if size <= 0:
+            try:
+                size = int(i.get("total_size") or i.get("size") or 0)
+                if size <= 0:
+                    continue
+                hit = {t.strip() for t in str(i.get("tags") or "").split(",") if t.strip()} & wanted
+            except Exception as e:  # noqa: BLE001
+                # 单条种子字段脏（体积不是数字 / tags 不是字符串）只丢这一条。
+                # 以前这段没有兜底，一个脏值就中断整个统计函数：配额判定拿不到任何数，
+                # 加种侧与诊断报告一起变空，排查时只看到「统计失败」却不知道是哪颗种子。
+                logger.debug(f"统计站点占用时跳过一条异常种子: {e}")
                 continue
-            hit = {t.strip() for t in str(i.get("tags") or "").split(",") if t.strip()} & wanted
             for tag in hit:
                 usage[tag] = usage.get(tag, 0) + size
     return usage
@@ -4710,7 +4717,17 @@ class BrushService():
         # 进循环前算一次各站占用，之后每加成功一颗就地累加，保证同一轮里也不会「一口气超发」。
         quota_limits = self._site_quota_map()
         has_quota = any(v > 0 for v in quota_limits.values())
-        site_usage: Dict[str, int] = self._site_usage_bytes() if has_quota else {}
+        site_usage: Dict[str, int] = {}
+        if has_quota:
+            try:
+                site_usage = self._site_usage_bytes()
+            except Exception as e:  # noqa: BLE001
+                # 统计失败不能把整轮加种带走：以前这里是裸调用，一次异常就冒泡到
+                # _brush_once —— 本轮剩下的候选一颗都不加，连诊断报告和通知都不写，
+                # 界面上看起来就是「刷流停了」。本轮按「占用未知」继续，
+                # 单颗体积还有磁盘余量闸兜底，下一轮统计恢复后配额自然收紧。
+                logger.warning(f"统计站点占用体积失败，本轮按占用未知继续加种: {e}")
+                site_usage = {}
         quota_blocked: List[dict] = []
         if has_quota:
             logger.info(
