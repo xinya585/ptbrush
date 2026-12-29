@@ -96,11 +96,16 @@ export default defineComponent({
             return el.scrollHeight - el.scrollTop - el.clientHeight < 40;
         }
 
-        async function load(scroll = true) {
+        // silent = 后台轮询：不显示整页遮罩、失败也不弹提示。
+        // 之前自动刷新走的是普通 load，每 8 秒把 loading 置真一次，页面上那层
+        // v-loading 遮罩就跟着盖一遍：正选着日志文字时被拦掉选区、往上翻时滚动条
+        // 点不动；后端重启期间还会每 8 秒弹一条「读取日志失败」，满屏都是提示。
+        // 自动刷新要的是「悄悄换内容」，遮罩和报错只留给手动刷新。
+        async function load(scroll = true, silent = false) {
             // 自动刷新原来固定传 false：用户明明停在底部盯着看，新日志来了也不再跟，
             // 得手动下拉。这里改成「本来就在底部才跟随」，往上翻看历史时依然不打扰。
             const follow = scroll || nearBottom();
-            loading.value = true;
+            if (!silent) loading.value = true;
             try {
                 const query = new URLSearchParams({
                     lines: String(lines.value),
@@ -115,16 +120,16 @@ export default defineComponent({
                 if (res && res.file && res.file !== file.value) file.value = res.file;
                 if (follow) scrollToBottom();
             } catch (e) {
-                ElMessage.error(e.message || '读取日志失败');
+                if (!silent) ElMessage.error(e.message || '读取日志失败');
             } finally {
-                loading.value = false;
+                if (!silent) loading.value = false;
             }
         }
 
         onMounted(() => {
             load(true);
             timer = setInterval(() => {
-                if (auto.value && !loading.value) load(false);
+                if (auto.value && !loading.value) load(false, true);
             }, 8000);
         });
 

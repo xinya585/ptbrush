@@ -89,6 +89,15 @@ export default defineComponent({
                 let rows = (s.results || []).filter(resPass);
                 if (resSort.value === 'size_desc') rows = rows.slice().sort((a, b) => Number(b.size) - Number(a.size));
                 else if (resSort.value === 'size_asc') rows = rows.slice().sort((a, b) => Number(a.size) - Number(b.size));
+                // 「做种最多」不能只是「不排序」：后端默认是按关键词相关度排的，点了这颗
+                // 筛选片位还是相关度顺序，和片上的字对不上。这里真按做种数排，做种数一样
+                // 时再用相关度兜一层，保留原文命中优先的手感。
+                else if (resSort.value === 'seeders') {
+                    rows = rows.slice().sort((a, b) => (
+                        (Number(b.seeders) || 0) - (Number(a.seeders) || 0)
+                        || (Number(b.match) || 0) - (Number(a.match) || 0)
+                    ));
+                }
                 return { ...s, results: rows, count: rows.length, rawCount: s.count };
             });
             return { sites, total: sites.reduce((n, s) => n + s.results.length, 0) };
