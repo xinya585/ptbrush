@@ -22,6 +22,21 @@ api_stats_bp = Blueprint("api_stats", __name__)
 STATUS_STALE_AFTER = timedelta(minutes=15)
 
 
+def _close_qbs(qbs) -> None:
+    """逐个登出这批临时下载器客户端；单台失败只记日志。
+
+    仪表盘接口里的 QBTorrentService() 是「按请求新建一批、用完即弃」的，构造里就会
+    auth_log_in。不登出的话前端每轮轮询（10~30 秒一次）× 每台下载器都会在 qB 上留一个
+    会话，一天下来是几千个，直到重启容器才清掉。
+    """
+    for qb in qbs or []:
+        try:
+            qb.close()
+        except Exception as e:  # noqa: BLE001
+            log.debug(f"登出临时下载器客户端失败（忽略）: {e}")
+
+
+
 def _empty_status():
     return {
         "upspeed": 0,
@@ -83,10 +98,12 @@ def get_stats():
         # 就是刷流占着盘的那部分。和下面表格用的是同一次 qB 拉取，不额外发请求；
         # qB 连不上时同样给 None（前端显示「—」），别用 0 假装盘上没东西。
         seed_volume = None
+        qbs = []
         try:
             from tasks.services import QBTorrentService, SEEDING_STATES
 
             svc = QBTorrentService()
+            qbs = list(getattr(svc, "_qbs", None) or [])
             total_active = 0
             total_managed = 0
             seed_volume = 0
@@ -142,8 +159,6 @@ def get_stats():
             )
             torrents_data = torrents_data[:20]
         except Exception as e:
-            # qB 暂时连不上时退回库里的采样，页面不至于空
-            log = __import__("loguru").logger
             log.warning(f"实时种子列表获取失败，回退数据库采样: {e}")
             # 多下载器时第一台采到一半、第二台抛异常也会走到这里：那时 torrents_data
             # 里已经躺着上一台的实时行，不先清空就会和下面补的采样行叠在一起，
@@ -171,7 +186,14 @@ def get_stats():
             total_active = None
             for row in brushed:
                 bt = latest.get(row.id)
-                torrent_model = TorrentModel.model_validate(row, from_attributes=True)
+                try:
+                    torrent_model = TorrentModel.model_validate(row, from_attributes=True)
+                    free_end = torrent_model.free_end_time.strftime("%Y-%m-%d %H:%M:%S")
+                except Exception as row_err:  # noqa: BLE001
+                    # 单行脏数据（比如手工改过库里的 free_end_time / score）不该让整个
+                    # 仪表盘 500：这一条跳过，其余种子照常显示。
+                    log.warning(f"回退采样里有一条种子无法解析，已跳过: {row_err}")
+                    continue
                 torrents_data.append(
                     {
                         "name": torrent_model.name,
@@ -181,10 +203,13 @@ def get_stats():
                         "dlspeed": bt.dlspeed if bt else 0,
                         "up_total": bt.up_total_size if bt else 0,
                         "dl_total": bt.dl_total_size if bt else 0,
-                        "free_end_time": torrent_model.free_end_time.strftime("%Y-%m-%d %H:%M:%S"),
+                        "free_end_time": free_end,
                         "score": torrent_model.score,
                     }
                 )
+        finally:
+            # 这批客户端只为本次请求建的，读完就登出
+            _close_qbs(qbs)
 
         return jsonify(
             {
@@ -242,11 +267,13 @@ def get_brush_sites():
         # 报出「十几站在刷」，和真实配置正好相反。故在追加之前先把口径定下来。
         target_count = len(picked)
         qb_map = {}
+        qbs = []
         try:
             from tasks.services import QBTorrentService
 
             svc = QBTorrentService()
-            qb_map = svc.seeding_by_site_tag()
+            qbs = list(getattr(svc, "_qbs", None) or [])
+            qb_map = svc.seeding_by_site_tag() or {}
             live_sites = set(svc.brush_site_names())
             known = {getattr(x, "name", "") for x in picked}
             for s in sites:
@@ -255,6 +282,9 @@ def get_brush_sites():
                     known.add(getattr(s, "name", ""))
         except Exception:
             pass
+        finally:
+            # 同上：这次统计完就把这批客户端登出，别让它跟着进程挂着
+            _close_qbs(qbs)
 
         today = datetime.now().strftime("%Y-%m-%d")
         # 图标地址统一走 ptsite.store.icon_url：带内容指纹版本号，换 logo 后仪表盘立刻跟着变
