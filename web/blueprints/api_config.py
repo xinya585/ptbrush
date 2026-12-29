@@ -1366,6 +1366,30 @@ def brush_idle():
     return jsonify(payload)
 
 
+def _idle_clean_gate(t, deadline) -> str:
+    """删除前按「空转种」本身的口径复核一遍，返回 "delete" / "skip_active"。
+
+    列表接口（/api/brush/idle）是按「免费期剩余不足 hours 小时（含已结束）且一点上传都没有」
+    筛出 items 的，删除接口原来只认前端传上来的 hash：页面数据是几十秒前拉的，这期间那颗
+    种子可能已经开始上传、或者站点把免费期延长了，点「全部删除」就会把正在正常做种的种子
+    连文件一起删掉。保护名单 / H&R / 手动暂停都已经在删除侧兜过一道，这条口径也必须兜在这里。
+    """
+    if getattr(t, "free_end_time", None) is None:
+        # 没有免费截止时间（非免费种、手工加进来的）：列表侧就不列，删除侧也不动
+        return "skip_active"
+    try:
+        if t.free_end_time > deadline:
+            # 免费期已经延长到 hours 之外：还在免费窗口里，不属于「快结束」
+            return "skip_active"
+    except TypeError:
+        # 时间字段脏值：判不了就按不动处理，宁可少删
+        return "skip_active"
+    if _int_or(getattr(t, "up_total_size", 0)) > 0:
+        # 已经有上传量：不算空转，留着继续做种
+        return "skip_active"
+    return "delete"
+
+
 def _record_idle_deletions(svc, before: dict, hit: list) -> int:
     """把手动清理的种子写进「删种记录」，返回成功记账的条数。
 
@@ -1406,12 +1430,22 @@ def _record_idle_deletions(svc, before: dict, hit: list) -> int:
 @login_required
 def brush_idle_clean():
     """按 hash 删除指定的空转种（种子 + 文件一起删，删前 reannounce 声明）。"""
+    from datetime import datetime, timedelta
+
     from tasks.services import USER_PAUSED_STATES, QBTorrentService
 
     payload = request.get_json(silent=True) or {}
     hashes = [str(h) for h in (payload.get("hashes") or []) if h]
     if not hashes:
         return jsonify({"message": "没有要删除的种子", "deleted": 0}), 400
+    # 与列表接口同一个 hours 口径（默认 1 小时，上限 240）：前端传的是列表当时用的窗口，
+    # 这里按它重算截止时间，删除前再核一遍「这颗现在还算是空转种吗」
+    try:
+        hours = float(payload.get("hours", 1) or 1)
+    except (TypeError, ValueError):
+        hours = 1.0
+    hours = max(0.0, min(hours, 240.0))
+    deadline = datetime.now() + timedelta(hours=hours)
 
     svc = QBTorrentService()
     qbs = list(getattr(svc, "_qbs", None) or [])
@@ -1432,6 +1466,7 @@ def brush_idle_clean():
         }), 503
     deleted, failed, skipped, skipped_hr = 0, [], [], []
     skipped_paused = []
+    skipped_active = []
     unavailable = []
     try:
         for qb in qbs:
@@ -1470,6 +1505,12 @@ def brush_idle_clean():
             if paused_hit:
                 skipped_paused.extend(paused_hit)
                 hit = [h for h in hit if h not in paused_hit]
+            # 最后兜「空转」这条口径本身：这段时间里开始上传、或免费期被延长的，不再算空转种。
+            # 页面数据过期时点「全部删除」曾经会把正在做种的种子连文件删掉，这里一律跳过
+            active_hit = [h for h in hit if _idle_clean_gate(before[h], deadline) != "delete"]
+            if active_hit:
+                skipped_active.extend(active_hit)
+                hit = [h for h in hit if h not in active_hit]
             if not hit:
                 continue
             try:
@@ -1504,6 +1545,10 @@ def brush_idle_clean():
     if skipped_paused:
         out["skipped_paused"] = skipped_paused
         msg += f"，{len(skipped_paused)} 个是你手动暂停/停止的已跳过"
+    if skipped_active:
+        # 不再算空转的（这期间开始上传了 / 免费期被延长了）：说清楚，别让人以为漏删
+        out["skipped_active"] = skipped_active
+        msg += f"，{len(skipped_active)} 个已经不算空转（已有上传或免费期延长）已跳过"
     if unavailable:
         # 有下载器读不到：列表/删除都不完整，必须说出来，别让「已删除 0 个」看着像都清干净了
         out["unavailable"] = unavailable

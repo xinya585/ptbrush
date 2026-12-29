@@ -218,11 +218,14 @@ export default defineComponent({
 
         // 空转种：免费期快结束却零上传，手动清理（先预览再确认）
         const idleLoading = ref(false);
+        // 「空转」的免费期窗口（小时）：列表和删除必须用同一个值，
+        // 后端删除前会按它重新核一遍「这颗现在还算是空转种吗」
+        const IDLE_HOURS = 1;
 
         async function cleanIdle() {
             idleLoading.value = true;
             try {
-                const res = await api.get('/api/brush/idle?hours=1');
+                const res = await api.get('/api/brush/idle?hours=' + IDLE_HOURS);
                 const items = (res && res.items) || [];
                 // 你手动暂停/停止的种一律不进「一键清理」：列表侧已跳过，这里把跳过的颗数说清
                 const pausedSkipped = Number((res && res.skipped_paused) || 0);
@@ -253,12 +256,18 @@ export default defineComponent({
                 await ElMessageBox.confirm(
                     '将删除 ' + items.length + ' 个空转种（种子 + 文件一起删）：\n\n' + lines.join('\n') + more
                         + '\n\n这些种子免费期不足 1 小时且一点没上传，留着只会占磁盘和下载位。'
+                        + '\n若删除时某颗已经开始上传、或免费期被站点延长，会自动跳过它（不删）。'
                         + pausedText
                         + (down.length ? ('\n\n注意：另有 ' + down.length + ' 台下载器连不上，那些台上的空转种这次没列入：' + downText) : ''),
                     '清理空转种',
                     { type: 'warning', confirmButtonText: '全部删除', cancelButtonText: '取消' },
                 );
-                const done = await api.post('/api/brush/idle/clean', { hashes: items.map(function (it) { return it.hash; }) });
+                const done = await api.post('/api/brush/idle/clean', {
+                    hashes: items.map(function (it) { return it.hash; }),
+                    // 和上面列表用的窗口一致：后端会按它复核「这些颗现在还算是空转种吗」，
+                    // 这段时间里开始上传或免费期被延长的会被跳过（不再是「删了才发现」）
+                    hours: IDLE_HOURS,
+                });
                 // 后端会把「暂停/停止已跳过」「保护名单已跳过」「H&R 已跳过」「没删掉」都写进 message
                 ElMessage.success((done && done.message) || ('已删除 ' + (done.deleted || 0) + ' 个空转种'));
                 loadStats();
