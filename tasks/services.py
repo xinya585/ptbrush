@@ -4087,7 +4087,14 @@ class BrushService():
                 continue
         if values:
             return max(values), True
-        # 一台都没答：保留主下载器口径再试一次（老配置只有一条下载器时走这里）
+        # 一台都没答：先分清「根本没有下载器」和「有下载器但都读不到」。
+        # 没有下载器时旧代码会拿 qb_free_space_size 的兜底 0 当「答了 0」，返回 (0, True)，
+        # 上游就报「下载盘剩余 0.0 GiB，低于下限」，把排查方向带到清磁盘上；
+        # 实际是配置里一条下载器都没建出来，两种情况的处理完全不同。
+        if self._qb is None:
+            logger.warning("当前没有可用的下载器，本轮不加种（原因记为读不到余量）")
+            return 0, False
+        # 老配置只有一条下载器时再试一次
         try:
             return int(self.qb_free_space_size or 0), True
         except Exception as e:  # noqa: BLE001
