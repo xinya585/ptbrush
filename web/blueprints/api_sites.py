@@ -113,6 +113,26 @@ def _opt_float(options: dict, key: str, default: float = 0.0) -> float:
         return default
 
 
+def _int_or(value, default: int = 0) -> int:
+    """任意值转 int，转不动退回默认：适配器解析出的「12 个」「12.5」不该带崩整份结果。"""
+    if value is None or value == "":
+        return default
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return default
+
+
+def _float_or(value, default: float = 0.0) -> float:
+    """同上，转 float。"""
+    if value is None or value == "":
+        return default
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return default
+
+
 def _site_payload(site, snapshot=None, statistic=None) -> dict:
     """单站返回给前端的完整视图（配置 + 运行数据）。"""
     domain = _key_of(site)
@@ -285,9 +305,17 @@ def _site_used_gb() -> dict:
 
         payload = json.loads((data_dir() / "brush_report.json").read_text(encoding="utf-8"))
         for row in payload.get("site_usage") or []:
-            name = str((row or {}).get("site") or "")
-            if name:
+            if not isinstance(row, dict):
+                continue
+            name = str(row.get("site") or "")
+            if not name:
+                continue
+            # 单行脏值不能把整张占用表清空：以前 float("x") 一抛，外层 except 把 data
+            # 整个置空，站点页所有站的「已占体积」一起变「未知」，看着像报告没了。
+            try:
                 data[name] = float(row.get("used_gb") or 0)
+            except (TypeError, ValueError, AttributeError):
+                continue
     except Exception:  # noqa: BLE001
         data = {}
     _SITE_USED_CACHE["ts"] = now
@@ -301,11 +329,13 @@ def _qb_seed_stats() -> dict:
     if now - float(_QB_SEED_CACHE.get("ts") or 0) < 30:
         return _QB_SEED_CACHE.get("data") or {}
     data: dict = {}
+    qbs: list = []
     try:
         from tasks.services import QBTorrentService
 
         svc = QBTorrentService()
-        for qb in svc._qbs:
+        qbs = list(getattr(svc, "_qbs", None) or [])
+        for qb in qbs:
             # 一台下载器掉线只该少这一台的数，不能把其它台上真实做种的站点一起打成 0
             # （站点页「做种数」在站点接口不给该字段时就是靠这里兜底的：馒头等站的
             # 做种数会整列变 0，看着像种子全没了，而且这里 30 秒缓存会把这个 0 留住）
@@ -319,11 +349,22 @@ def _qb_seed_stats() -> dict:
                 if not name:
                     continue
                 agg = data.setdefault(name, {"seeding": 0, "seeding_size": 0})
-                if float(t.progress or 0) >= 1.0:
+                # progress / total_size 也可能被别的适配器写成怪值：单颗脏值只该少了
+                # 它自己那一颗，不该让整张聚合表被外层 except 清空（所有站一起变 0）
+                if _float_or(getattr(t, "progress", 0)) >= 1.0:
                     agg["seeding"] += 1
-                    agg["seeding_size"] += int(t.total_size or 0)
+                    agg["seeding_size"] += _int_or(getattr(t, "total_size", 0))
     except Exception:
         data = {}
+    finally:
+        # 这批客户端是临时建的（构造函数里就已经登录），查完必须登出：站点页和仪表盘
+        # 每 30 秒就会新建一批，不登出的话 qB 侧的会话只能等它自己重启才清，
+        # 一天下来几千个死会话堆在那台下载器里。
+        for qb in qbs:
+            try:
+                qb.close()
+            except Exception as e:  # noqa: BLE001
+                logger.debug(f"站点页统计做种后关闭下载器会话失败（忽略）: {e}")
     _QB_SEED_CACHE["ts"] = now
     _QB_SEED_CACHE["data"] = data
     return data
@@ -978,16 +1019,20 @@ def sites_probe():
                 # 和 reason_of 同一份归一值：下面促销统计按它分组，
                 # 空值直接当 free，不然「缺促销」的种子自成一类、还和判定结论矛盾
                 "promotion": str(getattr(torrent, "promotion", "") or "free").lower(),
-                "size": int(torrent.size or 0),
-                "size_text": human_bytes(int(torrent.size or 0)),
-                "seeders": int(torrent.seeders or 0),
-                "leechers": int(torrent.leechers or 0),
+                # 这里全部走 _int_or / _float_or：适配器解析出的脏值（"12.5"、"2天"、
+                # "3 个"）以前会让整份模拟结果变「模拟抓取失败」，前面已经判好的种子
+                # 也一起丢掉 —— 和 174 轮把 hr_hours 的 float 收进 try 是同一类问题，
+                # 这次连体积/做种数/下载数/分数一起兜住。
+                "size": _int_or(torrent.size),
+                "size_text": human_bytes(_int_or(torrent.size)),
+                "seeders": _int_or(torrent.seeders),
+                "leechers": _int_or(torrent.leechers),
                 "created": fmt_dt(torrent.created_time),
                 "free_end": fmt_dt(torrent.free_end_time),
                 "free_left_hours": free_left,
                 "hit_and_run": bool(torrent.hit_and_run),
-                "hr_hours": float(getattr(torrent, "hr_hours", 0) or 0),
-                "score": int(getattr(torrent, "score", 0) or 0),
+                "hr_hours": _float_or(getattr(torrent, "hr_hours", 0)),
+                "score": _int_or(getattr(torrent, "score", 0)),
                 "reason": reason,
                 "allowed": not reason,
             })
