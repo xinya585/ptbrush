@@ -532,10 +532,27 @@ class QBittorrent:
         删完向 qB 反查这些 hash 是否真的不在了；还在就再删一次，两次都不行记 error 并返回 False，
         绝不假装成功。
         """
+        return self.delete_torrents_detail(hashes)[0]
+
+    def delete_torrents_detail(self, hashes: List[str]):
+        """同 `delete_torrents`，另外把「到底删掉了哪些」一起返回。
+
+        返回 `(是否全部删掉, 已确认删掉的 hash, 仍存在的 hash)`。
+
+        为什么需要它：qB 会删掉一批里的一部分（某个种被别的任务占着、文件删不掉），
+        原来只有布尔返回值，调用方拿到 False 就把**整批**算成「没删成」——已删掉的那批
+        既不写删种记录、也计入「下一轮再删」，而下一轮它们已经不在列表里、任何规则都不再
+        命中，删种历史和日报里就永久少了这几条。分批删除的规则（条件删种、保种总量）
+        用这个返回值按「真删掉的」记账、按「还留着的」顺延。
+
+        反查失败（`_still_present` 返回 None，判断不了）时按「已删」返回，与原
+        `delete_torrents` 返回 True 的口径一致，只是 seedmeta 映射照旧保留不清。
+        """
         targets = [h for h in (hashes or []) if h]
         if not targets:
-            return True
+            return True, [], []
         all_targets = list(targets)
+        gone: List[str] = []
 
         contents = self._content_paths(targets)
 
@@ -545,7 +562,7 @@ class QBittorrent:
             except Exception as e:
                 logger.warning(f"删除种子失败（第 {attempt} 次）: {e}")
                 if attempt == 2:
-                    return False
+                    return False, gone, list(targets)
                 continue
 
             left = self._still_present(targets)
@@ -562,8 +579,9 @@ class QBittorrent:
                 logger.warning(
                     "删除种子已发出请求，但反查 qB 失败（无法确认是否真删掉）；hash 映射先保留，请稍后到下载器确认"
                 )
-                return True
+                return True, list(all_targets), []
             if not left:
+                gone.extend(targets)
                 logger.info(
                     f"已删除 {len(targets)} 个种子及其下载文件"
                     + (f"（{', '.join(contents[:5])}{' 等' if len(contents) > 5 else ''}）" if contents else "")
@@ -575,13 +593,15 @@ class QBittorrent:
                     SeedMeta.delete().where(SeedMeta.hash.in_(hash_variants(all_targets))).execute()
                 except Exception as e:  # noqa: BLE001
                     logger.warning(f"清理种子 hash 映射失败: {e}")
-                return True
+                return True, gone, []
 
             logger.warning(f"删除后仍有 {len(left)} 个种子存在，重试一次: {left[:5]}")
+            left_keys = {h.lower() for h in left}
+            gone.extend(h for h in targets if h.lower() not in left_keys)
             targets = left
 
         logger.error(f"种子里仍有 {len(targets)} 个删不掉，请到下载器手动处理: {targets[:5]}")
-        return False
+        return False, gone, list(targets)
 
     def _content_paths(self, hashes: List[str]) -> List[str]:
         """删除前记下这些种子落盘的位置，方便事后在日志里核对文件有没有一起删掉。"""

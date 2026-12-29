@@ -2799,21 +2799,31 @@ class QBTorrentService():
             if qb is None or not hashes:
                 continue
             hash_set = set(hashes)
+            removed = []
             try:
                 # 删之前先汇报一次，让站点尽快记下这一轮做种数据
                 qb.reannounce(hashes)
-                if not qb.delete_torrents(hashes):
-                    deferred += len(hashes)
-                    continue
+                detail = getattr(qb, "delete_torrents_detail", None)
+                if callable(detail):
+                    ok, removed, left = detail(hashes)
+                else:
+                    ok = qb.delete_torrents(hashes)
+                    removed = hashes if ok else []
+                    left = [] if ok else hashes
+                if not ok:
+                    # 一批里只剩几颗删不掉时，只有那几颗顺延下一轮；真删掉的那批要照常记账，
+                    # 否则下一轮它们已不在列表里、任何规则都不再命中，删种记录永久缺失
+                    deferred += len(left) or len(hashes)
             except Exception as e:  # noqa: BLE001
                 logger.warning(f"条件删种执行失败：{e}")
                 deferred += len(hashes)
                 continue
-            deleted += len(hashes)
+            removed_set = {str(h).lower() for h in removed if h}
             for t, reason, _qb2 in picked:
-                if t.hash in hash_set:
+                if t.hash in hash_set and str(t.hash or "").lower() in removed_set:
                     logger.info(f"条件删种: {t.name}（{reason}）")
                     self._record_deletion(t, reason, rule=self._rule_of_reason(reason))
+                    deleted += 1
 
         if skipped_protected:
             logger.info(f"条件删种：{skipped_protected} 颗种子命中保护名单，跳过")
@@ -3003,8 +3013,9 @@ class QBTorrentService():
             # 删种记录里也会多出一条从没真删过的种子。
             missing = [t for t in torrents if not t.hash]
             if missing:
+                # 体积与保种总量/仪表盘同口径：优先 total_size（含未选中文件），退回 size。
                 missing_bytes = sum(
-                    int(getattr(t, "size", 0) or 0) or int(getattr(t, "total_size", 0) or 0)
+                    int(getattr(t, "total_size", 0) or 0) or int(getattr(t, "size", 0) or 0)
                     for t in missing
                 )
                 deferred_fail += len(missing)
