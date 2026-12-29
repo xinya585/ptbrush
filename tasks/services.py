@@ -2235,7 +2235,11 @@ class QBTorrentService():
                 continue
             target_qb_torrent = target_qb_torrent[0]
             if not target_qb_torrent.completed:
-                # 只按上传判断，未下完的种子交给下载侧规则，这里不动
+                # 只按上传判断，未下完的种子交给下载侧规则，这里不动。
+                # 但 0 上传采样仍然要收拢：下载期间上传本来就是 0（PT 站下种时基本不抢
+                # 上传），不收拢的话「下完那一刻」会把整段下载时间当成「连续 0 上传」，
+                # 一颗下了 8 小时才完的种，进规则的第一个 5 分钟就会被判超时连文件删掉。
+                self._hold_paused_zero_upload(brush_torrent_records)
                 continue
             if (str(torrent.site or ""), str(torrent.torrent_id or "")) in hr_keys:
                 # H&R 种子只按做种时长回收（同一个坑：删了就挨站点处罚）。
@@ -2263,18 +2267,23 @@ class QBTorrentService():
             if inactive_duration > max_no_activate_time:
                 logger.info(f"清理无上传种子: {torrent.name}, 无上传时长: {inactive_duration:.1f}分钟, 超过配置阈值: {max_no_activate_time}分钟")
                 owner = hash_owner.get(target_qb_torrent.hash)
-                if owner is not None:
-                    # 和其它删种分支一致：删前先汇报一次做种数据，别让站点少记一次
-                    # 删失败只影响这一颗（不能往外抛，否则 check_brush_torrents 后面几条规则整轮不跑）
-                    try:
-                        owner.reannounce([target_qb_torrent.hash])
-                        if not owner.delete_torrent(target_qb_torrent.hash):
-                            logger.warning(
-                                f"无上传删种未成功（下载器返回失败），保留采样记录下一轮重试: {torrent.name}")
-                            continue
-                    except Exception as e:  # noqa: BLE001
-                        logger.warning(f"无上传删种失败（保留采样记录下一轮重试）: {torrent.name} -> {e}")
+                if owner is None:
+                    # 找不到所属下载器时既不删也不记账：以前这里跳过删除却照样清采样、
+                    # 照样写「已删除」历史，结果是记录说删了、盘上还在；而且采样一清，
+                    # 这颗种子就再也算不出「无上传时长」，永久留在盘上没人管。
+                    logger.warning(f"无上传删种找不到所属下载器，跳过这一颗: {torrent.name}")
+                    continue
+                # 和其它删种分支一致：删前先汇报一次做种数据，别让站点少记一次
+                # 删失败只影响这一颗（不能往外抛，否则 check_brush_torrents 后面几条规则整轮不跑）
+                try:
+                    owner.reannounce([target_qb_torrent.hash])
+                    if not owner.delete_torrent(target_qb_torrent.hash):
+                        logger.warning(
+                            f"无上传删种未成功（下载器返回失败），保留采样记录下一轮重试: {torrent.name}")
                         continue
+                except Exception as e:  # noqa: BLE001
+                    logger.warning(f"无上传删种失败（保留采样记录下一轮重试）: {torrent.name} -> {e}")
+                    continue
                 # 采样记录必须等下载器确认删掉之后再清：先清后删的话，一旦删失败，
                 # 下一轮就没有历史速度可算「无上传时长」，这颗种子会永久留在盘上没人管。
                 BrushTorrent.delete().where(BrushTorrent.torrent == torrent).execute()
