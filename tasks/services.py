@@ -683,11 +683,22 @@ class PtTorrentService():
         limits = {s.name: resolve_site_quota(s, brush) for s in sites}
         if not any(v > 0 for v in limits.values()):
             return sites, [], limits
+        clients: List[QBittorrent] = []
         try:
-            usage = site_usage_bytes(self._qbs(), [s.name for s in sites])
+            clients = self._qbs()
+            usage = site_usage_bytes(clients, [s.name for s in sites])
         except Exception as e:  # noqa: BLE001
             logger.warning(f"统计站点占用失败，本轮照常抓种: {e}")
             return sites, [], limits
+        finally:
+            # 这里建的客户端只用来统计体积，用完必须关：每轮抓种都会新建一批
+            # （构造里就 auth_log_in + 建分类），不关的话每个抓种周期都留一批 HTTP 会话，
+            # 一天下来就是几百个连接句柄没释放。
+            for client in clients:
+                try:
+                    client.close()
+                except Exception as e:  # noqa: BLE001
+                    logger.debug(f"关闭临时下载器客户端失败（忽略）: {e}")
         keep, full = [], []
         for s in sites:
             cap = int(limits.get(s.name, 0) or 0)
@@ -834,7 +845,14 @@ class PtTorrentService():
             guard_minutes = int(getattr(brush, "fetch_max_sleep_minutes", 0) or 0)
         except Exception:
             guard_minutes = 0
-        last_success = float(state.get("last_success") or 0)
+        try:
+            last_success = float(state.get("last_success") or 0)
+        except (TypeError, ValueError):
+            # fetch_state.json 是会被手改、也会被旧版本写过的文件。以前这里直接
+            # float() 在 try 外，一个 "2026-12-28 10:00" 之类的脏值就让整轮抓种抛异常：
+            # 本轮一颗种都抓不到，而且 _write_fetch_round 也执行不到，
+            # 仪表盘「本轮抓取站点」会一直停在上一次的内容上。
+            last_success = 0.0
         if guard_minutes > 0 and last_success:
             idle_minutes = (now_ts - last_success) / 60
             if idle_minutes > guard_minutes:
@@ -850,7 +868,10 @@ class PtTorrentService():
         # ---- 单站抓种周期覆盖 ----
         # 站点 options 里填了 fetch_interval（分钟）就以它为准，没到点这轮先不抓这个站。
         # 有的站对抓取频率很敏感（M-Team 有流控、CHD 不支持并发），统一按全局周期抓不合适。
-        site_state = dict(state.get("sites") or {})
+        raw_sites = state.get("sites")
+        # 不是 dict（被人改成 list / 字符串 / null）就当成空：dict("abc") 会抛异常，
+        # 同样会把整轮抓种打断在 try 之外。
+        site_state = dict(raw_sites) if isinstance(raw_sites, dict) else {}
         skipped_sites: List[str] = []
         skipped_names: List[str] = []
         picked = []
@@ -859,7 +880,12 @@ class PtTorrentService():
                 interval = int((getattr(s, "options", None) or {}).get("fetch_interval") or 0)
             except (TypeError, ValueError):
                 interval = 0
-            last = float(site_state.get(s.name) or 0)
+            try:
+                last = float(site_state.get(s.name) or 0)
+            except (TypeError, ValueError):
+                # 单站记录脏了只影响这一站：当成「从没抓过」，本轮照常抓，
+                # 不要让它把整轮（含其它站点）一起带崩。
+                last = 0.0
             if interval > 0 and last and (now_ts - last) < interval * 60:
                 skipped_sites.append(f"{s.name}（上次 {(now_ts - last) / 60:.0f} 分钟前 / 周期 {interval} 分钟）")
                 # 留痕的站点名直接记下来：以前是回头从上面这串文案里按「（」切开取名字，
