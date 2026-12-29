@@ -87,13 +87,32 @@ def logout():
 @login_required
 @with_config_lock
 def change_password():
+    remote = request.remote_addr or ""
+    # 改密这条口子必须吃同一套失败锁定：锁定只挂在 /api/auth/login 上时，
+    # 拿着一个已经登录的会话就能对「当前密码」无限次试错（改密接口没有次数限制），
+    # 猜中之后直接把密码改成自己的 —— 等于给爆破开了第二条不用排队的通道。
+    # 已锁定时和登录接口一样：连密码都不校验，直接回锁定剩余时间。
+    if is_login_required():
+        guard = login_guard_state(remote)
+        if guard.get("locked_seconds"):
+            return jsonify(_locked_payload(guard["locked_seconds"])), 429
+
     try:
         payload = ChangePasswordPayload.model_validate(request.get_json(silent=True) or {})
     except ValidationError as e:
         return jsonify({"error": "请求格式错误", "details": e.errors()}), 400
 
     if not check_password(payload.current_password):
-        return jsonify({"error": "当前密码错误"}), 401
+        after = note_login_failure(remote)
+        if after.get("locked_seconds"):
+            return jsonify(_locked_payload(after["locked_seconds"])), 429
+        left = int(after.get("failures_left") or 0)
+        return jsonify({
+            "error": f"当前密码错误（再错 {left} 次将锁定 {_LOCK_MINUTES} 分钟）" if left else "当前密码错误",
+            "failures_left": left,
+            # 只剩最后一次机会时顺带把找回方式说出来，免得锁了才找
+            "reset_hint": RESET_HINT if left <= 1 else "",
+        }), 401
 
     raw = read_raw()
     web = dict(raw.get("web") or {})

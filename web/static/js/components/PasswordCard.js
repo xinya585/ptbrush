@@ -46,6 +46,13 @@ export default defineComponent({
                 }
             } catch (e) {
                 ElMessage.error(e.message || '修改失败');
+                // 当前密码连续输错被锁（或已经锁着）时，后端会带 reset_hint：
+                // 这条口子和登录口共用同一套失败计数，锁了之后网页上再试也没用，
+                // 必须去机器上执行 --reset-password，提示得说清楚，别让用户干等 15 分钟。
+                const hint = e && e.payload && e.payload.reset_hint;
+                if (hint) {
+                    ElMessage.warning({ message: hint, duration: 10000, showClose: true });
+                }
             } finally {
                 submitting.value = false;
             }
