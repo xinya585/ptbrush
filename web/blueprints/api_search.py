@@ -18,6 +18,7 @@
   后续跨站搜资源拿 tmdb_id 当锚点（和 MS 一样按 ID 锁定，避免片名歧义）
 """
 import hashlib
+import os
 import re
 import threading
 import time
@@ -592,6 +593,39 @@ def _cache_file(size: str, path: str):
     return _poster_cache_dir() / f"{digest}.img"
 
 
+def _cache_read(cache, min_size: int):
+    """读缓存；文件不存在 / 刚好被磁盘清理删掉时返回 None，让调用方重新拉一次。
+
+    以前是 `cache.exists() and cache.stat().st_size > ...`：exists 与 stat 之间
+    缓存被 disk_cleanup 删掉就抛 FileNotFoundError，接口 500 —— 一张海报而已，
+    不该让整页报错。
+    """
+    try:
+        if cache.stat().st_size > min_size:
+            return cache.read_bytes()
+    except OSError:
+        pass
+    return None
+
+
+def _cache_write(cache, body: bytes) -> None:
+    """先写临时文件再 os.replace 改名：原子生效，不留半截图。
+
+    直接 write_bytes 目标文件时，并发请求或进程在写一半被杀，磁盘上会留下一个
+    被截断但 st_size 仍然大于阈值的文件，之后每次访问都把这半截图当正常缓存吐出去
+    （用户看到的是残图，重启也不会自愈）。临时名带 pid + 线程号，多个写者互不覆盖。
+    """
+    tmp = cache.with_name(f"{cache.name}.{os.getpid()}.{threading.get_ident()}.tmp")
+    try:
+        tmp.write_bytes(body)
+        os.replace(tmp, cache)
+    except OSError:
+        try:
+            tmp.unlink()
+        except OSError:
+            pass
+
+
 @api_search_bp.route("/api/search/poster", methods=["GET"])
 @login_required
 def search_poster():
@@ -603,9 +637,9 @@ def search_poster():
         return jsonify({"error": "海报路径不合法"}), 400
 
     cache = _cache_file(size, path)
-    if cache.exists() and cache.stat().st_size > 1024:
-        body = cache.read_bytes()
-        return Response(body, mimetype=_guess_mime(body), headers={"Cache-Control": "public, max-age=604800"})
+    cached = _cache_read(cache, 1024)
+    if cached is not None:
+        return Response(cached, mimetype=_guess_mime(cached), headers={"Cache-Control": "public, max-age=604800"})
 
     url = f"https://image.tmdb.org/t/p/{size}{path}"
     body = b""
@@ -634,10 +668,7 @@ def search_poster():
     if len(body) < 1024:
         return jsonify({"error": "海报内容为空"}), 404
     with _IMAGE_LOCK:
-        try:
-            cache.write_bytes(body)
-        except OSError:
-            pass
+        _cache_write(cache, body)
     return Response(body, mimetype=_guess_mime(body), headers={"Cache-Control": "public, max-age=604800"})
 
 
@@ -659,8 +690,9 @@ def search_ytthumb():
         return jsonify({"error": "视频 key 不合法"}), 400
 
     cache = _poster_cache_dir() / f"yt-{key}.img"
-    if cache.exists() and cache.stat().st_size > 512:
-        return Response(cache.read_bytes(), mimetype="image/jpeg",
+    cached = _cache_read(cache, 512)
+    if cached is not None:
+        return Response(cached, mimetype="image/jpeg",
                         headers={"Cache-Control": "public, max-age=604800"})
 
     body = b""
@@ -677,10 +709,7 @@ def search_ytthumb():
         return jsonify({"error": "缩略图拉取失败"}), 404
 
     with _IMAGE_LOCK:
-        try:
-            cache.write_bytes(body)
-        except OSError:
-            pass
+        _cache_write(cache, body)
     return Response(body, mimetype="image/jpeg", headers={"Cache-Control": "public, max-age=604800"})
 
 
