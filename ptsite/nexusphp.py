@@ -125,6 +125,10 @@ DETAIL_STATUS_TTL = 600
 # 按 10 分钟缓存等于这 10 分钟里整站种子都被当「体积 0 非免费」判掉，
 # 抓种静默 0 产出。按 60 秒缓存，既不会每条每轮都重查，也不会把一次失败固化 10 分钟。
 DETAIL_STATUS_BAD_TTL = 60
+# RSS 条目自带的下载直链缓存（`_link_cache`）：只是「别为同一条重复拼 download.php」
+# 的小优化。站点与 RSS 条目都可能累计几万颗种子，无上限涨下去一年就是几百 MB 常驻字典，
+# 而 RSS 每轮都会重新给出这些链接，清空没有任何副作用。
+LINK_CACHE_MAX = 5000
 # 详情页说「这颗种子不在了」的明确措辞。只有命中这些（或 404/410）才下「站点已删种」的结论；
 # 登录失效、2FA、限流页、改版空壳一律不算，交给调用方当作「判断不了」。
 TORRENT_MISSING_RE = re.compile(
@@ -707,7 +711,7 @@ class NexusPhpSpider(BaseSiteSpider):
                     skipped_known += 1
                     continue
                 if enclosure:
-                    self._link_cache[str(torrent_id)] = enclosure
+                    self._remember_link(torrent_id, enclosure)
 
                 created = self._rss_time(fields.get("pubdate", "") or fields.get("date", ""))
                 size = 0
@@ -1623,6 +1627,16 @@ class NexusPhpSpider(BaseSiteSpider):
                     f"按 {base_scheme} 修正后使用"
                 )
         return fixed
+
+    def _remember_link(self, torrent_id, url: str) -> None:
+        """记下 RSS 条目自带的下载直链，供 `parse_torrent_link` 直接用。
+
+        缓存只省一次「拼 download.php 再撞 404」的尝试，没有正确性依赖：RSS 每轮都会
+        重新给出链接，所以超过上限整表清空即可，不必算淘汰顺序。
+        """
+        if len(self._link_cache) > LINK_CACHE_MAX:
+            self._link_cache.clear()
+        self._link_cache[str(torrent_id)] = url
 
     def parse_torrent_link(self, torrent_id: str) -> str:
         # RSS 模式：条目里自带带 passkey 的直链，直接用它，别再拼 download.php 撞 404
