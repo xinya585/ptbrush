@@ -1032,6 +1032,16 @@ class NexusPhpSpider(BaseSiteSpider):
                 return int(m.group(1))
         return None
 
+    @staticmethod
+    def _strip_scripts(text: str) -> str:
+        """剥掉整行里夹带的 `<script>` / `<style>`。
+
+        TTG 每行尾部会带 freeleech-hint.js 这类脚本，文件名里的 free 会被促销匹配
+        当成免费标签；样式表里的 class 名同理。刷流与搜片两条路径都必须先剥再判。
+        """
+        out = re.sub(r"<script\b.*?</script>", " ", text, flags=re.S | re.I)
+        return re.sub(r"<style\b.*?</style>", " ", out, flags=re.S | re.I)
+
     def _parse_row(self, row: str) -> Optional[Torrent]:
         torrent_id = self._torrent_id(row)
         if torrent_id is None:
@@ -1039,8 +1049,7 @@ class NexusPhpSpider(BaseSiteSpider):
 
         # 行里常混着页面级脚本/样式（TTG 每行尾部带 freeleech-hint.js 之类的 <script>，
         # 文件名里的 free 会被促销匹配当成免费标签）。判定前先把脚本与样式整体剥掉。
-        clean = re.sub(r"<script\b.*?</script>", " ", row, flags=re.S | re.I)
-        clean = re.sub(r"<style\b.*?</style>", " ", clean, flags=re.S | re.I)
+        clean = self._strip_scripts(row)
         plain = strip_tags(clean)
         promotion = self._promotion_of(clean, plain)
         if not self._promotion_allowed(promotion):
@@ -1169,10 +1178,11 @@ class NexusPhpSpider(BaseSiteSpider):
 
         Tracker 报错的种子要靠这个结论才敢删本地文件，所以只认明确信号：
         - HTTP 404/410 → missing；
+        - 详情页正常、页内有本种的下载链接 → exists（最强信号，优先级最高：页脚/模板里的
+          「如种子已被删除请报告」这类文案也可能命中 missing 措辞，误判一次就删文件）；
         - 详情页出现「种子不存在 / 已被删除」这类措辞 → missing；
         - 详情页是正常种子页、但有「种子已被冻结 / Torrent frozen」措辞、且没有下载链接
           → frozen（站点没删，只是禁了下发；不能当删种处理）；
-        - 详情页正常、页内有本种下载链接 → exists；
         登录页、2FA 页、限流页、空页面、既没下载链接也没有本种标题的页面，一律返回 None。
         """
         try:
@@ -1191,6 +1201,12 @@ class NexusPhpSpider(BaseSiteSpider):
         page = resp.text or ""
         if not page.strip():
             return None
+        # 先判「还在」：正常详情页一定有本种的下载链接，这是最强、最不会被模板文案干扰的信号。
+        # 它必须排在下面的「种子不存在/已被删除」措辞之前 —— 站点页脚、JS 模板里常有
+        # 「如种子已被删除请报告」这类说明文字，命中一次就下 missing 结论，
+        # Tracker 报错时会把本地种子连文件一起删掉，不可逆。
+        if re.search(r"download\.php\?id={}\b".format(tid), page):
+            return "exists"
         # 措辞只在「去掉标签的正文」里找：站点脚本/模板里可能带着「已删除」这类字样，
         # 直接用原始 HTML 匹配容易误判成删种，进而把本地种子连文件一起删掉。
         plain = _SCRIPT_STYLE_RE.sub(" ", page)
@@ -1199,9 +1215,6 @@ class NexusPhpSpider(BaseSiteSpider):
         # 登录失效 / 2FA / 限流：页面里没有种子信息，不能当成「被删」
         if _LOGIN_WALL_RE.search(page) and len(page) < 40000:
             return None
-        # 正常详情页：页内有本种的下载链接就是还在
-        if re.search(r"download\.php\?id={}\b".format(tid), page):
-            return "exists"
         # 页面在但下载链接被拿掉：站点冻结种子时会显示「[冻结] / 你被禁止下载」
         if "<h1" in page and TORRENT_FROZEN_RE.search(plain):
             return "frozen"
@@ -1503,7 +1516,10 @@ class NexusPhpSpider(BaseSiteSpider):
         name = self._parse_name(row)
         if not name:
             return None
-        plain = strip_tags(row)
+        # 与刷流路径同口径：先剥 <script>/<style> 再判促销，否则行尾脚本文件名里的 free
+        # 会让搜索结果把非免费种标成免费。
+        clean = self._strip_scripts(row)
+        plain = strip_tags(clean)
         size, seeders, leechers = self._parse_numbers(self._split_cells(row))
         created = self._parse_created_time(row, plain)
         return {
@@ -1515,8 +1531,8 @@ class NexusPhpSpider(BaseSiteSpider):
             "size_text": human_size(size),
             "seeders": seeders,
             "leechers": leechers,
-            "promotion": self._promotion_of(row, plain),
-            "hr": self._is_hit_and_run(row, plain),
+            "promotion": self._promotion_of(clean, plain),
+            "hr": self._is_hit_and_run(clean, plain),
             "created": created.strftime("%Y-%m-%d %H:%M") if created else "",
             "detail_url": urljoin(self.base_url + "/", f"details.php?id={torrent_id}"),
         }
