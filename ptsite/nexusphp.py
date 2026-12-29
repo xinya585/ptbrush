@@ -120,6 +120,11 @@ HR_DETAIL_CACHE_TTL = 6 * 3600
 # 一轮抓种里同一条会被多次读到（RSS 固定只有几十条），缓存 10 分钟就够。
 _DETAIL_STATUS_CACHE: Dict[tuple, tuple] = {}
 DETAIL_STATUS_TTL = 600
+# 「读到了页面但读不出内容」的空状态（促销 none、体积 0、无 H&R）只能短缓存：
+# 登录墙做得很长的站会绕过 _LOGIN_WALL_RE 的长度阈值，解析出来一包空状态，
+# 按 10 分钟缓存等于这 10 分钟里整站种子都被当「体积 0 非免费」判掉，
+# 抓种静默 0 产出。按 60 秒缓存，既不会每条每轮都重查，也不会把一次失败固化 10 分钟。
+DETAIL_STATUS_BAD_TTL = 60
 # 详情页说「这颗种子不在了」的明确措辞。只有命中这些（或 404/410）才下「站点已删种」的结论；
 # 登录失效、2FA、限流页、改版空壳一律不算，交给调用方当作「判断不了」。
 TORRENT_MISSING_RE = re.compile(
@@ -467,7 +472,14 @@ class NexusPhpSpider(BaseSiteSpider):
         except Exception as e:  # noqa: BLE001
             logger.warning(f"[{self.site_name}] 详情页取促销失败 id={torrent_id}: {e}")
             return None
-        window = self._detail_window(html, tid) or html
+        # 窗口定位失败时退回「本种标题起 4000 字符」，与 _parse_detail_page 同口径。
+        # 绝不能退回整个 html：详情页底部「同片其他版本」表格里每个版本各带自己的促销图标，
+        # 全文扫描会把别的版本的 free 算到本种头上（天空 642737 就是典型），
+        # 「促销复核」据此以为还在免费、该删的不删。
+        window = self._detail_window(html, tid)
+        if not window:
+            h1 = html.find("<h1")
+            window = html[h1:][:4000] if h1 >= 0 else html[:4000]
         for pattern, name in self.DETAIL_PROMO:
             if pattern.search(window):
                 return name
@@ -807,8 +819,10 @@ class NexusPhpSpider(BaseSiteSpider):
         key = (self.domain_key, int(torrent_id))
         now = time.time()
         cached = _DETAIL_STATUS_CACHE.get(key)
-        if cached and now - cached[1] < DETAIL_STATUS_TTL:
-            return cached[0]
+        if cached:
+            ttl = cached[2] if len(cached) > 2 else DETAIL_STATUS_TTL
+            if now - cached[1] < ttl:
+                return cached[0]
         try:
             resp = self.fetch(self._detail_url(int(torrent_id)))
             page = resp.text or ""
@@ -842,7 +856,11 @@ class NexusPhpSpider(BaseSiteSpider):
             return None
         if len(_DETAIL_STATUS_CACHE) > 8000:
             _DETAIL_STATUS_CACHE.clear()
-        _DETAIL_STATUS_CACHE[key] = (status, now)
+        # 体积读不出来的那一包（促销 none / 体积 0）只短缓存：它多半不是「这颗种真的没有
+        # 体积」，而是登录墙太长绕过了上面的长度阈值、或者站点改版。按 10 分钟缓存等于
+        # 把这 10 分钟里整站种子都判成「体积 0 非免费」，抓种静默 0 产出。
+        usable = int(status.get("size") or 0) > 0
+        _DETAIL_STATUS_CACHE[key] = (status, now, DETAIL_STATUS_TTL if usable else DETAIL_STATUS_BAD_TTL)
         return status
 
     def _parse_detail_page(self, page: str, torrent_id: int, title: str = "") -> Dict[str, Any]:
