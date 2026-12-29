@@ -4668,8 +4668,12 @@ class BrushService():
                 continue
             
             logger.info(f"正在处理种子: {torrent.name} (站点:{torrent.site}, ID:{torrent.id})")
-            torrent_fetch = TorrentFetch(site_config)
+            # 适配器构造本身也可能抛（站点配置缺字段、按凭证推断类型失败、会话初始化异常）。
+            # 和下面取链/下载内容同样处理：只影响这一颗。以前构造写在 try 外面，一抛就穿出
+            # 整个 add_brush_torrent，本轮剩下的候选一颗都不处理、连诊断报告和通知都不写。
+            torrent_fetch = None
             try:
+                torrent_fetch = TorrentFetch(site_config)
                 # 加种前促销复核：库里可能存着旧的误判值（比如返还被当成免费），
                 # 详情页才是准的，不通过就不下，别拿真金白银的下载量去赌
                 if not self._verify_promo_before_add(torrent, site_config, torrent_fetch):
@@ -4704,7 +4708,12 @@ class BrushService():
                 self._note_add_failed("处理种子异常")
                 continue
             finally:
-                torrent_fetch.close()
+                # 会话按需关闭：构造就失败时 torrent_fetch 还是 None，不能在这里再抛一次
+                if torrent_fetch is not None:
+                    try:
+                        torrent_fetch.close()
+                    except Exception as e:  # noqa: BLE001
+                        logger.debug(f"关闭站点会话失败（忽略）: {e}")
             # 站点绑定哪个下载器就推给哪个；没绑定就用主下载器
             qb = self._qb_for_site(site_config)
             if qb is None:
