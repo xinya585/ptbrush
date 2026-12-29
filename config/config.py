@@ -685,39 +685,6 @@ def parse_size(size: Union[str, int]) -> int:
     return int(float(value) * units[unit])
 
 
-def parse_speed(speed: Union[str, int]) -> int:
-    """Convert speed string with units to bytes per second
-    
-    Supports formats like:
-    - 1024 (assumed B/s)
-    - "1KiB/s", "1MiB/s", "1GiB/s"
-    """
-    if isinstance(speed, (int, float)):
-        return int(speed)
-        
-    speed = str(speed).upper().strip()
-    if speed.isdigit():
-        return int(speed)
-        
-    # Handle bytes/s format
-    units = {
-        'B/S': 1,
-        'KIB/S': 1024,
-        'MIB/S': 1024 ** 2,
-        'GIB/S': 1024 ** 3,
-    }
-    
-    match = re.match(r'^(\d+(?:\.\d+)?)\s*([A-Z/]+)$', speed)
-    if not match:
-        raise ValueError(f"Invalid speed format: {speed}")
-        
-    value, unit = match.groups()
-    if unit not in units:
-        raise ValueError(f"Invalid unit: {unit}")
-        
-    return int(float(value) * units[unit])
-
-
 def parse_time_ranges(time_ranges: str) -> list[tuple[time, time]]:
     """Parse time ranges string to list of (start_time, end_time) tuples
     

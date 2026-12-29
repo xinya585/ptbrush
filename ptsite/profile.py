@@ -215,8 +215,18 @@ def _parse_profile_html(html: str) -> Dict:
         out[key] = int(digits) if digits else 0
     return out
 
-_CACHE: Dict[str, Tuple[float, Dict]] = {}
+_CACHE: Dict[tuple, Tuple[float, Dict]] = {}
 _DEFAULT_TTL = 300
+
+
+def _cache_key(site) -> tuple:
+    """概览缓存的键：域名 + 站名。
+
+    只按域名做键时，同一个域名下配了两条站点（换域名期间的残留、同一站的新旧两条）
+    会共用一个槽：先抓的那条结果立刻被后抓的覆盖，第一轮之后命中缓存拿到的永远是
+    最后那个站的数据，两张卡片显示同一份账号信息。站名改了会换一个键，5 分钟自然过期。
+    """
+    return (_domain(site), str(getattr(site, "name", "") or ""))
 
 # 除数是 1024 进制，单位名就必须写二进制单位：以前这里写 PB/TB/GB/MB/KB，
 # 站点卡片上「1.922 TB」其实是 1.922 TiB，和仪表盘、日志、通知里的 GiB/TiB 口径
@@ -347,9 +357,19 @@ def _get(
     """带流控的请求；429 会把整站推开一段时间。"""
     _acquire(site)
     sess = _new_session(site)
-    resp = sess.request(
-        method, url, headers=headers, timeout=timeout, allow_redirects=True, verify=False, json=payload
-    )
+    try:
+        resp = sess.request(
+            method, url, headers=headers, timeout=timeout, allow_redirects=True, verify=False, json=payload
+        )
+    finally:
+        # 每个请求一个会话、用完就关：以前从不 close，连接池里的 socket 只能等 GC 回收。
+        # 站点概览是 5 分钟一轮 × 每站 1~5 个请求（图标还要多试 5 个候选），一天下来
+        # 上千个会话对象各自挂着 keep-alive 连接。响应体不是 stream 模式，已经读完，
+        # 关掉会话不影响下面继续读 resp.status_code / resp.text。
+        try:
+            sess.close()
+        except Exception:  # noqa: BLE001
+            pass
     if resp.status_code == 429:
         seconds = parse_cooldown(_decode_response(resp))
         defer_site(_domain(site), seconds, f"HTTP 429 @ {url}")
@@ -416,15 +436,22 @@ def _mteam_profile(site: SiteModel, api_base: str, headers: Dict[str, str], time
     uid = _mteam_uid(site)
     _acquire(site)
     sess = _new_session(site)
-    resp = sess.request(
-        "POST",
-        f"{api_base}/api/member/profile",
-        headers=full,
-        data={"uid": uid} if uid else {},
-        timeout=timeout,
-        allow_redirects=True,
-        verify=False,
-    )
+    try:
+        resp = sess.request(
+            "POST",
+            f"{api_base}/api/member/profile",
+            headers=full,
+            data={"uid": uid} if uid else {},
+            timeout=timeout,
+            allow_redirects=True,
+            verify=False,
+        )
+    finally:
+        # 同 _get：会话用完就关，别把 keep-alive 连接挂着等 GC
+        try:
+            sess.close()
+        except Exception:  # noqa: BLE001
+            pass
     if resp.status_code == 429:
         seconds = parse_cooldown(_decode_response(resp))
         defer_site(_domain(site), seconds, "HTTP 429 @ /api/member/profile")
@@ -629,34 +656,34 @@ def fetch_sites_overview(sites: List[SiteModel], ttl: int = _DEFAULT_TTL, force:
         return []
 
     now = time.time()
-    results: List[Dict] = []
-    todo: List[SiteModel] = []
-    for site in sites:
-        key = _domain(site)
-        cached = _CACHE.get(key)
+    # 按「站点在配置里的位置」对齐结果，不再用 domain 拼一张字典回填：
+    # 以前是拿 domain 当键建 dict 再按 domain 拼回去，同一个域名下配了两条站点
+    # （换域名期间的残留、同一站的新旧两条）时后抓到的会覆盖前面的，两张卡片显示同一份
+    # 账号数据；配置里站点顺序也会被那张字典打乱。
+    slots: List[Optional[Dict]] = [None] * len(sites)
+    todo: List[Tuple[int, SiteModel]] = []
+    for idx, site in enumerate(sites):
+        cached = _CACHE.get(_cache_key(site))
         if not force and cached and now - cached[0] < ttl:
             # 给调用方**拷贝**：缓存里存的是原始抓取结果（uploaded 是站点页面原文），
             # 而调用方（站点页）会往这些 dict 里写 icon / cooldown，并把 uploaded /
             # downloaded 重排成界面口径（"99.312 TiB"、抓不到时甚至是「—」）。
             # 直接把缓存对象交出去，就等于让展示层改写缓存：下次命中缓存拿到的
             # 「原文」已经是展示文本，落库时 parse_bytes("—") 会被记成 0 流量。
-            results.append(dict(cached[1]))
+            slots[idx] = dict(cached[1])
         else:
-            todo.append(site)
+            todo.append((idx, site))
 
     if todo:
-        fresh: List[Dict] = []
         # 并发别开太大：有的站（皇后）响应慢，一起挤会互相拖成超时
         with ThreadPoolExecutor(max_workers=min(4, len(todo))) as pool:
-            for site, data in zip(todo, pool.map(fetch_site_profile, todo)):
-                # 缓存存一份拷贝：本次返回的 dict 交给调用方随便改
-                _CACHE[_domain(site)] = (time.time(), dict(data))
-                fresh.append(data)
-        # 保持配置里的顺序：把缓存命中的与新抓到的按 domain 排回去
-        by_domain = {d["domain"]: d for d in results + fresh}
-        results = [by_domain[_domain(s)] for s in sites if _domain(s) in by_domain]
+            pairs = list(zip(todo, pool.map(fetch_site_profile, [s for _i, s in todo])))
+        for (idx, site), data in pairs:
+            # 缓存存一份拷贝：本次返回的 dict 交给调用方随便改
+            _CACHE[_cache_key(site)] = (time.time(), dict(data))
+            slots[idx] = data
 
-    return results
+    return [item for item in slots if item is not None]
 
 
 _MAX_ICON_BYTES = 256 * 1024

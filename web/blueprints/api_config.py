@@ -526,7 +526,7 @@ def update_config():
         old_dict = read_raw()
         merged = merge_with_mask(old_dict, new_dict)
 
-        # 二次校验：跑现有 field_validator（如 parse_size / parse_speed / parse_time_ranges）
+        # 二次校验：跑现有 field_validator（如 parse_size / parse_time_ranges）
         try:
             cfg_obj = validate_config_dict(merged)
         except ValidationError as e:
