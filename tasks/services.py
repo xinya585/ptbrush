@@ -41,6 +41,9 @@ _SLOW_UP_SINCE: Dict[str, float] = {}
 # 黑车/慢车计时：{hash: (规则名, 首次同时满足两个条件的秒级时间戳)}。
 # 组合条件必须靠「持续窗口」才准：单次采样里速度天然会抖，按下瞬时值删会误伤抢手种。
 _CAR_SINCE: Dict[str, tuple] = {}
+# 黑车/慢车「阈值填 0 已按关闭处理」的提示去重：以前每轮都打，四条全归零时
+# 5 分钟一轮就是一天上千行，把日志挤满。按提示文本记住已说过的，配置改回来再清空。
+_CAR_ZERO_WARNED: Set[str] = set()
 
 # 上面两本表是「低速下载持续就删」的计时（阈值 slow_delete_speed），
 # 下面这本是「低速下载不占下载位」的计时（阈值 download_speed_min / download_cycle）。
@@ -3024,10 +3027,18 @@ class QBTorrentService():
         after_real = total - freed + failed_bytes
         summary = f"保种总量删种完成，本次共删除 {deleted} 个种子"
         if after_real > limit_bytes and not capped:
-            summary += (
-                f"（删后总量仍约 {after_real / 1024 ** 3:.2f} GiB，"
-                f"高于上限 {limit_gb:g} GiB：可删的这批已经删完，剩下的要等它们做满保种时长）"
-            )
+            if blocked:
+                summary += (
+                    f"（删后总量仍约 {after_real / 1024 ** 3:.2f} GiB，"
+                    f"高于上限 {limit_gb:g} GiB：可删的这批已经删完，"
+                    f"剩下的 {blocked} 颗要等它们做满保种时长）"
+                )
+            else:
+                summary += (
+                    f"（删后总量仍约 {after_real / 1024 ** 3:.2f} GiB，"
+                    f"高于上限 {limit_gb:g} GiB：池子里可删的种子已经删完，"
+                    f"可放宽「保种总量」上限）"
+                )
         elif after_real <= limit_bytes:
             # 真实剩余（已扣掉没删掉的那部分）确实回到上限以下，才可以这样说
             summary += f"（删后回到 {after_real / 1024 ** 3:.2f} GiB，已在上限以下）"
@@ -3215,7 +3226,12 @@ class QBTorrentService():
             zero_off.append("慢车速度上限 slow_car_up_speed=0（上传速度不可能小于 0，规则永远不会命中）")
             slow_on = False
         for item in zero_off:
+            if item in _CAR_ZERO_WARNED:
+                continue
+            _CAR_ZERO_WARNED.add(item)
             logger.warning(f"{item}，已按关闭处理；要用这条规则请把阈值调到大于 0")
+        if not zero_off:
+            _CAR_ZERO_WARNED.clear()
         if not black_on and not slow_on:
             _CAR_SINCE.clear()
             return 0
@@ -3310,10 +3326,13 @@ class QBTorrentService():
         return count
 
     def clean_by_add_timeout(self) -> int:
-        """添加超时：加入下载器超过 N 小时仍未下完就删，不看当前状态。
+        """添加超时：已下载耗时超过 N 小时仍未下完就删，不看当前状态。
 
-        「低速下载持续就删」只看速度，卡在 downloading 但速度不为 0 的种、
-        或者反复重连 tracker 的种可能一直赖着；这条按「加入时间」兜底回收。
+        计时用的是 qB 的 `dltime`（真正在下载的累计时间），排队、暂停的时间不计入——
+        所以这条兜底的是「一直在下但下不完」的种（低速但速度不为 0、反复重连 tracker）。
+        只停在 queuedDL/stalledDL 里不动的种 `dltime` 基本不涨，这条管不到，
+        它们由「低速下载不占下载位」按等待态处理。
+
         0 小时关闭；H&R 种子、保护名单、以及用户手动暂停/停止的种子跳过；不在删种时间窗时不动。
         """
         hours = float(getattr(self._config.brush, "add_timeout_hours", 0) or 0)
@@ -3351,7 +3370,7 @@ class QBTorrentService():
                     logger.info(f"添加超时但带 H&R 标记，保留继续处理: {torrent.name}")
                     continue
                 detail = (
-                    f"加入下载器 {dltime / 3600:.1f} 小时仍未下完"
+                    f"已下载 {dltime / 3600:.1f} 小时仍未下完"
                     f"（阈值 {hours:g} 小时，进度 {float(getattr(torrent, 'progress', 0) or 0) * 100:.1f}%）"
                 )
                 logger.info(f"添加超时，删除种子: {torrent.name} | {detail}")
@@ -3363,7 +3382,7 @@ class QBTorrentService():
                 except Exception as e:  # noqa: BLE001
                     logger.warning(f"删除超时种子失败: {e}")
                     continue
-                self._record_deletion(torrent, "加入后长时间没下完", rule="添加超时", detail=detail)
+                self._record_deletion(torrent, "下载耗时超过上限仍未下完", rule="添加超时", detail=detail)
                 count += 1
         logger.info(f"添加超时清理完成，本次删除种子数:{count}")
         return count
