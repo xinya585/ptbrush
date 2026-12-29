@@ -1689,6 +1689,10 @@ class QBTorrentService():
                     continue
                 alive.add(torrent.hash)
                 if self._is_protected(torrent, keep):
+                    # 保护名单里的种不删，计时也要清：否则用户把它移出保护名单的那一轮，
+                    # 旧时间戳还在，会当场判成「已持续低速 N 分钟」直接连文件删掉。
+                    _SLOW_SINCE.pop(torrent.hash, None)
+                    _WAITING_SINCE.pop(torrent.hash, None)
                     continue
                 state = (getattr(torrent, "state", "") or "")
                 if state in USER_PAUSED_STATES:
@@ -1722,6 +1726,10 @@ class QBTorrentService():
                     )
 
                 if (str(torrent.site or ""), str(torrent.torrent_id or "")) in hr_keys:
+                    # H&R 种永不按这条删，计时同样清掉：H&R 标记被改掉（站点改判/用户改配置）
+                    # 之后从那一刻重新起算，不会「一解禁就当场删」。
+                    _SLOW_SINCE.pop(torrent.hash, None)
+                    _WAITING_SINCE.pop(torrent.hash, None)
                     logger.info(f"下不动但带 H&R 标记，保留继续处理: {torrent.name}")
                     continue
 
@@ -1811,6 +1819,8 @@ class QBTorrentService():
                     continue
                 alive.add(torrent.hash)
                 if self._is_protected(torrent, keep):
+                    # 同「低速下载」：跳过时清计时，移出保护名单后重新起算。
+                    _SLOW_UP_SINCE.pop(torrent.hash, None)
                     continue
                 if (getattr(torrent, "state", "") or "") in USER_PAUSED_STATES:
                     # 用户手动暂停/停止的做种：上传速度必然是 0，照速度判等于「一暂停就等着
@@ -1826,6 +1836,8 @@ class QBTorrentService():
                     continue
                 if (str(torrent.site or ""), str(torrent.torrent_id or "")) in hr_keys:
                     logger.info(f"低速上传但带 H&R 标记，保留继续做种: {torrent.name}")
+                    # 跳过时清计时：H&R 标记被站点撤掉后重新起算，别让旧时间戳当场判超时。
+                    _SLOW_UP_SINCE.pop(torrent.hash, None)
                     continue
                 detail = (
                     f"{upspeed_mbps:.2f} MiB/s 低于 {threshold_mbps:.2f} MiB/s，"
@@ -2203,7 +2215,9 @@ class QBTorrentService():
                 # 只按上传判断，未下完的种子交给下载侧规则，这里不动
                 continue
             if (str(torrent.site or ""), str(torrent.torrent_id or "")) in hr_keys:
-                # H&R 种子只按做种时长回收（同一个坑：删了就挨站点处罚）
+                # H&R 种子只按做种时长回收（同一个坑：删了就挨站点处罚）。
+                # 采样也要收拢，否则 H&R 标记变化后会把保留期间的 0 上传算进窗口。
+                self._hold_paused_zero_upload(brush_torrent_records)
                 logger.info(f"无上传但带 H&R 标记，保留继续做种: {torrent.name}")
                 continue
             if (getattr(target_qb_torrent, "state", "") or "") in USER_PAUSED_STATES:
@@ -2213,7 +2227,10 @@ class QBTorrentService():
                 self._hold_paused_zero_upload(brush_torrent_records)
                 continue
             if self._is_protected(target_qb_torrent, keep):
-                # 保护名单里的种子不做「无上传」回收，保种目录要留着
+                # 保护名单里的种子不做「无上传」回收，保种目录要留着。
+                # 采样同样要收拢：否则用户把它移出保护名单那一轮，保护期间的 0 上传会被
+                # 算成「无上传时长」，当场到点连文件删掉。
+                self._hold_paused_zero_upload(brush_torrent_records)
                 continue
             
             inactive_duration = self._zero_upload_minutes(brush_torrent_records)
@@ -3207,6 +3224,8 @@ class QBTorrentService():
                     continue
                 alive.add(torrent.hash)
                 if self._is_protected(torrent, keep):
+                    # 同「低速下载」：跳过时清计时，移出保护名单后重新起算。
+                    _CAR_SINCE.pop(torrent.hash, None)
                     continue
                 if (getattr(torrent, "state", "") or "") in USER_PAUSED_STATES:
                     # 用户手动暂停/停止的下载种：dlspeed/upspeed 都是 0，照阈值判会稳定命中
@@ -3233,6 +3252,8 @@ class QBTorrentService():
                 if now - state[1] < window:
                     continue
                 if (str(torrent.site or ""), str(torrent.torrent_id or "")) in hr_keys:
+                    # H&R 种不按这条删，计时清掉：H&R 标记变化后从那一刻重新起算。
+                    _CAR_SINCE.pop(torrent.hash, None)
                     logger.info(f"黑车/慢车但带 H&R 标记，保留继续处理: {torrent.name}")
                     continue
                 if kind == "black":
