@@ -948,15 +948,23 @@ export default defineComponent({
         const probeLimit = ref(20);
 
         function payloadOf(site) {
+            // options 那段是裸读 site.*，这里统一兜一次空站点，避免抽屉被清空时整页报错
+            site = site || {};
             const rssUrl = ((site && site.rss_url) || '').trim();
+            // 凭据照 buildPayload 的哨兵口径发：列表接口不下发 Cookie/API Key/Token 明文
+            // （只有 has_cookie 这类布尔），下面若直接读 site.cookie 就永远是空串；
+            // 后端 build_site 把「带了这个键且值为空」当成用户主动清空，于是模拟抓取
+            // 一路裸奔：详情页 403、只拿到登录页，界面就报「Cookie 已失效 / 测种无数据」，
+            // 而真实刷流（走库里原值）其实一切正常。有原值就发 *** 让后端沿用。
+            const keepSaved = (has, value) => (has === true ? '***' : (value || ''));
             return {
                 old_domain: (site && site.domain) || '',
                 name: (site && site.name) || '',
                 type: (site && site.type) || '',
                 base_url: (site && site.base_url) || '',
-                cookie: (site && site.cookie) || '',
-                api_key: (site && site.api_key) || '',
-                token: (site && site.token) || '',
+                cookie: keepSaved(site && site.has_cookie, site && site.cookie),
+                api_key: keepSaved(site && site.has_api_key, site && site.api_key),
+                token: keepSaved(site && site.has_token, site && site.token),
                 headers: ((site && site.headers) || []).map(h => ({ key: h.key, value: h.value || '' })),
                 options: {
                     rss_url: rssUrl,
@@ -965,10 +973,14 @@ export default defineComponent({
                     rss_rows: Number(site.rss_rows) || 50,
                     fetch_interval: Number(site.fetch_interval) || 0,
                     user_agent: (site && site.user_agent) || '',
-                    // 和 buildPayload 同一口径：没给超时按默认 30 秒，别落成 0（= 不限制）
-                    timeout: Number.isFinite(Number(site && site.timeout))
-                        ? Math.max(0, Math.round(Number(site.timeout) || 0))
-                        : 30,
+                    // 和 buildPayload 同一口径：没给超时按默认 30 秒，别落成 0（= 不限制）。
+                    // 注意 null / 空串经 Number() 会变成 0 且 isFinite 为真，必须先判空，
+                    // 否则列表里 timeout 是 null 时模拟抓取一直在「不限超时」下跑，站点一慢就卡住。
+                    timeout: (site.timeout === null || site.timeout === undefined || site.timeout === '')
+                        ? 30
+                        : (Number.isFinite(Number(site.timeout))
+                            ? Math.max(0, Math.round(Number(site.timeout)))
+                            : 30),
                 },
             };
         }
