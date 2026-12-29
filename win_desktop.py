@@ -34,9 +34,7 @@ _ERROR_ALREADY_EXISTS = 183
 
 
 def _exe_path() -> Path:
-    if getattr(sys, "frozen", False):
-        return Path(sys.executable).resolve()
-    # 开发态：用 pythonw/python 启动也没有意义，仍然指向解释器
+    # 打包态是便携版 exe 自己；开发态用 python main.py 启动，取到的也是解释器
     return Path(sys.executable).resolve()
 
 
@@ -88,24 +86,42 @@ def acquire_single_instance() -> bool:
     # 注意别用内置 hash()：Python 每个进程的字符串哈希都加盐，两次启动算出的名字不一样
     digest = hashlib.md5(str(data_dir()).lower().encode("utf-8")).hexdigest()[:12]
     kernel32 = ctypes.windll.kernel32
+    # 64 位下句柄是 8 字节指针，不声明 restype 会被当成 32 位 int 截断
+    kernel32.CreateMutexW.restype = ctypes.c_void_p
+    kernel32.CreateMutexW.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_wchar_p]
+    kernel32.GetLastError.restype = ctypes.c_uint
     # 同一数据目录才算同一个实例，用不同 data 目录跑第二份是允许的
     _MUTEX = kernel32.CreateMutexW(None, False, f"Local\\PTBrush-{digest}")
+    if not _MUTEX:
+        # 互斥体都没建出来（极罕见）：不能拿残留的 LastError 当「已有实例」，
+        # 那样用户双击 exe 会什么都不发生。按独立实例继续启动。
+        logger.warning("单实例互斥体创建失败，按独立实例继续启动")
+        return True
     return kernel32.GetLastError() != _ERROR_ALREADY_EXISTS
 
 
 def remember_port(port: int) -> None:
+    path = data_dir() / INSTANCE_FILE
+    tmp = path.with_name("%s.%d.tmp" % (path.name, os.getpid()))
     try:
-        (data_dir() / INSTANCE_FILE).write_text(
-            json.dumps({"pid": os.getpid(), "port": port}), encoding="utf-8"
-        )
+        tmp.write_text(json.dumps({"pid": os.getpid(), "port": port}), encoding="utf-8")
+        tmp.replace(path)
     except OSError:
-        pass
+        # 写不进去（目录只读等）就让二次启动走默认端口，别留半截文件
+        try:
+            if tmp.exists():
+                tmp.unlink()
+        except OSError:
+            pass
 
 
 def read_port() -> int | None:
     """上一个实例留下的端口，用来在二次启动时直接打开正确地址。"""
     try:
         data = json.loads((data_dir() / INSTANCE_FILE).read_text(encoding="utf-8"))
+        # instance.json 可能被手工改坏成数组/字符串/数字，顶层不是字典就直接当没有
+        if not isinstance(data, dict):
+            return None
         return int(data.get("port"))
     except (OSError, ValueError, TypeError):
         return None
@@ -261,7 +277,12 @@ def _run_update_flow(icon=None) -> None:
 
     size = snap.get("size")
     ver = str(latest)
-    size_mb = (float(size) / 1048576.0) if size else None
+    try:
+        size_mb = (float(size) / 1048576.0) if size else None
+    except (TypeError, ValueError):
+        # 清单里的 size 被写成 "abc" 之类：不显示体积就好，别让后台线程带着
+        # 异常静默退出（用户点「检查更新」会毫无反应）
+        size_mb = None
     sub = f"当前 {current}" + (f"，安装包 {size_mb:.1f} MiB" if size_mb else "") + " —— 下载完成后再点「确定」才会安装"
     try:
         from urllib.parse import urlparse
