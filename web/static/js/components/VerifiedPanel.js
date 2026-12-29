@@ -33,7 +33,7 @@ export default defineComponent({
     name: 'VerifiedPanel',
     setup() {
         // 域名打码：每一段只留开头两个字符，后面全用 * 补齐，TLD 原样保留
-        // totheglory.im -> to********.im / pt.keepfrds.com -> pt.******.com / open.cd -> op**.cd
+        // totheglory.im -> to********.im / pt.keepfrds.com -> pt.ke******.com / open.cd -> op**.cd
         function maskDomain(domain) {
             const raw = String(domain || '').trim();
             if (!raw) return '';
@@ -71,7 +71,10 @@ export default defineComponent({
                         只有能稳定识别
                         <el-tag size="small" type="success" effect="plain" disable-transitions>免费</el-tag>
                         <el-tag size="small" type="success" effect="plain" disable-transitions>2X免费</el-tag>
-                        的站点才列入下表；2X上传、50%/30% 下载和 1/3/14 日返还种不参与刷流。
+                        的站点才列入下表。刷流默认只选这两类；「刷流配置」里还能勾
+                        <el-tag size="small" type="info" effect="plain" disable-transitions>2X上传</el-tag>
+                        <el-tag size="small" type="info" effect="plain" disable-transitions>50%下载</el-tag>
+                        或「不限制」，勾了这些种就会一起参与选种。1/3/14 日返还种没有对应的白名单开关，任何配置下都不参与刷流。
                     </p>
                 </div>
                 <div class="vx-stats">
