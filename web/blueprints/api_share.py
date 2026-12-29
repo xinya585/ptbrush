@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import threading
 import time
 from datetime import datetime
@@ -54,6 +55,16 @@ SHARED_KEY_SET = set(SHARED_KEYS)
 # 以前临时文件名固定成 path+".tmp" 又不加锁，两个请求同时进来会互相踩掉对方的临时文件
 # （一个 os.replace 时另一个的 tmp 已经没了 → FileNotFoundError；或者丢一条刚记下的分享）。
 _MINE_LOCK = threading.RLock()
+
+# 分享 ID 的形状：Worker 发的是短随机串。路径里的这一段会原样拼进上游 URL，
+# 不校验的话 `../sites` 之类能借这个转发通道打到广场的其它接口上
+_SHARE_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
+
+
+def _share_id_ok(share_id: Any) -> str:
+    """校验路径里的分享 ID；不合法返回空串（调用方按 404 / 400 回）。"""
+    text = str(share_id or "").strip()
+    return text if _SHARE_ID_RE.match(text) else ""
 
 
 def _mine_path() -> str:
@@ -218,6 +229,10 @@ def _call(
         data = resp.json()
     except ValueError:
         raise ShareApiError("参数广场返回了非 JSON 内容（HTTP %s）" % resp.status_code, 502)
+    if not isinstance(data, dict):
+        # 上游被劫持/换实现时可能回一段数组或字符串，直接 .get 会 AttributeError，
+        # 冒泡出去就变成「500 内部错误」，这里按「广场返回内容不对」处理
+        raise ShareApiError("参数广场返回的内容格式不对（HTTP %s）" % resp.status_code, 502)
     if not resp.ok or not data.get("ok"):
         raise ShareApiError(
             data.get("error") or ("参数广场返回 HTTP %s" % resp.status_code),
@@ -457,7 +472,13 @@ def api_share_sites():
         try:
             data = _call("GET", "/api/share/sites", timeout=6)
             for item in data.get("items") or []:
-                counts[str(item.get("site") or "")] = int(item.get("count") or 0)
+                if not isinstance(item, dict):
+                    continue
+                try:
+                    counts[str(item.get("site") or "")] = int(item.get("count") or 0)
+                except (TypeError, ValueError):
+                    # 一条脏计数不该让整份「每站几套」作废
+                    continue
             _SITES_CACHE.update({"ts": time.time(), "counts": dict(counts), "ready": True})
         except Exception as exc:
             error = str(exc)
@@ -543,8 +564,11 @@ def api_share_list():
 @api_share_bp.route("/api/share/detail/<share_id>", methods=["GET"])
 @login_required
 def api_share_detail(share_id: str):
+    sid = _share_id_ok(share_id)
+    if not sid:
+        return _err(ValueError("分享编号不对"), 404)
     try:
-        data = _call("GET", "/api/share/%s" % share_id)
+        data = _call("GET", "/api/share/%s" % sid)
     except ShareApiError as exc:
         # 这条参数不存在/已下架要按 404 回，别让前端提示成「广场服务异常」
         return _err(exc, exc.status)
@@ -626,19 +650,27 @@ def api_share_publish():
     body = request.get_json(silent=True) or {}
     slot = body.get("slot")
     source = "current"
-    if slot not in (None, "", 0):
-        try:
-            slot = int(slot)
-        except (TypeError, ValueError):
-            return _err(ValueError("自定义位不正确"))
-        pack = get_preset("custom-%s" % slot)
+    # slot 可能是 None / "" / 0 / "0"：前端偶尔把「用当前参数」传成字符串 "0"，
+    # 以前 `slot not in (None, "", 0)` 认不出字符串 "0"，会去取 custom-0 这个不存在的位，
+    # 用户看到的是「这个自定义位还没有保存参数」。统一先转成整数再判断。
+    slot_text = str(slot).strip() if slot is not None else ""
+    try:
+        slot_num = int(slot_text) if slot_text else 0
+    except (TypeError, ValueError):
+        return _err(ValueError("自定义位不正确"))
+    if slot_num:
+        pack = get_preset("custom-%s" % slot_num)
         if not pack:
             return _err(ValueError("这个自定义位还没有保存参数"))
         raw_brush = pack.get("brush") or {}
-        default_name = pack.get("name") or "自定义套餐 %s" % slot
+        default_name = pack.get("name") or "自定义套餐 %s" % slot_num
         source = "custom"
     else:
-        raw_brush = PTBrushConfig().brush.model_dump()
+        try:
+            raw_brush = PTBrushConfig().brush.model_dump()
+        except Exception as exc:  # noqa: BLE001
+            # 配置文件读坏时发布接口不该直接 500，给一句能看懂的话
+            return _err(ValueError("读不到本机的刷流参数：%s" % exc), 400)
         default_name = "我的刷流参数"
 
     try:
@@ -690,8 +722,11 @@ def api_share_publish():
 @api_share_bp.route("/api/share/<share_id>/import", methods=["POST"])
 @login_required
 def api_share_count(share_id: str):
+    sid = _share_id_ok(share_id)
+    if not sid:
+        return _err(ValueError("分享编号不对"))
     try:
-        data = _call("POST", "/api/share/%s/import" % share_id)
+        data = _call("POST", "/api/share/%s/import" % sid)
     except Exception as exc:
         # 这条已下架要按 404 回、次数用完按 429，别压成 502
         return _err_up(exc)
@@ -701,26 +736,29 @@ def api_share_count(share_id: str):
 @api_share_bp.route("/api/share/<share_id>", methods=["DELETE"])
 @login_required
 def api_share_delete(share_id: str):
+    sid = _share_id_ok(share_id)
+    if not sid:
+        return _err(ValueError("分享编号不对"))
     token = ""
     for item in _read_mine():
-        if item.get("id") == share_id:
+        if item.get("id") == sid:
             token = item.get("delete_token") or ""
             break
     if not token:
         return _err(ValueError("这条记录不在本机，删不了（只保留本机发布过的分享）"))
     try:
-        _call("DELETE", "/api/share/%s" % share_id, headers={"X-Delete-Token": token})
+        _call("DELETE", "/api/share/%s" % sid, headers={"X-Delete-Token": token})
     except Exception as exc:
         # 平台上已经没有了（删过、被举报隐藏、库被清过），本机记录也一并清掉。
         # 主判据是上游状态码：以前只按错误文案里的「不存在/已下架」匹配，上游改一句措辞
         # 就会退化成 502，用户看到「广场服务异常」却查不出原因。
         status = int(getattr(exc, "status", 0) or 0)
         if status in (404, 410) or "不存在" in str(exc) or "已下架" in str(exc):
-            _forget_share(share_id)
+            _forget_share(sid)
             _SITES_CACHE["ts"] = 0.0
             return jsonify({"ok": True, "gone": True})
         return _err_up(exc)
-    _forget_share(share_id)
+    _forget_share(sid)
     _SITES_CACHE["ts"] = 0.0  # 删完首页立刻少一套，不等 60 秒缓存过期
     return jsonify({"ok": True})
 
