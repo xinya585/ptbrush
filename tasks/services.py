@@ -6075,15 +6075,36 @@ class SiteDataService:
             return 0
 
         logger.info(f"开始刷新 {len(sites)} 个站点的账号数据...")
-        clear_cache()
+        # 只清这几站的概览缓存：无参 clear_cache() 会把其它站的缓存一起打空，
+        # 之后整页站点卡片全部 miss、又要并发重抓一轮。本函数在 5 分钟的
+        # refresh_brush_sites 里只带「参与刷流的那几个站」，清全量等于每 5 分钟
+        # 把另外十几个站的概览缓存打掉一次。
+        clear_cache(sites)
         rows = fetch_sites_overview(sites, ttl=0, force=True)
 
-        # 图标：只补还没缓存过的，避免每次刷新都把 favicon 重抓一遍
-        todo_icon = [s for s in sites if not site_store.has_icon(site_key(s))]
+        # 图标：只补还没缓存过的，避免每次刷新都把 favicon 重抓一遍。
+        # 逐站兜底：以前是列表推导里裸调 has_icon、pool.map 里裸调 fetch_site_icon，
+        # 一台下载器/一次 DB 抖动就能让整轮刷新中断，连后面的成功统计、失败通知
+        # 和 90 天清理都不执行。
+        todo_icon = []
+        for site in sites:
+            try:
+                if not site_store.has_icon(site_key(site)):
+                    todo_icon.append(site)
+            except Exception as e:  # noqa: BLE001
+                logger.debug(f"站点 {getattr(site, 'name', '')} 图标缓存查询失败: {e}")
         if todo_icon:
             logger.info(f"有 {len(todo_icon)} 个站点还没有图标，开始抓取...")
+
+            def _fetch_one(site):
+                try:
+                    return site, bool(fetch_site_icon(site))
+                except Exception as e:  # noqa: BLE001
+                    logger.debug(f"站点 {getattr(site, 'name', '')} 图标抓取失败: {e}")
+                    return site, False
+
             with ThreadPoolExecutor(max_workers=min(4, len(todo_icon))) as pool:
-                for site, ok in zip(todo_icon, pool.map(fetch_site_icon, todo_icon)):
+                for site, ok in pool.map(_fetch_one, todo_icon):
                     if ok:
                         logger.info(f"站点 {site.name} 图标已缓存")
 

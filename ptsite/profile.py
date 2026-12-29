@@ -9,7 +9,7 @@ favicon 转 base64 存起来，站点临时打不开时卡片照样有图标。
 import re
 import time
 from concurrent.futures import ThreadPoolExecutor
-from typing import Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 import requests
 import urllib3
@@ -889,5 +889,19 @@ def fetch_site_icon(site: SiteModel, timeout: int = 10) -> bool:
 
 
 
-def clear_cache() -> None:
-    _CACHE.clear()
+def clear_cache(only: Optional[List[Any]] = None) -> None:
+    """清站点概览缓存。
+
+    `only` 给站点列表时只清这几个站：`SiteDataService.refresh(only=[...])` 每 5 分钟
+    只刷「参与刷流的那几个站」，以前它无条件清整张 `_CACHE`，等于把另外十几个站的
+    概览一起打空 —— 用户随后打开站点页，17 个站全部 miss，又要并发重抓一轮，
+    站点侧的请求量和站点页的等待时间都被这一句放大好几倍。
+    """
+    if not only:
+        _CACHE.clear()
+        return
+    for site in only:
+        try:
+            _CACHE.pop(_cache_key(site), None)
+        except Exception:  # noqa: BLE001
+            continue
