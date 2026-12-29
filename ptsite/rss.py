@@ -147,7 +147,16 @@ class RssSpider(BaseSiteSpider):
             try:
                 root = ET.fromstring(resp.content)
             except ET.ParseError as e:
+                snippet = strip_tags(resp.text or "")[:120]
+                # 站点限流时回的是纯文本（「Prevent refresh and try again after 60s」这类），
+                # 以前只把它当「解析失败」记一行就 continue，上层看到的是「本轮没产出」，
+                # 仪表盘提示是空的。限流和格式错误都要写进 rss_empty_reason。
+                if re.search(r"refresh|try\s*again|too\s+(?:many|frequent)|限流|稍后", snippet, re.I):
+                    self.rss_empty_reason = f"RSS 被站点限流，本轮跳过：{snippet}"
+                    logger.warning(f"[{self.site_name}] {self.rss_empty_reason}")
+                    continue
                 logger.error(f"[{self.site_name}] RSS 解析失败：{e}")
+                self.rss_empty_reason = f"RSS 解析失败：{e}；返回内容片段：{snippet}"
                 continue
 
             root_tag = root.tag.split("}")[-1].lower()
@@ -156,6 +165,12 @@ class RssSpider(BaseSiteSpider):
             if not items and root_tag in ("feed", "rdf"):
                 # Atom / RDF 源没有 <item>：这不是「这一轮没有新种」，是格式不认
                 self.rss_empty_reason = "RSS 源是 Atom/RDF 格式（没有 <item>），只支持 RSS 2.0"
+                logger.warning(f"[{self.site_name}] {self.rss_empty_reason}：{url}")
+                continue
+            if not items and root_tag != "rss":
+                # 合法 XML 但不是 RSS（维护页、登录跳转页、接口改版后的错误包）：
+                # 以前会被当成「这一轮 0 条」算有效轮次，等着覆盖上一轮候选。
+                self.rss_empty_reason = f"RSS 返回的不是 RSS 文档（根节点 {root_tag}），保留上一轮条目"
                 logger.warning(f"[{self.site_name}] {self.rss_empty_reason}：{url}")
                 continue
             stats = {"promo": 0, "size": 0, "title": 0, "id": 0, "error": 0}
@@ -181,6 +196,7 @@ class RssSpider(BaseSiteSpider):
                     )
                     logger.warning(f"[{self.site_name}] {self.rss_empty_reason}，保留上一轮条目")
                     continue
+            self.rss_empty_reason = ""
             self.rss_round_ok = True
 
     def _cache_link(self, torrent_id: str, link: str) -> None:

@@ -663,21 +663,34 @@ class NexusPhpSpider(BaseSiteSpider):
             # 限流是站点的正常保护，不是故障：本轮直接跳过（保留上一轮 RSS 条目继续参与选种），
             # 不要把整站标成「抓取失败」，否则日志和仪表盘会被刷成红色。
             if re.search(r"refresh|try\s*again|too\s+(?:many|frequent)|限流|稍后", snippet, re.I):
-                logger.warning(f"[{self.site_name}] RSS 被站点限流，本轮跳过：{snippet}")
+                # 限流要留原因：上层靠 rss_empty_reason 区分「这一轮没有新种」和「根本没拉到」，
+                # 站点配置页的「模拟抓取」也把它当错误提示出来。以前只打一行 warning，
+                # 接口照样回 ok、0 条，界面上只显示「无数据」，用户只能靠翻容器日志猜。
+                self.rss_empty_reason = f"RSS 被站点限流（60 秒内重复刷新），本轮跳过：{snippet}"
+                logger.warning(f"[{self.site_name}] {self.rss_empty_reason}")
                 return
             raise Exception(f"[{self.site_name}] RSS 解析失败：{e}；返回内容片段：{snippet}")
         items = [node for node in root.iter() if node.tag.split("}")[-1].lower() == "item"]
         logger.info(f"[{self.site_name}] RSS 共 {len(items)} 条")
-        if not items and root.tag.split("}")[-1].lower() in ("feed", "rdf"):
-            # Atom/RDF 源没有 <item>：不是「这一轮没有新种」，是格式不认。
-            # 以前这里当「0 条也是一轮有效结果」处理，上层会拿空结果覆盖上一轮候选，
-            # 仪表盘只显示「成功 0 个」，日志里没有任何提示。
-            self.rss_round_ok = False
-            self.rss_empty_reason = "RSS 源是 Atom/RDF 格式（没有 <item>），只支持 RSS 2.0"
-            logger.warning(
-                f"[{self.site_name}] {self.rss_empty_reason}；本轮保留上一轮条目"
-            )
-            return
+        if not items:
+            tag = root.tag.split("}")[-1].lower()
+            if tag in ("feed", "rdf"):
+                # Atom/RDF 源没有 <item>：不是「这一轮没有新种」，是格式不认。
+                # 以前这里当「0 条也是一轮有效结果」处理，上层会拿空结果覆盖上一轮候选，
+                # 仪表盘只显示「成功 0 个」，日志里没有任何提示。
+                self.rss_round_ok = False
+                self.rss_empty_reason = "RSS 源是 Atom/RDF 格式（没有 <item>），只支持 RSS 2.0"
+                logger.warning(
+                    f"[{self.site_name}] {self.rss_empty_reason}；本轮保留上一轮条目"
+                )
+                return
+            if tag != "rss":
+                # 合法 XML 但不是 RSS：登录页、维护页、接口改版后的错误包都可能长这样。
+                # 和 Atom 同理，不能当成「这一轮 0 条」把上一轮候选冲掉。
+                self.rss_round_ok = False
+                self.rss_empty_reason = f"RSS 返回的不是 RSS 文档（根节点 {tag}），本轮保留上一轮条目"
+                logger.warning(f"[{self.site_name}] {self.rss_empty_reason}")
+                return
         # 拿到合法 XML 才算「这一轮 RSS 有效」：0 条也是一轮有效结果，
         # 和限流/解析失败要区分开，前者该覆盖轮次，后者必须保留上一轮。
         self.rss_round_ok = True

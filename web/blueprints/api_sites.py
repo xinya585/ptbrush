@@ -897,6 +897,9 @@ def sites_test():
 # 模拟抓取一次最多返回多少条：详情页核对是逐条请求，条数太大会把页面拖到超时
 _PROBE_DEFAULT = 20
 _PROBE_MAX = 100
+# 没配 rss_rows 的站点按这个量抓够样本：和 NexusPHP 适配器的 DEFAULT_RSS_ROWS 同值，
+# 模拟结果才不会因为「只看了 RSS 最前面几条」而把整站判成没有免费种。
+_PROBE_DEFAULT_SAMPLE = 50
 
 
 @api_sites_bp.route("/api/sites/probe", methods=["POST"])
@@ -941,7 +944,17 @@ def sites_probe():
     options["promotions"] = ["all"]
     options["exclude_hr"] = False
     options["min_free_hours"] = 0
-    options["rss_max"] = limit
+    # rss_max 是「产出条数上限」，不是「RSS 拉几行」：以前把界面的 limit（默认 20）
+    # 直接当上限，排在第 21 位之后的免费种根本进不了模拟结果 —— TTG、我堡实测
+    # 前 4 条全是非免费，界面上就成了「一条都不通过」，看着像站点抓取坏了。
+    # 现在按站点真实一轮的 rss_rows（没配就 50）抓够，再按 limit 展示。
+    try:
+        rows = int((site.options or {}).get("rss_rows") or 0)
+    except (TypeError, ValueError):
+        rows = 0
+    sample = max(limit, rows or _PROBE_DEFAULT_SAMPLE)
+    sample = min(sample, _PROBE_MAX)
+    options["rss_max"] = sample
     site.options = options
 
     # 报给界面的「来源」必须和真正跑起来的适配器一致：以前只看 site.type 显式值，
@@ -1003,6 +1016,7 @@ def sites_probe():
     started = time.time()
     items: list = []
     error = ""
+    rss_reason = ""
     fetcher = None
     try:
         fetcher = TorrentFetch(site)
@@ -1036,17 +1050,26 @@ def sites_probe():
                 "reason": reason,
                 "allowed": not reason,
             })
-            if len(items) >= limit:
+            if len(items) >= sample:
                 break
     except Exception as e:  # noqa: BLE001
         logger.warning(f"站点 {site.name} 模拟抓取失败：{e}")
         error = str(e)[:300]
     finally:
         if fetcher is not None:
+            # 限流 / RSS 格式不认时适配器不抛异常、只是产出 0 条：把原因读出来，
+            # 否则界面只能显示「无数据」，用户没法判断是站点限流还是真的没免费种。
+            try:
+                rss_reason = str(getattr(fetcher, "rss_empty_reason", "") or "")
+            except Exception:  # noqa: BLE001
+                rss_reason = ""
             try:
                 fetcher.close()
             except Exception:  # noqa: BLE001
                 pass
+
+    if not error and rss_reason:
+        error = rss_reason[:300]
 
     promo_stat: dict = {}
     free_stat = {"expired": 0, "lt1h": 0, "h1_6": 0, "gt6h": 0, "none": 0}
@@ -1080,6 +1103,9 @@ def sites_probe():
         "count": len(items),
         "passed": sum(1 for it in items if it["allowed"]),
         "limit": limit,
+        # 这次实际抓了多少条（= rss_max），和展示上限 limit 分开报：
+        # 界面说「共 N 条」时才不会把「只看了前 20 条」当成「整站就这么几条」。
+        "sample": sample,
         "promotions": promo_stat,
         "free": free_stat,
         "reasons": reasons,
