@@ -131,6 +131,15 @@ export default defineComponent({
         const pmIconFail = ref(false);
         // 弹窗里每条说明默认只露两行，需要时统一展开（记忆在本地，和刷流配置页一致）
         const helpOpen = ref((localStorage.getItem('ptbrush_site_help') || '') === '1');
+        // 打开弹窗时按本地记忆恢复展开状态：以前这里每次强制收起，
+        // 用户点过「展开说明」、下次进弹窗又被收起来，localStorage 写了却没人读，等于白记
+        function restoreHelpPref() {
+            try {
+                helpOpen.value = (localStorage.getItem('ptbrush_site_help') || '') === '1';
+            } catch (e) {
+                helpOpen.value = false;
+            }
+        }
         function toggleHelp() {
             helpOpen.value = !helpOpen.value;
             localStorage.setItem('ptbrush_site_help', helpOpen.value ? '1' : '0');
@@ -198,7 +207,8 @@ export default defineComponent({
         }
 
         function barStyle(dir, value) {
-            const base = dir === 'up' ? (maxUp.value || maxDown.value) : (maxUp.value || maxDown.value);
+            // 上传/下载共用一个分母（见上面 maxUp 的注释），dir 只决定颜色
+            const base = maxUp.value || maxDown.value;
             const p = pct(value, base);
             const color = dir === 'up' ? '#1f6feb' : '#f5a623';
             return { background: `linear-gradient(to right, ${color} 0%, ${color} ${p}%, #f0f2f5 ${p}%, #f0f2f5 100%)` };
@@ -410,8 +420,8 @@ export default defineComponent({
             oldDomain.value = site.domain || '';
             pmIconFail.value = false;
             rssNoteOpen.value = false;
-            // 说明展开状态、上一次的凭据报错都不跨站点残留
-            helpOpen.value = false;
+            // 上一次的凭据报错不跨站点残留；说明展开状态按本地记忆恢复
+            restoreHelpPref();
             secretError.value = '';
             secretState.value = 'idle';
             const aliases = downloaders.value.map(d => d.alias);
@@ -469,7 +479,7 @@ export default defineComponent({
             apiTab.value = 'cookie';
             limitPanel.value = false;
             rssNoteOpen.value = false;
-            helpOpen.value = false;
+            restoreHelpPref();
             secretError.value = '';
             secretState.value = 'idle';
             modal.value = true;
@@ -637,7 +647,13 @@ export default defineComponent({
                     // 列表页抓取页数：1 = 只抓第一页（适配器里再 max(1) 兜一次底）
                     pages: Math.max(1, Math.round(Number(d.pages) || 1)),
                     user_agent: d.user_agent || '',
-                    timeout: Number(d.timeout) || 0,
+                    // 超时：清空输入框要回落到默认 30 秒，不能变成 0（= 不限制）。
+                    // 以前写 Number(d.timeout) || 0，空框/非数字一律变 0，请求一旦挂住就再没有超时，
+                    // 整轮抓种被拖死；要「不限制」得明确填 0。
+                    timeout: (d.timeout === '' || d.timeout === null || d.timeout === undefined
+                        || !Number.isFinite(Number(d.timeout)))
+                        ? 30
+                        : Math.max(0, Math.round(Number(d.timeout) || 0)),
                 },
             };
         }
@@ -667,7 +683,12 @@ export default defineComponent({
                 ElMessage.warning('RSS 站必须填 RSS 地址');
                 return false;
             }
-            if (type === 'peergo' && !(d.api_key || '').trim()) {
+            // PeerGo 必须有 API Key，但「已存过 Key、这次没取到明文」不能算没填：
+            // 列表接口不下发明文，loadSecret 还没回来或失败时输入框本来就是空的，
+            // 这时保存会提交 *** 沿用原值；按空值拦下来，老站连改个名字都存不下去。
+            const apiKeyTyped = !!(d.api_key || '').trim();
+            const apiKeyKeptSaved = d.has_api_key === true && secretState.value !== 'ok';
+            if (type === 'peergo' && !apiKeyTyped && !apiKeyKeptSaved) {
                 ElMessage.warning('PeerGo 站需要 API Key（读账号和种子列表），Cookie 用于下载种子');
                 return false;
             }
@@ -944,7 +965,10 @@ export default defineComponent({
                     rss_rows: Number(site.rss_rows) || 50,
                     fetch_interval: Number(site.fetch_interval) || 0,
                     user_agent: (site && site.user_agent) || '',
-                    timeout: Number(site && site.timeout) || 0,
+                    // 和 buildPayload 同一口径：没给超时按默认 30 秒，别落成 0（= 不限制）
+                    timeout: Number.isFinite(Number(site && site.timeout))
+                        ? Math.max(0, Math.round(Number(site.timeout) || 0))
+                        : 30,
                 },
             };
         }
@@ -1961,6 +1985,7 @@ export default defineComponent({
                         <div class="probe-sub" v-if="probeResult">
                             来源 {{ probeResult.mode === 'rss' ? 'RSS + 详情页核对' : probeResult.mode === 'page' ? '站点列表页' : probeResult.mode }}
                             · 抓到 {{ probeResult.count }} 条
+                            <template v-if="probeResult.sample && probeResult.sample > probeResult.count">（按 {{ probeResult.sample }} 条取样）</template>
                             · 按刷流设置通过 {{ probeResult.passed }} 条
                             · 耗时 {{ probeResult.elapsed }}s
                         </div>
@@ -1995,7 +2020,7 @@ export default defineComponent({
                                     <el-tag size="small" type="warning" effect="plain">不足 1h {{ probeResult.free.lt1h }}</el-tag>
                                     <el-tag size="small" type="warning">1–6h {{ probeResult.free.h1_6 }}</el-tag>
                                     <el-tag size="small" type="success" effect="plain">6h 以上 {{ probeResult.free.gt6h }}</el-tag>
-                                    <el-tag size="small" type="info">非免费 {{ probeResult.free.none }}</el-tag>
+                                    <el-tag size="small" type="info">无截止时间 {{ probeResult.free.none }}</el-tag>
                                 </div>
                             </div>
                             <div class="probe-stat">
