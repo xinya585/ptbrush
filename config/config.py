@@ -80,10 +80,31 @@ PROMOTION_ALIASES = {
 VALID_PROMOTIONS = {item["value"] for item in PROMOTION_META}
 
 
+_PROMOTIONS_SPLIT_RE = re.compile(r"[,，;；、/|]+|\s+")
+
+
+def _promotion_items(values) -> List[Any]:
+    """把促销类型的各种写法摊平成「一项一项」的列表。
+
+    字符串必须先按分隔符切开再逐项归一：以前 `normalize_promotions` 直接
+    `for raw in values`，传进来的是 `"free,2x"` 就会被按**字符**迭代
+    （'f'、'r'、'e'…），一个都认不出，返回空列表。站点级 `options.promotions`
+    是自由字典里的一项，手改 config.toml 写成字符串时正是这样：
+    校验抛「没有合法值」→ 整份配置加载失败 → 服务起不来、界面也打不开。
+    """
+    if values is None:
+        return []
+    if isinstance(values, str):
+        return [x for x in _PROMOTIONS_SPLIT_RE.split(values) if x]
+    if isinstance(values, (list, tuple, set)):
+        return list(values)
+    return [values]
+
+
 def normalize_promotions(values) -> List[str]:
     """把用户写的促销类型（中英文、别名、大小写混杂）归一化成标准值列表。"""
     result = []
-    for raw in values or []:
+    for raw in _promotion_items(values):
         key = str(raw).strip().lower().replace(" ", "")
         mapped = PROMOTION_ALIASES.get(key, key)
         if mapped in VALID_PROMOTIONS and mapped not in result:
@@ -937,8 +958,12 @@ class BrushConfig(BaseModel):
         name = str(v or "").strip()
         return name or "ptbrush"
 
-    @field_validator("promotions")
+    @field_validator("promotions", mode="before")
     def validate_promotions(cls, v):
+        """促销类型在模型层就摊平：手改 config.toml 写成 `promotions = "free"`
+        （或者 `"free,2x"`）时，先按分隔符切开再归一，而不是让 pydantic 的
+        List[str] 直接报「Input should be a valid list」把整份配置带崩。
+        """
         normalized = normalize_promotions(v)
         if not normalized:
             raise ValueError(
@@ -985,6 +1010,38 @@ class BrushConfig(BaseModel):
         except (TypeError, ValueError):
             raise ValueError("brush_interval 必须是整数分钟数")
         return max(5, minutes)
+
+    @field_validator('check_interval', mode="before")
+    def validate_check_interval(cls, v):
+        """删种/状态检查周期夹到 1~1440 分钟。
+
+        这条以前只靠 Field(ge=1, le=1440)：手改 config.toml 写 `check_interval = 0`
+        （想「关掉」检查）或写个 2000，pydantic 校验直接抛错，整份配置起不来 ——
+        服务不启动、所有接口 500、配置页也打不开，用户只能进容器改文件。
+        和 brush_interval / max_downloading_torrents 一样改成「夹到边界」。
+        """
+        try:
+            minutes = int(v)
+        except (TypeError, ValueError):
+            raise ValueError("check_interval 必须是整数分钟数")
+        return min(1440, max(1, minutes))
+
+    @field_validator('target_sites', mode="before")
+    def validate_target_sites(cls, v):
+        """参与刷流的站点名单：手写字符串也认。
+
+        `target_sites` 是 `List[str]`，TOML 里写成 `target_sites = "a.com, b.com"`
+        会让 pydantic 报「Input should be a valid list」，整份配置加载失败。
+        这里按逗号/顿号/空白切开；空串/空列表都归一成 `[]`（= 全部站点参与），
+        与界面「一个都不刷」用 `target_none` 表达的既有语义一致。
+        """
+        if v is None:
+            return []
+        if isinstance(v, str):
+            return [x for x in _PROMOTIONS_SPLIT_RE.split(v) if x]
+        if isinstance(v, (list, tuple, set)):
+            return [str(x).strip() for x in v if str(x).strip()]
+        return v
 
     @field_validator('delete_window')
     def validate_delete_window(cls, v):
