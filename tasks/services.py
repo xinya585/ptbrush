@@ -3831,6 +3831,10 @@ class QBTorrentService():
         now = time.time()
         checked = deleted = kept = skipped = 0
         protected = ttl_skipped = 0
+        # 只靠内存判断就保留的颗数（tracker 没全报错 / 域名对不上映射站）：
+        # 这些一颗都没打站点，单独计数，免得总结里把「看了一下 tracker 状态」
+        # 报成「去站点核对过」。
+        held = 0
         # 保护名单（标签/分类）对这颗种同样生效：文档承诺「命中保护名单不参与任何自动删种」，
         # 站点删种也算自动删种的一种——用户显式标了留着，就不在这里替他删。
         keep = self._keep_tokens()
@@ -3891,8 +3895,9 @@ class QBTorrentService():
                 ttl_skipped += 1
                 continue
 
-            checked += 1
-
+            # 「核对」只在真的要打站点时才算数（见下面写完冷却那一段）：这两道闸是
+            # 纯内存判断，以前在这里就 checked += 1，于是每轮总结都报「核对 11 颗」，
+            # 实际一颗站点请求都没发出去，用户按这个数以为在正常核对站点。
             # 必须先确认「全部真实 tracker 都报错」才允许进入站点核对：
             # 只要还有 tracker 正常/未联系/禁用/状态不明，就保留种子，避免跨站辅种误删。
             if not self._all_trackers_errored(info):
@@ -3901,7 +3906,9 @@ class QBTorrentService():
                     + (f"，原因: {err}" if err else "")
                 )
                 kept += 1
-                time.sleep(2)
+                held += 1
+                # 这两道闸不打站点，sleep 在这里只是白等：生产上 11 颗这样的种
+                # 每 10 分钟空睡 22 秒，把删种/状态检查那一轮整体往后拖。
                 continue
 
             if not self._tracker_matches_site(info, site_cfg):
@@ -3910,7 +3917,7 @@ class QBTorrentService():
                     f"｜{err or '无 tracker 文案'}"
                 )
                 kept += 1
-                time.sleep(2)
+                held += 1
                 continue
 
             # 到这里才写 6 小时冷却：上面两道（tracker 是否全部报错、域名是否对得上映射站）
@@ -3918,6 +3925,9 @@ class QBTorrentService():
             # 某颗种先因「还有 tracker 正常」被保留、一小时后那台 tracker 也报错，
             # 却要等满 6 小时才轮到核对，站点早删掉的种子白占半天下载位和磁盘。
             # 与「删失败不占冷却、下一轮就该再试」的口径保持一致。
+            # 计数也挪到这里：从这一行往下才开始真打站点（拉详情页/站内搜名字），
+            # 这样「核对 N 颗」与 cap 上限都只针对真实站点请求。
+            checked += 1
             _TRACKER_CHECK_AT[key] = now
             state: Optional[str] = "missing" if missing_by_tracker else None
             fetcher = None
@@ -3990,8 +4000,8 @@ class QBTorrentService():
             time.sleep(2)
         if pending:
             logger.info(
-                f"Tracker 报错核对：候选 {len(pending)} 颗，核对 {checked} 颗，"
-                f"确认站点删种并清理 {deleted} 颗，保留 {kept} 颗，"
+                f"Tracker 报错核对：候选 {len(pending)} 颗，去站点核对 {checked} 颗，"
+                f"确认站点删种并清理 {deleted} 颗，保留 {kept} 颗（其中 {held} 颗只看了 tracker 状态、没打站点），"
                 f"缺站点映射跳过 {skipped} 颗，"
                 f"命中保护名单 {protected} 颗，{ttl_hours:g} 小时内已核对过跳过 {ttl_skipped} 颗"
             )
