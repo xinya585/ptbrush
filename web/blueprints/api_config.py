@@ -44,6 +44,41 @@ from web.runtime import reschedule_brush, reschedule_check
 api_config_bp = Blueprint("api_config", __name__)
 TEST_DOWNLOADER_TIMEOUT = 5
 
+
+def _close_qbs(qbs) -> None:
+    """把临时建的下载器客户端登出。
+
+    QBTorrentService 构造时就已经逐台 auth_log_in 了，用完不 close 的话 qB 侧的
+    会话只能等它自己重启才清：保存一次刷流配置会建一批（两个预览各一批），
+    空转种面板每打开一次也会建一批。
+    """
+    for qb in qbs or []:
+        try:
+            qb.close()
+        except Exception as e:  # noqa: BLE001
+            logger.debug(f"关闭下载器会话失败（忽略）: {e}")
+
+
+def _int_or(value, default: int = 0) -> int:
+    """任意值转 int，转不动退回默认：适配器/下载器给的"12 个"、"12.5"不该带崩整个接口。"""
+    if value is None or value == "":
+        return default
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return default
+
+
+def _float_or(value, default: float = 0.0) -> float:
+    """同上，转 float。"""
+    if value is None or value == "":
+        return default
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return default
+
+
 def _serialize_brush(brush, sites=None) -> dict:
     return {
         "min_disk_space": humanize_size(brush.min_disk_space),
@@ -654,10 +689,12 @@ def _seed_time_preview(old_dict, new_dict):
         return None
     if old_t and new_t >= old_t:
         return None
+    qbs: list = []
     try:
         from tasks.services import QBTorrentService
 
         svc = QBTorrentService()
+        qbs = list(getattr(svc, "_qbs", None) or [])
         keep = svc._keep_tokens()
         # H&R 名单读不到就不报数字：这批种子留还是删取决于站点时数，拿本地标记硬数会把
         # 「会被保留的」也算进命中数。（只读库，不联网。）
@@ -681,6 +718,8 @@ def _seed_time_preview(old_dict, new_dict):
     except Exception as e:  # noqa: BLE001
         logger.warning(f"保种时间预览不可用：{e}")
         return None
+    finally:
+        _close_qbs(qbs)
 
 
 def _seed_volume_preview(old_dict, new_dict):
@@ -700,10 +739,12 @@ def _seed_volume_preview(old_dict, new_dict):
         return None
     if old_gb > 0 and new_gb >= old_gb:
         return None
+    qbs: list = []
     try:
         from tasks.services import QBTorrentService
 
         svc = QBTorrentService()
+        qbs = list(getattr(svc, "_qbs", None) or [])
         hr_keys = svc._hr_keys_or_skip("保种总量预览")
         if hr_keys is None:
             return None
@@ -747,6 +788,8 @@ def _seed_volume_preview(old_dict, new_dict):
     except Exception as e:  # noqa: BLE001
         logger.warning(f"保种总量预览不可用：{e}")
         return None
+    finally:
+        _close_qbs(qbs)
 
 
 def _resolve_secret(value: str, fallback: str) -> str:
@@ -1179,6 +1222,7 @@ def brush_run():
         return jsonify({"message": f"刷流失败：{e}"}), 500
 
     result = {"added": int(added or 0)}
+    checker = None
     try:
         checker = QBTorrentService()
         # 这三条不在 check_all() 里（定时任务 check_brush_torrents 把它们分开调度），
@@ -1196,6 +1240,9 @@ def brush_run():
     except Exception as e:
         logger.exception(f"手动删种检查失败: {e}")
         result["check_error"] = str(e)
+    finally:
+        if checker is not None:
+            _close_qbs(getattr(checker, "_qbs", None) or [])
 
     path = data_dir() / "brush_report.json"
     try:
@@ -1236,80 +1283,87 @@ def brush_idle():
     hours = max(0.0, min(hours, 240.0))
     deadline = datetime.now() + timedelta(hours=hours)
     svc = QBTorrentService()
-    hr_keys = set()
-    try:
-        hr_keys = _strict_hit_and_run_keys()
-    except Exception as e:  # noqa: BLE001
-        # 列不出来就要让人知道：这里读失败时列表可能混进 H&R 种。
-        # 真正兜底的是删除接口——那边读不到会整批拒绝，不会真删。
-        logger.warning(f"列出空转种时读取 H&R 标记失败，列表可能包含 H&R 种: {e}")
-    # 保护名单里的种子不参与任何删种（包括这个手动清理面板）：列出来容易被误清
-    keep = svc._keep_tokens()
-
+    qbs = list(getattr(svc, "_qbs", None) or [])
     items = []
     paused_skipped = 0
-    for qb in svc._qbs:
-        # 一台下载器掉线时列表少这一台的条目即可；以前整个面板直接 500，
-        # 用户在「一键清理」前根本看不到其它台上真实的空转种
+    try:
+        hr_keys = set()
         try:
-            torrents = qb.torrents
+            hr_keys = _strict_hit_and_run_keys()
         except Exception as e:  # noqa: BLE001
-            logger.warning(f"列出空转种时读取下载器失败，跳过该下载器: {e}")
-            continue
-        for t in torrents:
-            # 没有免费截止时间的种子（非免费种、手工加进来的、RSS 行里没带免费信息）
-            # 不属于「免费期快结束却零上传」：以前这里的条件是
-            # `if t.free_end_time and t.free_end_time > deadline`，None 会直接落下来被列进
-            # 「空转种」并支持一键删——和面板上写的「免费期剩余 1 小时内且零上传」不符，
-            # 也和自动清理（clean_will_expired 对 free_end 为空的种子一律跳过）的口径相反，
-            # 用户留着的非免费保种会被顺手清掉。没有截止时间就不进这个列表。
-            if not t.free_end_time:
+            # 列不出来就要让人知道：这里读失败时列表可能混进 H&R 种。
+            # 真正兜底的是删除接口——那边读不到会整批拒绝，不会真删。
+            logger.warning(f"列出空转种时读取 H&R 标记失败，列表可能包含 H&R 种: {e}")
+        # 保护名单里的种子不参与任何删种（包括这个手动清理面板）：列出来容易被误清
+        keep = svc._keep_tokens()
+
+        for qb in qbs:
+            # 一台下载器掉线时列表少这一台的条目即可；以前整个面板直接 500，
+            # 用户在「一键清理」前根本看不到其它台上真实的空转种
+            try:
+                torrents = qb.torrents
+            except Exception as e:  # noqa: BLE001
+                logger.warning(f"列出空转种时读取下载器失败，跳过该下载器: {e}")
                 continue
-            if t.free_end_time > deadline:
-                continue
-            if int(t.up_total_size or 0) > 0:
-                continue
-            if (t.site, str(t.torrent_id)) in hr_keys:
-                continue
-            if QBTorrentService._is_protected(t, keep):
-                continue
-            # 用户手动暂停/停止的种不算「空转」：这是用户按住的种，免费期到了也不该由
-            # 「一键清理」替人做决定（口径与自动删种九条路径一致，一律跳过）。
-            if (getattr(t, "state", "") or "") in USER_PAUSED_STATES:
-                paused_skipped += 1
-                continue
-            items.append({
-                "hash": t.hash,
-                "name": t.name,
-                "site": t.site,
-                "torrent_id": t.torrent_id,
-                "free_end_time": t.free_end_time.strftime("%m-%d %H:%M") if t.free_end_time else "",
-                "size": int(t.total_size or t.size or 0),
-                "progress": round(float(t.progress or 0), 3),
-                "upspeed": int(t.upspeed or 0),
-                "qb_alias": getattr(qb, "alias", "") or "",
-                # 排序用的真实时间（下面 pop 掉）：按 "12-31 23:00" 这种字符串排，
-                # 跨年那几天会把 01-01 排到 12-31 前面
-                "_free_end": t.free_end_time,
-            })
-    items.sort(key=lambda x: x["_free_end"] or datetime.max)
-    for item in items:
-        item.pop("_free_end", None)
-    # 有下载器连不上时列表必然不完整（那几台上的空转种这次没看到）。
-    # 一起返回，前端别把「查到的 0 个」当成「全都干净」。
-    unavailable = [
-        {"alias": alias, "url": url, "reason": reason}
-        for alias, url, reason in getattr(svc, "_qb_failures", [])
-    ]
-    return jsonify({
-        "hours": hours,
-        "count": len(items),
-        "items": items,
-        "unavailable": unavailable,
-        # 因为「用户手动暂停/停止」被跳过的颗数：列表里不出现它们，但要让面板说清
-        # 为什么比 qB 里数出来的少，别让人以为是漏查
-        "skipped_paused": paused_skipped,
-    })
+            for t in torrents:
+                # 没有免费截止时间的种子（非免费种、手工加进来的、RSS 行里没带免费信息）
+                # 不属于「免费期快结束却零上传」：以前这里的条件是
+                # `if t.free_end_time and t.free_end_time > deadline`，None 会直接落下来被列进
+                # 「空转种」并支持一键删——和面板上写的「免费期剩余 1 小时内且零上传」不符，
+                # 也和自动清理（clean_will_expired 对 free_end 为空的种子一律跳过）的口径相反，
+                # 用户留着的非免费保种会被顺手清掉。没有截止时间就不进这个列表。
+                if not t.free_end_time:
+                    continue
+                if t.free_end_time > deadline:
+                    continue
+                # 上传量 / 体积 / 进度全部走降级函数：下载器给的脏值只该让这一颗
+                # 的字段显示 0，不该把整个空转种面板打成 500（面板打不开就一个都清不了）
+                if _int_or(getattr(t, "up_total_size", 0)) > 0:
+                    continue
+                if (t.site, str(t.torrent_id)) in hr_keys:
+                    continue
+                if QBTorrentService._is_protected(t, keep):
+                    continue
+                # 用户手动暂停/停止的种不算「空转」：这是用户按住的种，免费期到了也不该由
+                # 「一键清理」替人做决定（口径与自动删种九条路径一致，一律跳过）。
+                if (getattr(t, "state", "") or "") in USER_PAUSED_STATES:
+                    paused_skipped += 1
+                    continue
+                items.append({
+                    "hash": t.hash,
+                    "name": t.name,
+                    "site": t.site,
+                    "torrent_id": t.torrent_id,
+                    "free_end_time": t.free_end_time.strftime("%m-%d %H:%M") if t.free_end_time else "",
+                    "size": _int_or(getattr(t, "total_size", 0)) or _int_or(getattr(t, "size", 0)),
+                    "progress": round(_float_or(getattr(t, "progress", 0)), 3),
+                    "upspeed": _int_or(getattr(t, "upspeed", 0)),
+                    "qb_alias": getattr(qb, "alias", "") or "",
+                    # 排序用的真实时间（下面 pop 掉）：按 "12-31 23:00" 这种字符串排，
+                    # 跨年那几天会把 01-01 排到 12-31 前面
+                    "_free_end": t.free_end_time,
+                })
+        items.sort(key=lambda x: x["_free_end"] or datetime.max)
+        for item in items:
+            item.pop("_free_end", None)
+        # 有下载器连不上时列表必然不完整（那几台上的空转种这次没看到）。
+        # 一起返回，前端别把「查到的 0 个」当成「全都干净」。
+        unavailable = [
+            {"alias": alias, "url": url, "reason": reason}
+            for alias, url, reason in getattr(svc, "_qb_failures", [])
+        ]
+        payload = {
+            "hours": hours,
+            "count": len(items),
+            "items": items,
+            "unavailable": unavailable,
+            # 因为「用户手动暂停/停止」被跳过的颗数：列表里不出现它们，但要让面板说清
+            # 为什么比 qB 里数出来的少，别让人以为是漏查
+            "skipped_paused": paused_skipped,
+        }
+    finally:
+        _close_qbs(qbs)
+    return jsonify(payload)
 
 
 def _record_idle_deletions(svc, before: dict, hit: list) -> int:
@@ -1360,6 +1414,7 @@ def brush_idle_clean():
         return jsonify({"message": "没有要删除的种子", "deleted": 0}), 400
 
     svc = QBTorrentService()
+    qbs = list(getattr(svc, "_qbs", None) or [])
     keep = svc._keep_tokens()
     # H&R 种一票否决：这个面板是「一键清空转种」，删掉带 H&R 标记的种子会被站点记一次 H&R。
     # 列表页用的 svc._hit_and_run_keys() 内部吞异常返回 {}，读库失败时 H&R 种会被当成普通种
@@ -1369,6 +1424,7 @@ def brush_idle_clean():
         hr_keys = _strict_hit_and_run_keys()
     except Exception as e:  # noqa: BLE001
         logger.warning(f"手动清理空转种：读取 H&R 标记失败，为避免误删直接拒绝本次清理: {e}")
+        _close_qbs(qbs)
         return jsonify({
             "message": f"读取 H&R 标记失败（{e}），为避免误删 H&R 种，本次没有删除任何种子",
             "deleted": 0,
@@ -1376,55 +1432,64 @@ def brush_idle_clean():
         }), 503
     deleted, failed, skipped, skipped_hr = 0, [], [], []
     skipped_paused = []
-    for qb in svc._qbs:
-        matched = [h for h in hashes if h]
-        try:
-            before = {t.hash: t for t in qb.torrents}
-        except Exception:
-            before = {}
-        hit = [h for h in matched if h in before]
-        if not hit:
-            continue
-        # 保护名单优先：就算前端把它混进来也不删
-        protected = [h for h in hit if QBTorrentService._is_protected(before[h], keep)]
-        if protected:
-            skipped.extend(protected)
-            hit = [h for h in hit if h not in protected]
-        # H&R 同样一票否决：库里带 H&R 标记的种子一律跳过（前端列表也可能因为读库失败漏掉它们）
-        hr_hit = [
-            h for h in hit
-            if (str(getattr(before[h], "site", "") or ""), str(getattr(before[h], "torrent_id", "") or "")) in hr_keys
-        ]
-        if hr_hit:
-            skipped_hr.extend(hr_hit)
-            hit = [h for h in hit if h not in hr_hit]
-        # 用户手动暂停/停止的种永不由「一键清理」删：列表那侧已经滤掉，这里再兜一次，
-        # 前端混进来（页面数据过期、手输 hash）也不动它们
-        paused_hit = [
-            h for h in hit
-            if (getattr(before[h], "state", "") or "") in USER_PAUSED_STATES
-        ]
-        if paused_hit:
-            skipped_paused.extend(paused_hit)
-            hit = [h for h in hit if h not in paused_hit]
-        if not hit:
-            continue
-        try:
-            qb.reannounce(hit)
-            # delete_torrents 会反查确认，返回 False 说明种子还在，不能算删掉
-            if not qb.delete_torrents(hit):
+    unavailable = []
+    try:
+        for qb in qbs:
+            matched = [h for h in hashes if h]
+            try:
+                before = {t.hash: t for t in qb.torrents}
+            except Exception as e:  # noqa: BLE001
+                # 这台下载器的种子状态读不到：请求里属于它的 hash 既没删也没法判，
+                # 以前这里是空字典直接跳过，接口照样报「已删除 0 个」，用户以为清完了
+                before = {}
+                alias = getattr(qb, "alias", "") or getattr(qb, "qb_url", "") or ""
+                logger.warning(f"手动清理空转种时读取下载器 {alias} 失败，跳过该台: {e}")
+                unavailable.append({"alias": alias, "reason": str(e)[:160]})
+            hit = [h for h in matched if h in before]
+            if not hit:
+                continue
+            # 保护名单优先：就算前端把它混进来也不删
+            protected = [h for h in hit if QBTorrentService._is_protected(before[h], keep)]
+            if protected:
+                skipped.extend(protected)
+                hit = [h for h in hit if h not in protected]
+            # H&R 同样一票否决：库里带 H&R 标记的种子一律跳过（前端列表也可能因为读库失败漏掉它们）
+            hr_hit = [
+                h for h in hit
+                if (str(getattr(before[h], "site", "") or ""), str(getattr(before[h], "torrent_id", "") or "")) in hr_keys
+            ]
+            if hr_hit:
+                skipped_hr.extend(hr_hit)
+                hit = [h for h in hit if h not in hr_hit]
+            # 用户手动暂停/停止的种永不由「一键清理」删：列表那侧已经滤掉，这里再兜一次，
+            # 前端混进来（页面数据过期、手输 hash）也不动它们
+            paused_hit = [
+                h for h in hit
+                if (getattr(before[h], "state", "") or "") in USER_PAUSED_STATES
+            ]
+            if paused_hit:
+                skipped_paused.extend(paused_hit)
+                hit = [h for h in hit if h not in paused_hit]
+            if not hit:
+                continue
+            try:
+                qb.reannounce(hit)
+                # delete_torrents 会反查确认，返回 False 说明种子还在，不能算删掉
+                if not qb.delete_torrents(hit):
+                    failed.extend(hit)
+                    continue
+            except Exception as e:
+                logger.exception(f"手动清理空转种失败: {e}")
                 failed.extend(hit)
                 continue
-        except Exception as e:
-            logger.exception(f"手动清理空转种失败: {e}")
-            failed.extend(hit)
-            continue
-        # 删除已经成功了，后面的记账必须单独兜住：写在同一个 try 里的话，
-        # 记录删种日志时抛个异常（字段为空做除法之类）就会被当成「没删掉」，
-        # 页面上报「N 个没删掉（qB 里还在）」，其实种子早就没了
-        deleted += len(hit)
-        logger.info(f"手动清理空转种 {len(hit)} 个: {hit}")
-        _record_idle_deletions(svc, before, hit)
+            # 删除已经成功了，后面的记账必须单独兜住：写在同一个 try 里的话，
+            # 记录删种日志时抛个异常（字段为空做除法之类）就会被当成「没删掉」，
+            # 页面上报「N 个没删掉（qB 里还在）」，其实种子早就没了
+            deleted += len(hit)
+            logger.info(f"手动清理空转种 {len(hit)} 个: {hit}")
+            _record_idle_deletions(svc, before, hit)
+    finally:
+        _close_qbs(qbs)
 
     out = {"deleted": deleted, "failed": failed}
     msg = f"已删除 {deleted} 个空转种"
@@ -1439,6 +1504,10 @@ def brush_idle_clean():
     if skipped_paused:
         out["skipped_paused"] = skipped_paused
         msg += f"，{len(skipped_paused)} 个是你手动暂停/停止的已跳过"
+    if unavailable:
+        # 有下载器读不到：列表/删除都不完整，必须说出来，别让「已删除 0 个」看着像都清干净了
+        out["unavailable"] = unavailable
+        msg += f"，{len(unavailable)} 台下载器读取失败，那台上的种子本次没有处理"
     out["message"] = msg
     return jsonify(out)
 
