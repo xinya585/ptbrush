@@ -3814,7 +3814,6 @@ class QBTorrentService():
                 continue
 
             checked += 1
-            _TRACKER_CHECK_AT[key] = now
 
             # 必须先确认「全部真实 tracker 都报错」才允许进入站点核对：
             # 只要还有 tracker 正常/未联系/禁用/状态不明，就保留种子，避免跨站辅种误删。
@@ -3836,6 +3835,12 @@ class QBTorrentService():
                 time.sleep(2)
                 continue
 
+            # 到这里才写 6 小时冷却：上面两道（tracker 是否全部报错、域名是否对得上映射站）
+            # 都是纯内存判断、没打站点，下一轮结果可能就变了。以前在它们之前就写冷却，
+            # 某颗种先因「还有 tracker 正常」被保留、一小时后那台 tracker 也报错，
+            # 却要等满 6 小时才轮到核对，站点早删掉的种子白占半天下载位和磁盘。
+            # 与「删失败不占冷却、下一轮就该再试」的口径保持一致。
+            _TRACKER_CHECK_AT[key] = now
             state: Optional[str] = "missing" if missing_by_tracker else None
             fetcher = None
             if not missing_by_tracker:
@@ -3958,7 +3963,9 @@ class QBTorrentService():
         except Exception as e:  # noqa: BLE001
             logger.debug(f"读加种流水失败，本轮按「无保护」处理: {e}")
         victims = []
-        for r in SeedMeta.select():
+        # 只取 id 和 hash：整行实例化要把每颗种子的 name/site/torrent_id/free_end_time
+        # 都读出来，表一大（生产上失效行占一半）就是纯浪费，这里只做一次集合比对。
+        for r in SeedMeta.select(SeedMeta.id, SeedMeta.hash):
             h = hash_key(r.hash)
             if not h or h in alive or h in fresh:
                 continue
