@@ -433,6 +433,12 @@ class MTeamSpider(BaseSiteSpider):
         except Exception:
             logger.error(f"mt genDlToken 返回非 JSON：{self._brief(response.text)}")
             return None
+        # 网关/劫持把响应改写成顶层数组或纯字符串时，`payload.get` 会 AttributeError，
+        # 一路冒到加种循环里只会记成「处理种子异常」（还带个 'list' object has no attribute 'get'），
+        # 看不出是站点响应坏了。和同文件 _search_once 一样，先确认是对象再取字段。
+        if not isinstance(payload, dict):
+            logger.error(f"mt genDlToken 返回的不是 JSON 对象：{self._brief(response.text)}")
+            return None
         code = payload.get("code")
         if code not in (0, "0", None):
             logger.error(
@@ -476,6 +482,11 @@ class MTeamSpider(BaseSiteSpider):
             payload = json.loads(resp.text or "")
         except Exception:  # noqa: BLE001
             logger.info(f"[{self.site_name}] 核对种子 {tid} 时详情接口返回非 JSON（不作结论）")
+            return None
+        # 同 parse_torrent_link：不是 JSON 对象（顶层数组/字符串）就别往里取字段，
+        # 否则 AttributeError 会让「Tracker 报错 → 核对」整条判成失败而不是「判断不了」。
+        if not isinstance(payload, dict):
+            logger.info(f"[{self.site_name}] 核对种子 {tid} 时详情接口返回的不是 JSON 对象（不作结论）")
             return None
         if payload.get("code") in (0, "0"):
             # code=0 但 data 为空说明接口行为变了，别据此下结论
