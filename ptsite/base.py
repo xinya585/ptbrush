@@ -13,6 +13,7 @@
 """
 import re
 from abc import ABC, abstractmethod
+from datetime import datetime
 from http.cookies import SimpleCookie
 from time import sleep
 from typing import Any, Dict, Generator, Iterable, Optional
@@ -109,6 +110,43 @@ def build_cookie_jar(cookie: str) -> RequestsCookieJar:
 
 def strip_tags(html: str) -> str:
     return _SPACE_RE.sub(" ", _TAG_RE.sub(" ", html or "")).strip()
+
+
+# ISO8601 里的小数秒（位数不定：3 / 5 / 6 / 7 位都有）与「不带冒号」的时区偏移
+_ISO_FRAC_RE = re.compile(r"\.(\d{1,9})(?=(?:[+-]\d{2}:?\d{2})?[Zz]?$)")
+_ISO_OFFSET_BARE_RE = re.compile(r"([+-]\d{2})(\d{2})$")
+
+
+def pad_iso_fraction(text: str) -> str:
+    """把 ISO 时间里的小数秒统一补/截成 6 位（Python 3.10 的 fromisoformat 只认 3/6 位）。"""
+    return _ISO_FRAC_RE.sub(lambda m: "." + m.group(1)[:6].ljust(6, "0"), text or "", count=1)
+
+
+def parse_iso_datetime(value: Any) -> Optional[datetime]:
+    """ISO8601 时间串 → 本地 naive datetime；解析不了返回 None（绝不回落到 now()）。
+
+    Python 3.10 的 `fromisoformat` 只认 3 位或 6 位小数秒、只认带冒号的偏移，
+    而站点会给出 `2026-11-29T03:09:28.97746Z`（5 位）、`…+0800`（无冒号）这类写法：
+    以前两个适配器都用「按位置硬切 text[:26] + text[27:]」硬掰，只对 7 位小数成立，
+    5 位小数被切成 `…28.97746+0:00` 这种坏串 —— 发布时间解析失败 → pub_time=None →
+    「发布时间范围」把整站种子判成「缺少发布时间」，抓种看着成功却一条候选都没有。
+    这里统一把小数秒补成 6 位、偏移补上冒号，再交给 fromisoformat。
+    """
+    text = str(value or "").strip()
+    if not text:
+        return None
+    text = text.replace("Z", "+00:00")
+    text = _ISO_OFFSET_BARE_RE.sub(r"\1:\2", text)
+    for candidate in (text, pad_iso_fraction(text)):
+        try:
+            dt = datetime.fromisoformat(candidate)
+        except ValueError:
+            continue
+        # 统一成本地 naive：和 datetime.now() 比较时不会因为带时区抛 TypeError
+        if dt.tzinfo is not None:
+            dt = dt.astimezone().replace(tzinfo=None)
+        return dt
+    return None
 
 
 class _SafeFormat(dict):

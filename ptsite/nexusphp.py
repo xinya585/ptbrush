@@ -27,7 +27,7 @@ from xml.etree import ElementTree as ET
 from loguru import logger
 
 from model import Torrent
-from ptsite.base import BaseSiteSpider, _SafeFormat, human_size, opt_number, strip_tags, to_int
+from ptsite.base import BaseSiteSpider, _SafeFormat, human_size, opt_number, parse_iso_datetime, strip_tags, to_int
 
 TR_OPEN_RE = re.compile(r"<tr\b[^>]*>", re.I)
 # 必须排除 userdetails.php?id=xxx（页头"欢迎回来"里的用户链接），它的尾巴
@@ -634,26 +634,22 @@ class NexusPhpSpider(BaseSiteSpider):
             dt = parsedate_to_datetime(raw)
         except Exception:  # noqa: BLE001
             dt = None
-        if dt is None:
-            text = raw.replace("Z", "+00:00")
-            for candidate in (text, text[:26] + text[27:] if len(text) > 26 else text):
-                try:
-                    dt = datetime.fromisoformat(candidate)
-                    break
-                except ValueError:
-                    dt = None
-        if dt is None:
-            for fmt in ("%Y-%m-%d %H:%M:%S", "%Y-%m-%d %H:%M"):
-                try:
-                    dt = datetime.strptime(raw[:19], fmt)
-                    break
-                except ValueError:
-                    dt = None
-        if dt is None:
-            return None
-        if dt.tzinfo is not None:
-            dt = dt.astimezone().replace(tzinfo=None)
-        return dt
+        if dt is not None:
+            if dt.tzinfo is not None:
+                dt = dt.astimezone().replace(tzinfo=None)
+            return dt
+        # 非 RFC822 的 ISO8601（小数秒位数不定 / 偏移不带冒号）：交给 base 统一补位。
+        # 以前这里按位置硬切 text[:26]+text[27:]，只对 7 位小数成立，5 位会被切成坏串，
+        # 发布时间解析不出来 → 整站被「发布时间范围」判「缺少发布时间」。
+        dt = parse_iso_datetime(raw)
+        if dt is not None:
+            return dt
+        for fmt in ("%Y-%m-%d %H:%M:%S", "%Y-%m-%d %H:%M"):
+            try:
+                return datetime.strptime(raw[:19], fmt)
+            except ValueError:
+                continue
+        return None
 
     @classmethod
     def _usable_rss_enclosure(cls, url: str) -> bool:

@@ -17,7 +17,7 @@ from xml.etree import ElementTree as ET
 from loguru import logger
 
 from model import Torrent
-from ptsite.base import BaseSiteSpider, _SafeFormat, opt_number, strip_tags
+from ptsite.base import BaseSiteSpider, _SafeFormat, opt_number, parse_iso_datetime, strip_tags
 
 # 前面必须不是「单词字符」：`?coverid=123` / `posterid=5` 这类参数里也含 `id=`，
 # 不加边界会被当成种子 id（实测会拿封面图的 id 当种子 id，并把它当下载地址去加种）。
@@ -366,26 +366,21 @@ class RssSpider(BaseSiteSpider):
             dt = parsedate_to_datetime(raw)
         except Exception:  # noqa: BLE001
             dt = None
-        if dt is None:
-            text = raw.replace("Z", "+00:00")
-            for candidate in (text, text[:26] + text[27:] if len(text) > 26 else text):
-                try:
-                    dt = datetime.fromisoformat(candidate)
-                    break
-                except ValueError:
-                    dt = None
-        if dt is None:
-            for fmt in ("%Y-%m-%d %H:%M:%S", "%Y-%m-%d %H:%M"):
-                try:
-                    dt = datetime.strptime(raw[:19], fmt)
-                    break
-                except ValueError:
-                    dt = None
-        if dt is None:
-            return None
-        if dt.tzinfo is not None:
-            dt = dt.astimezone().replace(tzinfo=None)
-        return dt
+        if dt is not None:
+            if dt.tzinfo is not None:
+                dt = dt.astimezone().replace(tzinfo=None)
+            return dt
+        # 不是 RFC822 的写法（部分镜像/自定义源直接给 ISO8601，小数秒位数不定）：
+        # 交给 base.parse_iso_datetime 统一补位，别再按位置硬切（5 位小数会被切坏）。
+        dt = parse_iso_datetime(raw)
+        if dt is not None:
+            return dt
+        for fmt in ("%Y-%m-%d %H:%M:%S", "%Y-%m-%d %H:%M"):
+            try:
+                return datetime.strptime(raw[:19], fmt)
+            except ValueError:
+                continue
+        return None
 
     # ---------------- 下载 ---------------------------
 

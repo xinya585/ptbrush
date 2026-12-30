@@ -23,46 +23,23 @@ from loguru import logger
 
 from model import Torrent
 from ptsite import BaseSiteSpider
-from ptsite.base import human_size
+from ptsite.base import human_size, pad_iso_fraction, parse_iso_datetime
 
 # 小数秒 + 紧跟的时区（或直接到结尾）。Python 3.10 的 fromisoformat 只认 3 位或 6 位小数，
 # PeerGo 实测给的是 5 位（2026-11-29T03:09:28.97746Z），必须补齐到 6 位才解析得出来。
+# 这套补位逻辑已上提到 base.pad_iso_fraction / base.parse_iso_datetime，RSS 与 NexusPHP
+# 两个适配器同样复用，避免三处写法再次漂移（见第 205 轮）。
 _ISO_FRAC_RE = re.compile(r"\.(\d{1,9})(?=[+-]\d{2}:?\d{2}$|$)")
 
 
 def _pad_frac(text: str) -> str:
     """把小数秒统一成 6 位（不足补 0、超出截断）。"""
-    def _repl(match):
-        digits = match.group(1)
-        return "." + digits[:6].ljust(6, "0")
-
-    return _ISO_FRAC_RE.sub(_repl, text, count=1)
+    return pad_iso_fraction(text)
 
 
 def _parse_iso(value: Any) -> Optional[datetime]:
     """解析 PeerGo 的 ISO 时间（2026-11-29T03:09:28.97746Z），失败返回 None。"""
-    text = str(value or "").strip()
-    if not text:
-        return None
-    text = text.replace("Z", "+00:00")
-    try:
-        dt = datetime.fromisoformat(text)
-    except ValueError:
-        # 小数位数不是 3/6（PeerGo 给 5 位）时先规整到 6 位再试。以前这里是按位置硬切
-        # text[:26]+text[27:]，只对 7 位小数成立；5 位小数会被切成
-        # "...28.97746+0:00" 这种坏串，于是 PeerGo 每个种子的 pub_time 都变成 None，
-        # 抓种时的发布时限闸门把整站种子全判成「缺少发布时间」拒掉。
-        fixed = _pad_frac(text)
-        if fixed == text:
-            return None
-        try:
-            dt = datetime.fromisoformat(fixed)
-        except ValueError:
-            return None
-    # 统一成本地 naive 时间，后续和 datetime.now() 比较时不会带时区
-    if dt.tzinfo is not None:
-        dt = dt.astimezone().replace(tzinfo=None)
-    return dt
+    return parse_iso_datetime(value)
 
 
 class PeerGoSpider(BaseSiteSpider):
