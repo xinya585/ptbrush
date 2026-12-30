@@ -76,37 +76,66 @@ class RssSpider(BaseSiteSpider):
         # 注意：别把 "2X" 放进 free_texts —— 它属于 2X 促销而不是免费，否则 "标题带2X" 会被误判成免费
         self.free_texts = list(opts.get("free_texts") or ["免费", "限时", "Free", "FREE"])
         self.download_template = opts.get("download_template") or ""
-        self.passkey = opts.get("passkey") or self._guess_passkey()
+        # 显式填的 passkey 优先于地址里带的：老行为就是「options 里有就用它」，
+        # 这里单独存下来，供多地址配置下按源选 passkey 时保持同一优先级。
+        self._explicit_passkey = str(opts.get("passkey") or "").strip()
+        self.passkey = self._explicit_passkey or self._guess_passkey()
         self._link_cache: Dict[str, str] = {}
+        # 「id → 这条条目来自哪条 RSS 地址」。一个站配多条 rss_urls（镜像 / 分频道 /
+        # 手写 TOML）时，下载链接必须按条目自己的源拼主机，否则第二条源的种子会被拼到
+        # 第一条源的主机上（主机不对、passkey 也可能是另一套），加种必然失败。
+        self._origin_url: Dict[str, str] = {}
+        # 「RSS 地址 → 这条地址里的 passkey」：不同源可能各用各的 passkey
+        self._passkey_of: Dict[str, str] = {}
+        for _url in self.rss_urls:
+            _pk = self._passkey_in(_url)
+            if _pk:
+                self._passkey_of[_url] = _pk
 
     # ---------------- 工具 ---------------------------
 
+    @staticmethod
+    def _passkey_in(url: str) -> str:
+        """这条 RSS 地址里带的 passkey（没有就是空串）。"""
+        qs = parse_qs(urlparse(str(url or "")).query)
+        for key in ("passkey", "pass_key", "key"):
+            if qs.get(key):
+                return qs[key][0]
+        return ""
+
     def _guess_passkey(self) -> str:
         for url in getattr(self, "rss_urls", []) or []:
-            qs = parse_qs(urlparse(url).query)
-            for key in ("passkey", "pass_key", "key"):
-                if qs.get(key):
-                    return qs[key][0]
+            pk = self._passkey_in(url)
+            if pk:
+                return pk
         return ""
 
     def _resolve_download_link(self, torrent_id: str, link: str) -> str:
+        # 主机与 passkey 都按「这颗种子来自哪条 RSS」取；取不到才退回第一条地址。
+        # 以前一律用 rss_urls[0]：多地址配置下第二条源的种子会被拼到第一条源的主机上。
+        # passkey 优先级与构造函数一致：显式 options.passkey > 该源地址里的 passkey > 老口径。
+        origin = (getattr(self, "_origin_url", None) or {}).get(str(torrent_id)) or ""
+        base = urlparse(origin or self.rss_urls[0])
+        passkey = (
+            getattr(self, "_explicit_passkey", "")
+            or (getattr(self, "_passkey_of", None) or {}).get(origin)
+            or self.passkey
+        )
         if self.download_template:
-            base = urlparse(self.rss_urls[0])
             # 模板里可能写了别的占位符（{hash} 之类），也可能会被手改出半个花括号：
             # 套不上就退回后面的 passkey / details 兜底，别让这一条直接抛异常。
             try:
                 return self.download_template.format_map(_SafeFormat(
                     base_url=f"{base.scheme}://{base.netloc}",
                     id=torrent_id,
-                    passkey=self.passkey,
+                    passkey=passkey,
                 ))
             except Exception as e:  # noqa: BLE001
                 logger.warning(
                     f"[{self.site_name}] 下载模板套不上（{e}），改按 passkey / 详情页兜底: {self.download_template}"
                 )
-        if self.passkey:
-            base = urlparse(self.rss_urls[0])
-            return f"{base.scheme}://{base.netloc}/download.php?id={torrent_id}&passkey={self.passkey}"
+        if passkey:
+            return f"{base.scheme}://{base.netloc}/download.php?id={torrent_id}&passkey={passkey}"
         # 兜底：用条目里的 details 链接（部分站允许直接下载）
         return link
 
@@ -192,7 +221,7 @@ class RssSpider(BaseSiteSpider):
             emitted_here = 0
             for item in items:
                 try:
-                    torrent = self._parse_item(item, stats)
+                    torrent = self._parse_item(item, stats, origin_url=url)
                 except Exception as e:  # noqa: BLE001
                     stats["error"] += 1
                     logger.debug(f"[{self.site_name}] RSS 条目解析失败：{e}")
@@ -223,6 +252,8 @@ class RssSpider(BaseSiteSpider):
             drop = len(self._link_cache) - LINK_CACHE_LIMIT // 2
             for key in list(self._link_cache.keys())[:drop]:
                 self._link_cache.pop(key, None)
+                # 来源地址同一份上限一起裁，别让它单方面涨到几十万条
+                (getattr(self, "_origin_url", None) or {}).pop(key, None)
 
     @staticmethod
     def _usable_enclosure(url: str, enc_type: str) -> bool:
@@ -253,7 +284,8 @@ class RssSpider(BaseSiteSpider):
             return True
         return "bittorrent" in (enc_type or "").lower()
 
-    def _parse_item(self, item, stats: Optional[Dict[str, int]] = None) -> Optional[Torrent]:
+    def _parse_item(self, item, stats: Optional[Dict[str, int]] = None,
+                    origin_url: str = "") -> Optional[Torrent]:
         def _miss(reason: str):
             if stats is not None:
                 stats[reason] = stats.get(reason, 0) + 1
@@ -279,6 +311,13 @@ class RssSpider(BaseSiteSpider):
         if not m:
             return _miss("id")
         torrent_id = int(m.group(1))
+        # 先记来源：下面按来源拼下载链接（多地址配置下每一源的主机/passkey 都可能不同）。
+        # 没传来源（直接调 _parse_item 的单测、老调用方）时退回第一条地址，保持旧行为。
+        # 用 hasattr 兜一下「没走 __init__ 的实例」：老回归脚本里有直接给属性赋值的构造方式，
+        # 少这个字典就整条解析抛异常、整轮 RSS 变成「有 N 条但一条都没产出」。
+        if not hasattr(self, "_origin_url"):
+            self._origin_url = {}
+        self._origin_url[str(torrent_id)] = origin_url or (self.rss_urls[0] if self.rss_urls else "")
         if usable:
             self._cache_link(str(torrent_id), enclosure)
         elif link:
