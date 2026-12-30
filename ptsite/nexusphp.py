@@ -889,11 +889,15 @@ class NexusPhpSpider(BaseSiteSpider):
                     self._remember_link(torrent_id, enclosure)
 
                 created = self._rss_time(fields.get("pubdate", "") or fields.get("date", ""))
+                # 只有确认 <enclosure> 就是种子地址（enc_ok）才采信它的 length：
+                # 封面图 / 详情页跳转的 enclosure 也带 length，那是图片字节数（几十 KB），
+                # 当成体积会让整站条目被判「太小」或「体积缺失」，而且配额计算全是假数。
                 size = 0
-                try:
-                    size = int(fields.get("enclosure_length") or 0)
-                except ValueError:
-                    size = 0
+                if enc_ok:
+                    try:
+                        size = int(fields.get("enclosure_length") or 0)
+                    except ValueError:
+                        size = 0
                 promotion = self._promotion_of(title, title)
                 seeders = leechers = 0
                 free_end: Optional[datetime] = None
@@ -905,7 +909,9 @@ class NexusPhpSpider(BaseSiteSpider):
                     if status:
                         checked += 1
                         promotion = status.get("promotion") or promotion
-                        size = size or int(status.get("size") or 0)
+                        # 详情页是这颗种的权威信息：真读出了体积就以它为准，
+                        # RSS 的 enclosure length 只在详情页没给出时兜底。
+                        size = int(status.get("size") or 0) or size
                         seeders = int(status.get("seeders") or 0)
                         leechers = int(status.get("leechers") or 0)
                         hit_and_run = bool(status.get("hit_and_run"))

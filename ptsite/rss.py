@@ -162,9 +162,16 @@ class RssSpider(BaseSiteSpider):
         for child in item:
             tag = child.tag.split("}")[-1].lower()
             if tag == "enclosure":
-                length = (child.attrib.get("length") or "").replace(",", "").strip()
-                if length.isdigit() and int(length) > 0:
-                    return int(length)
+                # 封面图 / 详情页跳转的 <enclosure> 同样带 length，但那是图片字节数（几十 KB）。
+                # 以前无条件采信：整站条目都被当成「几十 KB 的小种」，被体积下限一刀切掉，
+                # 或者拿着假体积去算站点配额。不可用时跳过，继续看 <size>/<contentLength>。
+                if self._usable_enclosure(
+                    child.attrib.get("url", "") or "",
+                    child.attrib.get("type", "") or "",
+                ):
+                    length = (child.attrib.get("length") or "").replace(",", "").strip()
+                    if length.isdigit() and int(length) > 0:
+                        return int(length)
             if tag in ("size", "contentlength", "length"):
                 length = (child.text or "").strip()
                 plain = length.replace(",", "")
