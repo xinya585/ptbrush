@@ -185,13 +185,22 @@ def refresh_brush_sites():
 
 
 def _refresh_brush_sites():
-    """只刷参与刷流的站点（外加 qB 里还挂着刷流种的站），避免 14 站全量刷新太频繁。"""
+    """只刷参与刷流的站点（外加 qB 里还挂着刷流种的站），避免 14 站全量刷新太频繁。
+
+    「参与刷流」按全局口径：`target_none` → 一个都不刷；`target_sites` 有值 → 只刷这些；
+    **空名单 = 全部站点参与**（和 `filter_target_sites` / 每日汇总的站点范围同一语义）。
+    以前这里把空名单当成「一个都不参与」直接 return，默认玩法（不勾站点 = 全站刷流）下
+    只要是 qB 里当前没有带刷流分类的种子，这个 5 分钟任务就彻底不刷新——仪表盘「站点」
+    卡片的当日上传/做种数一直是旧值，每日汇总的当日上传也就没有可用快照，报成「未知」。
+    """
     from config.config import PTBrushConfig, normalize_target_sites, site_key
 
     cfg = PTBrushConfig()
     sites = list(cfg.sites or [])
+    brush_cfg = cfg.brush
+    target_none = bool(getattr(brush_cfg, "target_none", False))
     only: list = []
-    for key in normalize_target_sites(list(getattr(cfg.brush, "target_sites", None) or []), sites):
+    for key in normalize_target_sites(list(getattr(brush_cfg, "target_sites", None) or []), sites):
         only.append(str(key))
     try:
         qb_sites = QBTorrentService().brush_site_names()
@@ -203,9 +212,16 @@ def _refresh_brush_sites():
                         only.append(key)
     except Exception as e:  # noqa: BLE001
         logger.warning(f"取 qB 里的刷流站点失败（不影响刷新）: {e}")
-    if not only:
+    if only:
+        SiteDataService().refresh(only=only)
         return
-    SiteDataService().refresh(only=only)
+    if target_none:
+        # 用户明确「一个站点都不参与刷流」，且 qB 里也没有挂着的刷流种：这一轮不刷新
+        logger.debug("刷流站点刷新跳过：没有参与刷流的站点")
+        return
+    # 名单为空（或名单一条都对不上）= 全部已启用站点参与刷流：走 refresh() 的默认口径
+    logger.debug("刷流站点刷新：参与名单为空，按「全部已启用站点」刷新")
+    SiteDataService().refresh()
 
 
 # 定期更新 pre-dessert-sites 站点配置库：同步站点图标 + 对比适配规则变化
