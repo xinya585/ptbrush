@@ -35,6 +35,9 @@ NAMES_URL = "https://savept.icu/"
 DATA_DIR = data_dir()
 CACHE_FILE = DATA_DIR / "ptnames_cache.json"
 CACHE_TTL = 24 * 3600
+# 拉取失败后的重试间隔：站点名表拉不到时别按 24 小时算，否则 savept.icu 一改版就是
+# 「第一次失败 → 缓存被续期 → 一天内不再试」，进程内还会再压一天，站点名一错就是一两天。
+RETRY_TTL = 30 * 60
 
 _ANCHOR_RE = re.compile(r'<a\s+href="(https?://[^"]+)"(.*?)</a>', re.S)
 _TITLE_RE = re.compile(r'<div class="card-title">\s*(.*?)\s*</div>', re.S)
@@ -111,6 +114,13 @@ def load_names(force: bool = False, timeout: int = 15) -> Dict[str, Any]:
     if cache and not force and time.time() - float(cache.get("fetched_at") or 0) < CACHE_TTL:
         return cache
 
+    prev_at = 0.0
+    if cache:
+        try:
+            prev_at = float(cache.get("fetched_at") or 0)
+        except (TypeError, ValueError):
+            prev_at = 0.0
+
     result: Dict[str, Any] = {"fetched_at": time.time(), "names": {}, "error": ""}
     try:
         resp = requests.get(
@@ -128,6 +138,9 @@ def load_names(force: bool = False, timeout: int = 15) -> Dict[str, Any]:
         if cache and cache.get("names"):
             result["names"] = cache["names"]
             result["error"] = f"拉取失败（用缓存）：{e}"
+            # 拉失败不能把缓存「续期」：昨天拉到的表原样搬回，时间戳必须退回旧值，
+            # 否则这次失败就等于给旧表又续了 24 小时，之后一整天都拿不到新站名。
+            result["fetched_at"] = prev_at
         else:
             result["names"] = {}
             result["error"] = f"拉取失败：{e}"
@@ -149,7 +162,10 @@ def get_names(force: bool = False) -> Dict[str, Any]:
     """
     global _NAMES, _NAMES_AT
     now = time.time()
-    if _NAMES is None or force or (now - _NAMES_AT) >= CACHE_TTL:
+    # 上一轮是失败兜底（用的是旧缓存）时按 RETRY_TTL 重试，别跟着成功的那套 24 小时走：
+    # 进程内这一层以前不看结果，一次失败就把旧表按住一整天，站点名/建站名跟着一起旧。
+    ttl = RETRY_TTL if (_NAMES and _NAMES.get("error")) else CACHE_TTL
+    if _NAMES is None or force or (now - _NAMES_AT) >= ttl:
         _NAMES = load_names(force=force)
         _NAMES_AT = now
     return _NAMES
