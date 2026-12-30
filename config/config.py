@@ -1401,6 +1401,87 @@ class ProxyConfig(BaseModel):
     password: str = ""
 
 
+class _LenientTomlSource(TomlConfigSettingsSource):
+    """读盘专用：站点级 options.promotions 认不出时丢掉这一项，而不是让整份配置加载失败。
+
+    SiteModel 的校验器对「站点写了 promotions、但一个合法值都认不出」是抛 ValueError 的，
+    这在**写入口**（validate_config_dict / 站点编辑接口）是对的：用户提交非法值要拿到 400
+    和可选值提示。但同一个校验器也跑在**读盘**路径上：手改 config.toml 写了
+    `promotions = "免费种"` 这类错字，PTBrushConfig() 直接抛 ValidationError，
+    于是每个接口、每个定时任务都读不出配置——界面打不开，也就没有地方能把这个错字改回来。
+
+    这里只处理读盘：认不出的促销项删掉（语义等同「没填」→ 跟随全局刷流配置），
+    记一条告警说明是哪个站、写的什么。空值（None / 空串 / 空列表）不归这里管，
+    它是「没填」的合法写法（跟随全局由 TorrentFetch 注入）。
+    """
+
+    _warned: set = set()
+
+    def __call__(self) -> Dict[str, Any]:
+        data = super().__call__()
+        if not isinstance(data, dict):
+            return data
+        self._fix_brush_promotions(data)
+        self._fix_site_promotions(data)
+        return data
+
+    def _fix_brush_promotions(self, data: Dict[str, Any]) -> None:
+        """全局 [brush].promotions 认不出时回落出厂默认（free / free_2x），而不是让配置加载失败。
+
+        出厂默认是「只挑免费种」，是这里最保守的选择：宁可少刷，也不会因为一个错字
+        去下非免费种烧下载量。写入口（validate_config_dict）仍严格报错，界面能拿到提示。
+        """
+        brush = data.get("brush")
+        if not isinstance(brush, dict) or "promotions" not in brush:
+            return
+        raw = brush.get("promotions")
+        if normalize_promotions(raw):
+            return
+        brush["promotions"] = ["free", "free_2x"]
+        key = ("[brush]", repr(raw)[:80])
+        if key not in self._warned:
+            self._warned.add(key)
+            logger.warning(
+                f"[brush] promotions = {raw!r} 认不出任何促销类型，已按出厂默认 "
+                f"free / free_2x 处理（可用值：{'、'.join(sorted(VALID_PROMOTIONS))}）；"
+                f"config.toml 未改动"
+            )
+
+    def _fix_site_promotions(self, data: Dict[str, Any]) -> None:
+        self._fix_sites(data.get("sites"))
+
+    def _fix_sites(self, sites) -> None:
+        if not isinstance(sites, list):
+            return
+        for idx, site in enumerate(sites):
+            if not isinstance(site, dict):
+                continue
+            options = site.get("options")
+            if not isinstance(options, dict) or "promotions" not in options:
+                continue
+            raw = options.get("promotions")
+            if raw is None:
+                continue  # "没填"，交给下面的注入逻辑
+            if isinstance(raw, str) and not raw.strip():
+                continue  # 空串同样是没填
+            if isinstance(raw, (list, tuple, set)) and not any(
+                str(x).strip() for x in raw if x is not None
+            ):
+                continue  # 空列表 / 全是空白的列表同样是没填
+            if normalize_promotions(raw):
+                continue  # 认得出，交给 SiteModel 归一
+            options.pop("promotions", None)
+            site_name = str(site.get("name") or f"第 {idx + 1} 个站点")
+            key = (site_name, repr(raw)[:80])
+            if key not in self._warned:
+                self._warned.add(key)
+                logger.warning(
+                    f"站点 {site_name} 的 options.promotions = {raw!r} 认不出任何促销类型，"
+                    f"已忽略该项、按跟随全局刷流配置处理（可用值："
+                    f"{'、'.join(sorted(VALID_PROMOTIONS))}）；config.toml 未改动"
+                )
+
+
 class PTBrushConfig(BaseSettings):
     # 多下载器：[[downloaders]] 数组，每项带 alias 别名；站点按别名绑定
     downloaders: Optional[List[QBConfig]] = []
@@ -1430,7 +1511,7 @@ class PTBrushConfig(BaseSettings):
         dotenv_settings: PydanticBaseSettingsSource,
         file_secret_settings: PydanticBaseSettingsSource,
     ) -> Tuple[PydanticBaseSettingsSource, ...]:
-        return (TomlConfigSettingsSource(settings_cls, toml_file=str(CONFIG_FILE_PATH)),)
+        return (_LenientTomlSource(settings_cls, toml_file=str(CONFIG_FILE_PATH)),)
 
     @classmethod
     def init_config(cls):
