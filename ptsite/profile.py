@@ -117,6 +117,28 @@ _RE_USER_CLASS = re.compile(
 )
 # 海豚这类只写 "xinya585 Member"（无链接）
 _RE_USER_MEMBER = re.compile(r"\s([A-Za-z0-9_.\-@]{2,24})\s+Member\b")
+# 真正的用户等级写在用户名链接的 class 里：class='ExtremeUser_Name'、'NexusMaster_Name'、
+# "UserClass_Name Elite_Name"、'Administrator_Name'（NexusPHP 站点都是这套写法）。
+_RE_CLASS_LEVEL = re.compile(r"class\s*=\s*['\"]([^'\"]{0,120}?_Name)['\"]", re.I)
+# 观众这类新模板把等级塞进头像的 data-uploader-badge="(教父)Nexus Master"
+_RE_BADGE_LEVEL = re.compile(r"data-uploader-badge\s*=\s*[\"']([^\"']{1,60})[\"']", re.I)
+# NexusPHP 等级 class 里常见的一层套壳，本身不是等级名
+_LEVEL_CLASS_NOISE = {"userclass", "username"}
+# 站点等级词表（NexusPHP / Gazelle 都用这套名字，中文站另有中文类名）。
+# 只把「拆出来至少有一个词命中」的 class 当等级：观众的用户名链接挂的是
+# class='Rainbow_Name'（彩虹头像环样式），它的等级只写在 data-uploader-badge 里。
+_LEVEL_WORDS = {
+    "nexusmaster": "Nexus Master",
+    "extrememaster": "Extreme Master",
+    "elitemaster": "Elite Master",
+    "powermaster": "Power Master",
+    "ultimatemaster": "Ultimate Master",
+}
+_LEVEL_KEYWORDS = {
+    "user", "power", "elite", "crazy", "insane", "veteran", "extreme", "ultimate",
+    "seeder", "retiree", "vip", "master", "nexus", "moderator", "administrator",
+    "admin", "staff", "uploader", "donor", "legend", "member", "guru",
+}
 _RE_LEVEL = re.compile(
     r"(?i:等级|Level|用户等级)[^0-9A-Za-z]{0,6}"
     r"([0-9A-Za-z][0-9A-Za-z.]*(?:\s+[A-Z][0-9A-Za-z.]*){0,3})"
@@ -129,17 +151,21 @@ def _looks_like_level(value: str) -> bool:
     海豚 index.php 顶上挂着一条公告：``the first time the site has launched the VIP
     level system.``，旧正则把后面的 ``system.`` 当成了用户等级，站点卡片上于是显示
     「等级：system.」——纯英文小写单词加句号，一眼就能看出是句子碎片。
-    真实等级都是站点定义的名字（User / Power User / Elite / VIP / 管理员…），
-    不会是一个纯小写英文单词，所以按这条排除。
+    真实等级都是站点定义的名字（User / Power User / Elite / VIP / Lv.1 / 管理员…），
+    不会是一个纯小写英文单词，也不会是纯数字（公告里的「2025-02-05」「按等级可建
+    1–6 条」「可订阅 100–500 部」都是纯数字碎片），所以按这几条排除。
     """
     text = (value or "").strip()
     if not text or len(text) > 32:
         return False
-    # 句子里被抓出来的碎片一定带句号（"system. If"、"level system."），
-    # 真实等级名（User / Power User / Elite / VIP / 管理员）不会带句点。
-    if "." in text:
+    # 句子里被抓出来的碎片一定带句号：结尾的「system.」、句中带空格的「system. If」。
+    # 等级名本身也可能带点（「Lv.1」「Lv.2」），所以只排这两种句子形状。
+    if text.endswith(".") or re.search(r"\.\s", text):
         return False
     if re.fullmatch(r"[a-z]+", text):
+        return False
+    # 纯数字（年份、条数、配额）不是等级
+    if re.fullmatch(r"[0-9,]+", text):
         return False
     return True
 
@@ -176,6 +202,68 @@ def _first(patterns, text: str) -> str:
         m = re.search(p, text, re.I)
         if m:
             return _clean(m.group(1))
+    return ""
+
+
+def _class_token_to_level(token: str) -> str:
+    """把 class 里的等级标记还原成人能读的等级名。
+
+    ``ExtremeUser`` → ``Extreme User``、``NexusMaster`` → ``Nexus Master``、
+    ``Administrator`` → ``Administrator``、``VIP`` → ``VIP``；中文类名（憨憨的
+    ``憨状可掬_Name``）原样返回。常见组合词查表，剩下的按大写字母切开。
+    """
+    token = str(token or "").strip()
+    if not token:
+        return ""
+    if "-" in token or "_" in token:
+        # 布局类名（torrent-uploader-wrap / site-userbar）不是等级，别拼成人话
+        return ""
+    known = _LEVEL_WORDS.get(token.lower())
+    if known:
+        return known
+    if not token.isascii():
+        # 中文站自定义等级（憨憨的「憨状可掬」之类）没有可切的词界，原样用
+        return token
+    parts = re.findall(r"[A-Z]+(?=[A-Z][a-z])|[A-Z]?[a-z]+|[A-Z]+|\d+", token)
+    if not parts:
+        return ""
+    # 至少有一个词是等级词才算等级：Rainbow / Torrent / Default 这类样式名一律不算
+    if not any(p.lower() in _LEVEL_KEYWORDS for p in parts):
+        return ""
+    return " ".join(parts)
+
+
+def _level_from_markup(html: str) -> str:
+    """从页面结构里取真实等级：先看用户名 class，再看新模板的 badge 属性。
+
+    为什么不能只看正文里的「等级：xxx」：站点首页的公告/新闻里满是「等级」字样
+    （「邀请等级下调至 Power User」「自定义规则按等级可建 1–6 条」「截止时间为
+    2025-02-05」），正文正则抓到的是公告句子里的碎片，站点卡片上就显示成
+    「2025」/「AI」/「RSS」/「Ban」。用户名旁边的 class 才是站点自己标账号等级的
+    地方，稳定且唯一。
+    """
+    best = ""
+    for attr in _RE_CLASS_LEVEL.findall(html):
+        for raw in str(attr).split():
+            # 只认真正以 _Name 结尾的那一段：观众的头像容器是
+            # class="torrent-uploader-wrap site-userbar__name"，整串以 _name 结尾，
+            # 但前一段 torrent-uploader-wrap 是布局类名，不是等级。
+            if not raw.lower().endswith("_name"):
+                continue
+            token = raw[:-5]
+            if not token or token.lower() in _LEVEL_CLASS_NOISE:
+                continue
+            # 转换不出人话（布局类名）就继续找下一个，别把结果占住导致 badge 被跳过
+            name = _class_token_to_level(token)
+            if name and not best:
+                best = name
+    if best:
+        return best
+    m = _RE_BADGE_LEVEL.search(html)
+    if m:
+        # "(教父)Nexus Master" → 去掉括号里的中文别名，只留站点定义的等级
+        text = re.sub(r"^\s*[（(][^）)]{0,20}[）)]\s*", "", m.group(1)).strip()
+        return _clean(text)
     return ""
 
 
@@ -231,13 +319,14 @@ def _parse_profile_html(html: str) -> Dict:
             user = m.group(1)
     out["username"] = user
 
-    # 公告里的句子（"the VIP level system."）不算等级，见 _looks_like_level。
-    # 一条条试：公告里带 level 的句子常排在真实等级前面，只取第一个命中会把它当等级。
-    out["user_level"] = ""
-    for level in _RE_LEVEL.finditer(txt):
-        if _looks_like_level(level.group(1)):
-            out["user_level"] = _clean(level.group(1))
-            break
+    # 站点自己标的等级（用户名 class / badge）优先；只有页面里没有这套结构时，
+    # 才退回正文里的「等级：xxx」——那条路容易被公告句子带偏，见 _level_from_markup。
+    out["user_level"] = _level_from_markup(html)
+    if not out["user_level"]:
+        for level in _RE_LEVEL.finditer(txt):
+            if _looks_like_level(level.group(1)):
+                out["user_level"] = _clean(level.group(1))
+                break
 
     for key in ("seeding", "leeching"):
         digits = re.sub(r"[^\d]", "", str(out[key]))
