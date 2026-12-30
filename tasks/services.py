@@ -475,8 +475,8 @@ def _rss_round_file() -> Path:
 
 
 # RSS 轮次滚动窗口：上一轮条目在这么多分钟内继续留在白名单里。
-# 太短没意义（一轮抓取间隔就有 10 分钟上下），太长就会轮到几小时前的旧种。
-RSS_ROUND_KEEP_MINUTES = 30
+# 站点轮转抓取一般 10 分钟一轮、多站轮完一圈要半小时以上，窗口取 90 分钟正好覆盖同一站连续 2~3 轮；再长就会轮到几小时前的旧种。
+RSS_ROUND_KEEP_MINUTES = 90
 # 白名单条数上限：站点每轮 20~50 条，留出连续几轮的余量即可，避免文件无限膨胀。
 RSS_ROUND_MAX_IDS = 200
 _RSS_ROUND_LOCK = threading.Lock()
