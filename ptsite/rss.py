@@ -19,7 +19,15 @@ from loguru import logger
 from model import Torrent
 from ptsite.base import BaseSiteSpider, opt_number, strip_tags
 
-ID_RE = re.compile(r"(?:id|torrent_id|tid)=(\d+)", re.I)
+# 前面必须不是「单词字符」：`?coverid=123` / `posterid=5` 这类参数里也含 `id=`，
+# 不加边界会被当成种子 id（实测会拿封面图的 id 当种子 id，并把它当下载地址去加种）。
+ID_RE = re.compile(r"(?<![\w])(?:id|torrent_id|tid)=(\d+)", re.I)
+# 图片类 enclosure 的判据：type 声明 image/*，或路径以图片后缀结尾。
+# 有些站的 <enclosure> 放的是封面图，以前只看「地址里带 id=」就当成种子下载地址。
+IMAGE_TYPE_RE = re.compile(r"^image/", re.I)
+IMAGE_EXT_RE = re.compile(r"\.(?:jpe?g|png|webp|gif|bmp|avif)$", re.I)
+# 图片类接口的路径（`img.php?id=1`、`poster.php?id=1`）：带 id 参数也不算种子地址
+IMAGE_PATH_RE = re.compile(r"/(?:img|image|images|cover|covers|poster|posters|pic|pics?)\b", re.I)
 # 「id → 下载地址」缓存的上限：每轮每站整页 ~50 条，长年累月会一直涨。
 # 超过就丢掉最早的一半，保证内存有天花板，同时最近用到的全留着。
 LINK_CACHE_LIMIT = 20000
@@ -217,11 +225,22 @@ class RssSpider(BaseSiteSpider):
         有 enclosure 就拿它当下载地址缓存，而 id 又是从 <link> 里解出来的——加种时拿一张
         图片的 URL 去下载，必然失败，还会把该站推进失败退避。判据放宽一点：地址里带
         id（下载页）、以 .torrent 结尾、或 type 声明 Bittorrent 都算；其它一律不信。
+
+        但「带 id」不能光看字符串：封面图的地址常写成 `cover.jpg?coverid=123`，里面也有
+        `id=`。所以 type 声明 image/* 或路径以图片后缀结尾的，一律不算种子地址。
         """
         if not url:
             return False
+        if IMAGE_TYPE_RE.search(enc_type or ""):
+            return False
         low = url.lower()
+        path = low.split("?", 1)[0]
+        if IMAGE_EXT_RE.search(path):
+            return False
         if ID_RE.search(url):
+            # 图片接口常把参数写成 img.php?id=…，路径里带 img/image/cover/poster 的一律不信
+            if IMAGE_PATH_RE.search(path):
+                return False
             return True
         if low.split("?", 1)[0].endswith(".torrent"):
             return True
@@ -242,12 +261,18 @@ class RssSpider(BaseSiteSpider):
                 enclosure = child.attrib.get("url", "")
                 enc_type = child.attrib.get("type", "") or ""
                 break
-        target = enclosure or link
-        m = ID_RE.search(target or "") or ID_RE.search(link or "")
+        usable = self._usable_enclosure(enclosure, enc_type)
+        # id 的取值顺序要跟着「哪个地址才是种子地址」走：
+        # enclosure 不可用（封面图/详情跳转）时必须先看 <link>，否则会拿封面图上的参数
+        # 当种子 id —— 站上根本没有这个 id，下载地址还是那张图，加种必然失败。
+        if usable:
+            m = ID_RE.search(enclosure or "") or ID_RE.search(link or "")
+        else:
+            m = ID_RE.search(link or "") or ID_RE.search(enclosure or "")
         if not m:
             return _miss("id")
         torrent_id = int(m.group(1))
-        if self._usable_enclosure(enclosure, enc_type):
+        if usable:
             self._cache_link(str(torrent_id), enclosure)
         elif link:
             # 没有可用的 <enclosure>、只有 <link> 的源：把「加种时真正会用的地址」提前算好缓存下来。

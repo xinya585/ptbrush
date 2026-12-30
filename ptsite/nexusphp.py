@@ -647,6 +647,29 @@ class NexusPhpSpider(BaseSiteSpider):
             dt = dt.astimezone().replace(tzinfo=None)
         return dt
 
+    @classmethod
+    def _usable_rss_enclosure(cls, url: str) -> bool:
+        """RSS 的 <enclosure> 是不是种子下载地址（而不是封面图 / 详情页跳转）。
+
+        以前只要 enclosure 非空就「拿它当下载直链 + 从它里面抠种子 id」：
+        封面图地址常写成 `cover.jpg?coverid=9` 甚至 `img.php?id=9`，前者会抠出错误 id，
+        后者两者都错——id 是图片的、下载地址也是那张图，加种必失败还会把站推进退避。
+        """
+        if not url:
+            return False
+        low = url.lower()
+        path = low.split("?", 1)[0]
+        if re.search(r"\.(?:jpe?g|png|webp|gif|bmp|avif)$", path):
+            return False
+        if path.endswith(".torrent"):
+            return True
+        if cls.RSS_ID_RE.search(url):
+            # 图片类接口常把参数写成 img.php?id=…，路径里带 img/image/cover/poster 的一律不信
+            if re.search(r"/(?:img|image|images|cover|covers|poster|posters|pic|pics?)\b", path):
+                return False
+            return True
+        return False
+
     def _rss_free_torrents(self) -> Generator[Torrent, Torrent, Torrent]:
         # 本轮 RSS 是否真的拿到了列表：限流/解析失败时保持 False，
         # 调用方据此「保留上一轮 RSS 条目」，不要拿空结果把上一轮记录冲掉。
@@ -715,7 +738,13 @@ class NexusPhpSpider(BaseSiteSpider):
                 title = strip_tags(fields.get("title", ""))
                 link = fields.get("link", "")
                 enclosure = fields.get("enclosure", "")
-                torrent_id = self._rss_id(enclosure, link, fields.get("guid", ""))
+                # enclosure 不可用（封面图/详情跳转）时先看 <link>/<guid> 取 id，
+                # 否则会抠出图片参数里的 id，站上根本没有这颗种。
+                enc_ok = self._usable_rss_enclosure(enclosure)
+                if enc_ok:
+                    torrent_id = self._rss_id(enclosure, link, fields.get("guid", ""))
+                else:
+                    torrent_id = self._rss_id(link, fields.get("guid", ""), enclosure)
                 if torrent_id is None or not title:
                     continue
                 # 已经刷过的条目不再读详情页：它们不可能再被选中，白白给站点加 1 次请求。
@@ -723,7 +752,7 @@ class NexusPhpSpider(BaseSiteSpider):
                 if str(torrent_id) in skip_ids:
                     skipped_known += 1
                     continue
-                if enclosure:
+                if enc_ok:
                     self._remember_link(torrent_id, enclosure)
 
                 created = self._rss_time(fields.get("pubdate", "") or fields.get("date", ""))
