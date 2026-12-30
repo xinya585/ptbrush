@@ -1136,7 +1136,9 @@ def sites_qb_sync():
     apply=false 只预演，不写库。
     """
     payload = request.get_json(silent=True) or {}
-    apply = bool(payload.get("apply", True))
+    # 用 _truthy：JSON 里传字符串 "false" / "0" 时 bool("false") 是 True，
+    # 以前「预演」请求会被当成真写库，等于绕过 apply=false 这道只读保护。
+    apply = _truthy(payload.get("apply", True), True)
     only_hash = str(payload.get("hash") or "").strip()
     try:
         limit = int(payload.get("limit") or 200)
@@ -1178,7 +1180,8 @@ def sites_toggle_proxy(key: str):
     卡片上的代理按钮走这里：改完立刻返回，下一次抓种 / 刷新 / 下载自然按新开关走。
     """
     body = request.get_json(silent=True) or {}
-    value = bool(body.get("proxy", False))
+    # 同上：body.proxy 传 "false" 时 bool("false") == True，会把开关「关」变成「开」
+    value = _truthy(body.get("proxy", False), False)
     site = _find_site(key)
     if site is None:
         return _bad_request(f"没有找到站点：{key}", 404)
@@ -1233,7 +1236,9 @@ def sites_bulk_delete():
     snapshots = site_store_db.latest_snapshots()
 
     def status_of(item: dict) -> str:
-        if not bool(item.get("enabled", True)):
+        # enabled 手写成字符串 "false" 时 bool("false") 是 True：会被当成「启用」，
+        # 批量清无效站时把用户手动停用的站一起删掉。
+        if not _truthy(item.get("enabled", True), True):
             return "disabled"
         snap = snapshots.get(_raw_domain(item))
         if not snap:
