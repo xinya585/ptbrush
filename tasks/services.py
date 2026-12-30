@@ -16,7 +16,7 @@ import threading
 import time
 import re
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Set, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
 from urllib.parse import urlsplit
 
 from paths import data_dir
@@ -474,6 +474,39 @@ def _rss_round_file() -> Path:
     return data_dir() / "rss_round.json"
 
 
+# RSS 轮次滚动窗口：上一轮条目在这么多分钟内继续留在白名单里。
+# 太短没意义（一轮抓取间隔就有 10 分钟上下），太长就会轮到几小时前的旧种。
+RSS_ROUND_KEEP_MINUTES = 30
+# 白名单条数上限：站点每轮 20~50 条，留出连续几轮的余量即可，避免文件无限膨胀。
+RSS_ROUND_MAX_IDS = 200
+_RSS_ROUND_LOCK = threading.Lock()
+
+
+def _merge_rss_round_ids(prev: Any, new_ids: Sequence[str], now: datetime) -> List[str]:
+    """把上一轮 id（仍在滚动窗口内）并到本轮后面，新条目优先、去重、有上限。
+
+    prev 是本站在 rss_round.json 里的旧记录。新条目为空时直接返回空列表：RSS 这一轮
+    确实没有可下条目就是「空轮次」，不能拿旧条目兜底（那等于翻旧账）。
+    """
+    fresh: List[str] = []
+    if new_ids and isinstance(prev, dict):
+        raw_time = str(prev.get("time") or "").strip()
+        try:
+            prev_time = datetime.strptime(raw_time, "%Y-%m-%d %H:%M:%S")
+        except ValueError:
+            prev_time = None
+        if prev_time is not None and now - prev_time <= timedelta(minutes=RSS_ROUND_KEEP_MINUTES):
+            for x in prev.get("ids") or []:
+                s = str(x).strip()
+                if s and s not in new_ids:
+                    fresh.append(s)
+    out: List[str] = []
+    for s in list(new_ids) + fresh:
+        if s and s not in out:
+            out.append(s)
+    return out[:RSS_ROUND_MAX_IDS]
+
+
 def _load_rss_round() -> Dict[str, Any]:
     """读 RSS 轮次记录：{站点名: {"time": ..., "ids": [...]}}。"""
     try:
@@ -520,7 +553,12 @@ def _rss_ids_for(config, site_name: str) -> Optional[Set[str]]:
 
 
 def _site_pool_cond(config, site_name: str):
-    """单站候选条件：RSS 站点锁在最近一轮 RSS 条目里，其它站按原样。"""
+    """单站候选条件：RSS 站点锁在最近一轮 RSS 条目里，其它站按原样。
+
+    除了轮次 id，再补一条「最近 RSS_ROUND_KEEP_MINUTES 分钟内被 RSS 抓过」的兜底：
+    updated_time 只在抓种入库时写，等价于「这一轮 RSS 里确实见过它」。轮次文件写失败、
+    或者某一轮中途断掉漏记 id 时，这些已入库的真实候选仍然能被选中，不会变成死数据。
+    """
     cond = TorrentDB.site == site_name
     ids = _rss_ids_for(config, site_name)
     if ids is None:
@@ -529,7 +567,8 @@ def _site_pool_cond(config, site_name: str):
         # 有轮次记录但这一轮 0 条：该站本轮没有候选，绝不能回退去翻旧库
         # （id 是自增主键，不可能小于 0，这里只借它构造一个恒假条件）
         return cond & (TorrentDB.id < 0)
-    return cond & (TorrentDB.torrent_id.in_(sorted(ids)))
+    cutoff = datetime.now() - timedelta(minutes=RSS_ROUND_KEEP_MINUTES)
+    return cond & ((TorrentDB.torrent_id.in_(sorted(ids))) | (TorrentDB.updated_time >= cutoff))
 
 
 def _sites_pool_cond(config, names: List[str]):
@@ -1012,10 +1051,21 @@ class PtTorrentService():
             # 把已经下架/过期的 RSS 种子当成新候选重新加进来。
             # 例外：RSS 被站点限流 / 解析失败 / 全部请求失败时，适配器会把 rss_round_ok 置 False，
             # 这时必须保留上一轮记录 —— 一次网络抖动不该让该站这个周期一个候选都没有。
-            if not ok or not _site_uses_rss(site):
+            if not _site_uses_rss(site):
                 continue
-            if getattr(torrent_fetcher, "rss_round_ok", True):
+            round_ok = bool(getattr(torrent_fetcher, "rss_round_ok", True))
+            if round_ok or site_ids:
+                # 站点抓到一半断掉（某条脏数据、详情取链异常）时 ok=False，但前面已经入库的
+                # 条目是这一轮真实 RSS 条目：不记进轮次的话，它们会「库里有、白名单没有」，
+                # 选种阶段永远看不见，等于白抓。所以有入库条目就照记（空轮次语义不受影响）。
                 self._write_rss_round(site, site_ids)
+                if not round_ok:
+                    reason = str(getattr(torrent_fetcher, "rss_empty_reason", "") or "").strip()
+                    logger.warning(
+                        f"站点{site.name} 本轮 RSS 未完整取到"
+                        + (f"（{reason}）" if reason else "")
+                        + f"，但已入库 {len(site_ids)} 条，先按这批记轮次"
+                    )
             else:
                 site_rows[-1]["skipped"] = "RSS 被限流或没取到列表，保留上一轮条目"
                 reason = str(getattr(torrent_fetcher, "rss_empty_reason", "") or "").strip()
@@ -1127,29 +1177,51 @@ class PtTorrentService():
             return set()
 
     def _write_rss_round(self, site: Any, ids: List[str]) -> None:
-        """记下某站最近一轮 RSS 的种子 id（按站点名存，同一站多份解析器也只有一份）。"""
+        """记下某站最近一轮 RSS 的种子 id（按站点名存，同一站多份解析器也只有一份）。
+
+        上一轮记录不再直接丢弃：RSS 站点的候选池就锁在这份 id 里，轮次一覆盖，上一轮
+        「已经入库、但没抢到下载位 / 被选种条件挡下」的候选立刻从选种视野里消失，之后
+        除非它又被 RSS 顶上来，否则永远选不到（实测：彩虹岛库里有 5 颗合格未刷候选、
+        春天有 4 颗 7~22 分钟前发布且做种 ≤ 上限，全都不在本轮 id 里）。
+
+        所以按「滚动窗口」合并：上一轮记录还在 ``RSS_ROUND_KEEP_MINUTES`` 分钟内就并进来
+        （新条目在前，最多 ``RSS_ROUND_MAX_IDS`` 条），超过窗口的旧条目照旧自然过期。
+        空轮次仍然清空（RSS 这一轮确实没有任何可下条目时不能翻旧账），语义不变。
+
+        读改写整体加锁：抓种线程和网页端触发的抓取可能同时写这个文件，先读后写不加锁
+        会把另一份刚写进去的站点条目覆盖掉（表现为「某一站刚抓的候选选不到」）。
+        """
         path = _rss_round_file()
-        data: Dict[str, object] = {}
-        try:
-            if path.exists():
-                raw = json.loads(path.read_text(encoding="utf-8"))
-                if isinstance(raw, dict):
-                    data = raw
-        except Exception:
-            data = {}
-        data[str(site.name)] = {
-            "time": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
-            "ids": [str(i) for i in ids if str(i).strip()],
-        }
-        try:
-            # 原子替换：刷流线程会同时读这个文件，直接 write_text 会先截断再写，
-            # 撞上读的瞬间就会读到半份 JSON（被当成「没有轮次」而放开选种）。
-            tmp = path.with_suffix(".json.tmp")
-            tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
-            os.replace(tmp, path)
-            logger.info(f"RSS 轮次已记录：{site.name} 本轮 {len(ids)} 条，选种只在这批里挑")
-        except Exception as e:  # noqa: BLE001
-            logger.warning(f"写 RSS 轮次记录失败（不影响刷流）: {e}")
+        now = datetime.now()
+        new_ids = [str(i) for i in ids if str(i).strip()]
+        with _RSS_ROUND_LOCK:
+            data: Dict[str, object] = {}
+            try:
+                if path.exists():
+                    raw = json.loads(path.read_text(encoding="utf-8"))
+                    if isinstance(raw, dict):
+                        data = raw
+            except Exception:
+                data = {}
+            prev = data.get(str(site.name))
+            merged = _merge_rss_round_ids(prev, new_ids, now)
+            data[str(site.name)] = {
+                "time": now.strftime("%Y-%m-%d %H:%M:%S"),
+                "ids": merged,
+            }
+            try:
+                # 原子替换：刷流线程会同时读这个文件，直接 write_text 会先截断再写，
+                # 撞上读的瞬间就会读到半份 JSON（被当成「没有轮次」而放开选种）。
+                tmp = path.with_suffix(".json.tmp")
+                tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+                os.replace(tmp, path)
+                logger.info(
+                    f"RSS 轮次已记录：{site.name} 本轮 {len(new_ids)} 条"
+                    + (f"（并入上一轮，合计 {len(merged)} 条）" if len(merged) > len(new_ids) else "")
+                    + "，选种只在这批里挑"
+                )
+            except Exception as e:  # noqa: BLE001
+                logger.warning(f"写 RSS 轮次记录失败（不影响刷流）: {e}")
 
     def _insert_or_update_torrent(self, torrent: Torrent):
         updated_time = datetime.now()
