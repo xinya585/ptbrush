@@ -397,6 +397,14 @@ def build_proxy_url(source) -> str:
     return f"{scheme}://{auth}{host}:{port}"
 
 
+# 二级公共后缀（co.uk / com.cn / co.jp …）：三段式主机名的「主体」只有一段，
+# 压成末两段会得到 co.uk、com.cn 这种公共后缀本身。
+_SECOND_LEVEL_LABELS = frozenset((
+    "ac", "co", "com", "edu", "go", "gob", "gouv", "gov", "mil", "ne", "net",
+    "or", "org", "sch",
+))
+
+
 def site_domain_of(url: str) -> str:
     """
     把一个地址归一成站点域名键。
@@ -404,6 +412,9 @@ def site_domain_of(url: str) -> str:
     域名提取规则：
     - 去掉 scheme、去掉末尾路径、去掉端口、去掉 www.
     - 域名标签 ≤3 段时取末两段（pt.example.com -> example.com，zp.m-team.io -> m-team.io）
+    - 3 段且末两段是公共后缀（example.co.uk / xxx.com.cn）时保留三段：
+      否则会得到 co.uk、com.cn 这种公共后缀当站点键，两个 .co.uk 站点会撞成同一个键
+      （加站时被判「域名已被占用」，站点数据与图标也互相串）
     - 超过 3 段原样保留（避免把 a.b.c.d 这种真多级域名切错）
     """
     host = _host_of(url)
@@ -415,6 +426,8 @@ def site_domain_of(url: str) -> str:
         return ""
     if len(labels) > 3:
         return ".".join(labels)
+    if len(labels) == 3 and len(labels[-1]) == 2 and labels[-2] in _SECOND_LEVEL_LABELS:
+        return ".".join(labels[-3:])
     return ".".join(labels[-2:]) if len(labels) >= 2 else labels[0]
 
 
