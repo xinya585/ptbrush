@@ -565,14 +565,19 @@ class NexusPhpSpider(BaseSiteSpider):
         re.I,
     )
     # 做种/下载：彩虹岛写「93个做种者」，多数 NexusPHP 写「做种 93」或「Seeders: 93」
+    # 繁体站（皇后 open.cd / 某些镜像）写「0 個做種者 | 17 個下載者」：
+    # 只认简体「做种者」「下载者」时两个数都读成 0，做种数一旦参与筛选
+    # （站点 seeder_range / 仪表盘展示）就等于把整站种子当成没人做种。
     DETAIL_SEEDERS_RES = (
         re.compile(r"(\d+)\s*个?\s*做种者"),
+        re.compile(r"(\d+)\s*[个個]?\s*做種者"),
         re.compile(r"(\d+)\s*个?\s*seeder", re.I),
         re.compile(r"做种[^0-9]{0,30}?(\d+)"),
         re.compile(r"Seeders?\s*[：:]?\s*(\d+)", re.I),
     )
     DETAIL_LEECHERS_RES = (
         re.compile(r"(\d+)\s*个?\s*下载者"),
+        re.compile(r"(\d+)\s*[个個]?\s*下載者"),
         re.compile(r"(\d+)\s*个?\s*leecher", re.I),
         re.compile(r"Leechers?\s*[：:]?\s*(\d+)", re.I),
         re.compile(r"下载(?:者|人数)?[^0-9]{0,20}?(\d+)"),
