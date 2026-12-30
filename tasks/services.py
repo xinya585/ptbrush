@@ -368,6 +368,7 @@ from config.config import (
     SiteModel,
     enabled_sites,
     filter_target_sites,
+    first_rss_url,
     parse_time_ranges,
     parse_tracker_map,
     resolve_tracker_site,
@@ -1503,7 +1504,7 @@ class QBTorrentService():
                 raw_domain = (
                     getattr(s, "domain", "")
                     or getattr(s, "base_url", "")
-                    or ((getattr(s, "options", None) or {}).get("rss_url") or "")
+                    or first_rss_url(getattr(s, "options", None) or {})
                 )
                 d = _norm_domain(site_domain_of(raw_domain) or raw_domain)
                 if d:
@@ -3731,7 +3732,7 @@ class QBTorrentService():
                 raw_domain = (
                     getattr(cfg, "domain", "")
                     or getattr(cfg, "base_url", "")
-                    or ((getattr(cfg, "options", None) or {}).get("rss_url") or "")
+                    or first_rss_url(getattr(cfg, "options", None) or {})
                 )
                 dom = _norm_domain(site_domain_of(raw_domain) or raw_domain)
                 if dom and (host == dom or host.endswith("." + dom)):

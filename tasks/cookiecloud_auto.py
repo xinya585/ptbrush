@@ -39,10 +39,12 @@ _AUTH_HINT = re.compile(r"cookie|登录|失效|401|403|unauthor|forbidden", re.I
 def _site_key(site: Any) -> str:
     if isinstance(site, dict):
         return str(site.get("domain") or "") or site_host(site) or str(site.get("name") or "")
+    from config.config import first_rss_url
+
     return (
         str(getattr(site, "domain", "") or "")
         or site_domain_of(
-            getattr(site, "base_url", "") or ((getattr(site, "options", None) or {}).get("rss_url") or "")
+            getattr(site, "base_url", "") or first_rss_url(getattr(site, "options", None) or {})
         )
         or str(getattr(site, "name", "") or "")
     )

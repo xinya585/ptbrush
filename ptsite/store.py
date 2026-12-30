@@ -88,12 +88,12 @@ def size_text(value: Any) -> str:
 def _domain_of(site: Any, fallback: str = "") -> str:
     if isinstance(site, dict):
         return str(site.get("domain") or "") or fallback
-    from config.config import site_domain_of
+    from config.config import first_rss_url, site_domain_of
 
     return (
         str(getattr(site, "domain", "") or "")
         or site_domain_of(
-            getattr(site, "base_url", "") or ((getattr(site, "options", None) or {}).get("rss_url") or "")
+            getattr(site, "base_url", "") or first_rss_url(getattr(site, "options", None) or {})
         )
         or fallback
         or str(getattr(site, "name", "") or "")

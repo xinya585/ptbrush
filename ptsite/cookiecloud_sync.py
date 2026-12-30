@@ -37,7 +37,11 @@ def site_host(site: Any) -> str:
             return host
     options = _get("options") or {}
     if isinstance(options, dict):
-        return host_of(options.get("rss_url") or "")
+        # 只填 `rss_urls`（多地址）的站点也要能拿到主机名，否则 CookieCloud
+        # 同步时这站永远匹配不到自己的 cookie，Cookie 失效了也不会自动补。
+        from config.config import first_rss_url
+
+        return host_of(first_rss_url(options))
     return ""
 
 

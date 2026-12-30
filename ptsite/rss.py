@@ -188,12 +188,19 @@ class RssSpider(BaseSiteSpider):
         # 于是体积字段全缺、或者站点给的是 Atom 源时，上层照样拿空结果覆盖上一轮候选，
         # 仪表盘上只显示「抓取成功 0 个」，日志里一条对应提示都没有，用户无从下手。
         self.rss_empty_reason = ""
+        # 多地址时按「任一地址有效即算这一轮有效」汇总：以前是每条源各自覆盖这两个字段，
+        # 最后一条源限流/格式不对时会出现 rss_round_ok=True 但 rss_empty_reason 还留着
+        # 「被限流」的矛盾状态——站点配置页的模拟抓取和探针会把它当成这一轮失败。
+        any_ok = False
+        reasons: List[str] = []
         for url in self.rss_urls:
             logger.info(f"[{self.site_name}] 拉取 RSS：{url}")
             try:
                 resp = self.fetch(url)
             except Exception as e:  # noqa: BLE001
                 logger.error(f"[{self.site_name}] RSS 请求失败：{e}")
+                reasons.append(f"RSS 请求失败：{e}")
+                self.rss_empty_reason = reasons[-1]
                 continue
             try:
                 root = ET.fromstring(resp.content)
@@ -204,10 +211,12 @@ class RssSpider(BaseSiteSpider):
                 # 仪表盘提示是空的。限流和格式错误都要写进 rss_empty_reason。
                 if re.search(r"refresh|try\s*again|too\s+(?:many|frequent)|限流|稍后", snippet, re.I):
                     self.rss_empty_reason = f"RSS 被站点限流，本轮跳过：{snippet}"
+                    reasons.append(self.rss_empty_reason)
                     logger.warning(f"[{self.site_name}] {self.rss_empty_reason}")
                     continue
                 logger.error(f"[{self.site_name}] RSS 解析失败：{e}")
                 self.rss_empty_reason = f"RSS 解析失败：{e}；返回内容片段：{snippet}"
+                reasons.append(self.rss_empty_reason)
                 continue
 
             root_tag = root.tag.split("}")[-1].lower()
@@ -216,12 +225,14 @@ class RssSpider(BaseSiteSpider):
             if not items and root_tag in ("feed", "rdf"):
                 # Atom / RDF 源没有 <item>：这不是「这一轮没有新种」，是格式不认
                 self.rss_empty_reason = "RSS 源是 Atom/RDF 格式（没有 <item>），只支持 RSS 2.0"
+                reasons.append(self.rss_empty_reason)
                 logger.warning(f"[{self.site_name}] {self.rss_empty_reason}：{url}")
                 continue
             if not items and root_tag != "rss":
                 # 合法 XML 但不是 RSS（维护页、登录跳转页、接口改版后的错误包）：
                 # 以前会被当成「这一轮 0 条」算有效轮次，等着覆盖上一轮候选。
                 self.rss_empty_reason = f"RSS 返回的不是 RSS 文档（根节点 {root_tag}），保留上一轮条目"
+                reasons.append(self.rss_empty_reason)
                 logger.warning(f"[{self.site_name}] {self.rss_empty_reason}：{url}")
                 continue
             stats = {"promo": 0, "size": 0, "title": 0, "id": 0, "error": 0}
@@ -245,10 +256,21 @@ class RssSpider(BaseSiteSpider):
                         f"RSS 有 {len(items)} 条但一条都没产出（缺体积 {stats['size']}、"
                         f"缺标题 {stats['title']}、缺 id {stats['id']}、解析异常 {stats['error']}）"
                     )
+                    reasons.append(self.rss_empty_reason)
                     logger.warning(f"[{self.site_name}] {self.rss_empty_reason}，保留上一轮条目")
                     continue
-            self.rss_empty_reason = ""
+            any_ok = True
+        if any_ok:
             self.rss_round_ok = True
+            self.rss_empty_reason = ""
+            if reasons:
+                logger.info(
+                    f"[{self.site_name}] RSS 部分地址没取到（{len(self.rss_urls)} 个里 {len(reasons)} 个）："
+                    + "；".join(reasons)
+                )
+        else:
+            self.rss_round_ok = False
+            self.rss_empty_reason = "；".join(reasons) or "RSS 一个地址都没拉到"
 
     def _cache_link(self, torrent_id: str, link: str) -> None:
         """把「id → 下载地址」记进缓存，并按上限裁掉最早的一半。"""

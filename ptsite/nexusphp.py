@@ -277,8 +277,14 @@ class NexusPhpSpider(BaseSiteSpider):
         # 站点填了 rss_url 就把「种子列表」换成 RSS：RSS 只负责给 id/标题/download 链接，
         # 促销、免费剩余、H&R、体积、做种数全部用 cookie 到详情页核对。
         # rss_fetch=false 可以显式关掉（想留着 RSS 但仍然按列表页抓的站）。
-        self.rss_url = str(opts.get("rss_url") or "").strip()
-        self.rss_fetch = bool(self.rss_url) and self._truthy(opts.get("rss_fetch"), True)
+        # `rss_urls` 多地址也认：第一个当「主 RSS 地址」（站点身份/passkey 推导都用它），
+        # 全部地址逐条拉（见 _rss_free_torrents）。以前只读 rss_url，只填多地址的站
+        # 会静默退回列表页抓取。
+        from config.config import first_rss_url, rss_url_list
+
+        self.rss_urls_all = rss_url_list(opts)
+        self.rss_url = first_rss_url(opts) or str(opts.get("rss_url") or "").strip()
+        self.rss_fetch = bool(self.rss_urls_all or self.rss_url) and self._truthy(opts.get("rss_fetch"), True)
         self.rss_detail_check = self._truthy(opts.get("rss_detail_check"), True)
         # rows：RSS 一次给多少条，决定「抓种窗口」有多大。
         # 站点默认只给 10 条，新种几分钟就把免费种挤出窗口，抓种会整段漏掉
@@ -294,9 +300,12 @@ class NexusPhpSpider(BaseSiteSpider):
         # 加种时被站点回登录页 / 403，表现为「下载种子内容失败」且看不出原因。
         self.passkey = str(opts.get("passkey") or "").strip()
         if not self.passkey:
-            guess = re.search(r"[?&]passkey=([^&\s]+)", self.rss_url or "")
-            if guess:
-                self.passkey = guess.group(1).strip()
+            # passkey 在任意一条 RSS 地址里都可能出现，按「主地址优先，再依次看其它地址」取。
+            for one_url in [self.rss_url] + list(self.rss_urls_all or []):
+                guess = re.search(r"[?&]passkey=([^&\s]+)", one_url or "")
+                if guess:
+                    self.passkey = guess.group(1).strip()
+                    break
         # RSS 里带的直链（多数带 passkey），优先用它下载，避免再拼 download.php 被站点当 404
         self._link_cache: Dict[str, str] = {}
 
@@ -587,7 +596,7 @@ class NexusPhpSpider(BaseSiteSpider):
         r"H(?:&amp;|&)R\s*:?\s*(?:&nbsp;)*(?:</?\w+[^>]*>\s*)*([^<\s]{1,12})", re.I
     )
 
-    def _rss_url_with_rows(self) -> str:
+    def _rss_url_with_rows(self, url: str = "") -> str:
         """按 rss_rows 改写 RSS 地址里的 rows 参数。
 
         rss_rows 恒为正值（0/不填在初始化时已经落到 DEFAULT_RSS_ROWS），
@@ -599,7 +608,7 @@ class NexusPhpSpider(BaseSiteSpider):
         dict 只留最后一个值，等于把用户配的筛选条件悄悄改成单选 ——
         RSS 直接少一大半条目，日志、仪表盘上都看不出原因。
         """
-        url = self.rss_url
+        url = str(url or "").strip() or self.rss_url
         if self.rss_rows <= 0:
             return url
         parts = urlsplit(url)
@@ -700,13 +709,63 @@ class NexusPhpSpider(BaseSiteSpider):
         return False
 
     def _rss_free_torrents(self) -> Generator[Torrent, Torrent, Torrent]:
+        """RSS 源模式：逐个地址拉，任一地址有效即算这一轮有效。
+
+        以前这里只认 `rss_url` 一条地址：只配了 `rss_urls`（手写多地址/镜像/分频道）
+        的 NexusPHP 站点，`rss_fetch` 直接是 False，抓种会静默退回列表页抓取——
+        界面上的 RSS 地址填好了，实际却在爬网页，促销还得靠列表页猜。
+        现在按 `rss_url` 在前、`rss_urls` 依次追加的顺序逐个拉；单地址时行为不变。
+        """
         # 本轮 RSS 是否真的拿到了列表：限流/解析失败时保持 False，
         # 调用方据此「保留上一轮 RSS 条目」，不要拿空结果把上一轮记录冲掉。
         self.rss_round_ok = False
         self.rss_empty_reason = ""
-        url = self._rss_url_with_rows()
+        urls = list(getattr(self, "rss_urls_all", None) or ([self.rss_url] if self.rss_url else []))
+        if not urls:
+            self.rss_empty_reason = "站点没有可用的 RSS 地址"
+            logger.warning(f"[{self.site_name}] {self.rss_empty_reason}")
+            return
+        emitted_total = 0
+        any_ok = False
+        reasons: List[str] = []
+        for one_url in urls:
+            budget = 0
+            if self.rss_max:
+                budget = max(0, int(self.rss_max) - emitted_total)
+                if budget <= 0:
+                    break
+            emitted, ok, reason = yield from self._rss_from_url(one_url, budget)
+            emitted_total += int(emitted or 0)
+            any_ok = any_ok or bool(ok)
+            if reason:
+                reasons.append(str(reason))
+        if any_ok:
+            self.rss_round_ok = True
+            self.rss_empty_reason = ""
+            if reasons:
+                logger.info(
+                    f"[{self.site_name}] RSS 部分地址没取到（{len(urls)} 个里 {len(reasons)} 个）："
+                    + "；".join(reasons)
+                )
+        else:
+            self.rss_round_ok = False
+            self.rss_empty_reason = "；".join(reasons) or "RSS 一个地址都没拉到"
+
+    def _rss_from_url(self, url: str, budget: int = 0):
+        """拉一个 RSS 地址并逐条产出；返回 (产出条数, 本轮该地址是否有效, 失败原因)。
+
+        `budget` 是本轮还剩多少产出额度（0 = 不限），多地址时由外层统一扣。
+        """
+        url = self._rss_url_with_rows(url)
         logger.info(f"[{self.site_name}] RSS 模式：拉取 {url}")
-        resp = self.fetch(url)
+        try:
+            resp = self.fetch(url)
+        except Exception as e:  # noqa: BLE001
+            # 多地址时一条源连不上不能把整站标成失败：交给外层按「其它源有效即算有效」判
+            msg = f"RSS 请求失败：{e}"
+            logger.warning(f"[{self.site_name}] {msg}（{url}）")
+            self.rss_empty_reason = msg
+            return 0, False, msg
         try:
             root = ET.fromstring(resp.content or b"")
         except ET.ParseError as e:
@@ -720,8 +779,11 @@ class NexusPhpSpider(BaseSiteSpider):
                 # 接口照样回 ok、0 条，界面上只显示「无数据」，用户只能靠翻容器日志猜。
                 self.rss_empty_reason = f"RSS 被站点限流（60 秒内重复刷新），本轮跳过：{snippet}"
                 logger.warning(f"[{self.site_name}] {self.rss_empty_reason}")
-                return
-            raise Exception(f"[{self.site_name}] RSS 解析失败：{e}；返回内容片段：{snippet}")
+                return 0, False, self.rss_empty_reason
+            msg = f"[{self.site_name}] RSS 解析失败：{e}；返回内容片段：{snippet}"
+            logger.warning(msg)
+            self.rss_empty_reason = msg
+            return 0, False, msg
         items = [node for node in root.iter() if node.tag.split("}")[-1].lower() == "item"]
         logger.info(f"[{self.site_name}] RSS 共 {len(items)} 条")
         if not items:
@@ -730,22 +792,20 @@ class NexusPhpSpider(BaseSiteSpider):
                 # Atom/RDF 源没有 <item>：不是「这一轮没有新种」，是格式不认。
                 # 以前这里当「0 条也是一轮有效结果」处理，上层会拿空结果覆盖上一轮候选，
                 # 仪表盘只显示「成功 0 个」，日志里没有任何提示。
-                self.rss_round_ok = False
                 self.rss_empty_reason = "RSS 源是 Atom/RDF 格式（没有 <item>），只支持 RSS 2.0"
                 logger.warning(
                     f"[{self.site_name}] {self.rss_empty_reason}；本轮保留上一轮条目"
                 )
-                return
+                return 0, False, self.rss_empty_reason
             if tag != "rss":
                 # 合法 XML 但不是 RSS：登录页、维护页、接口改版后的错误包都可能长这样。
                 # 和 Atom 同理，不能当成「这一轮 0 条」把上一轮候选冲掉。
-                self.rss_round_ok = False
                 self.rss_empty_reason = f"RSS 返回的不是 RSS 文档（根节点 {tag}），本轮保留上一轮条目"
                 logger.warning(f"[{self.site_name}] {self.rss_empty_reason}")
-                return
+                return 0, False, self.rss_empty_reason
         # 拿到合法 XML 才算「这一轮 RSS 有效」：0 条也是一轮有效结果，
         # 和限流/解析失败要区分开，前者该覆盖轮次，后者必须保留上一轮。
-        self.rss_round_ok = True
+        round_ok = True
 
         emitted = 0
         checked = 0
@@ -757,7 +817,7 @@ class NexusPhpSpider(BaseSiteSpider):
         size_unknown = 0
         skip_ids = getattr(self, "skip_detail_ids", None) or set()
         for item in items:
-            if self.rss_max and emitted >= self.rss_max:
+            if budget and emitted >= budget:
                 break
             # 逐条兜异常：一条 RSS 条目解析崩（站点改版、详情页字段怪值、时间格式不认识）
             # 不该把整轮 RSS 全部赔掉——外层是「按站点 try」，抛出等于整站被标抓取失败，
@@ -871,16 +931,18 @@ class NexusPhpSpider(BaseSiteSpider):
         if items and emitted == 0 and skipped_known < len(items):
             broken = detail_failed or detail_unusable or size_unknown or item_errors
             if broken:
-                self.rss_round_ok = False
-                self.rss_empty_reason = (
+                reason = (
                     f"RSS 有 {len(items)} 条但一条都没产出（详情页没取到 {detail_failed}、"
                     f"详情页读不出内容 {detail_unusable}、体积缺失 {size_unknown}、"
                     f"解析失败 {item_errors}、促销不符 {skipped_promo}）"
                 )
+                self.rss_empty_reason = reason
                 logger.warning(
-                    f"[{self.site_name}] {self.rss_empty_reason}：本轮保留上一轮条目。"
+                    f"[{self.site_name}] {reason}：本轮保留上一轮条目。"
                     f"若这一项长期非 0，多半是 Cookie 失效或站点改版，请重新复制 Cookie 或检查 RSS 地址"
                 )
+                return emitted, False, reason
+        return emitted, bool(round_ok), ""
 
     def _detail_status(self, torrent_id: int, title: str = "") -> Optional[Dict[str, Any]]:
         """读一次详情页，把这条种子的当前状态整包解析出来（带 10 分钟缓存）。

@@ -286,9 +286,11 @@ class BaseSiteSpider(ABC):
         self._session = requests.Session()
 
         # 站点域名键：流控隔离、账号快照、图标缓存都用它，站点改中文名不影响
+        from config.config import first_rss_url
+
         self.domain_key = (
             str(self.options.get("domain") or "")
-            or site_domain_of(self.options.get("base_url") or self.options.get("rss_url") or "")
+            or site_domain_of(self.options.get("base_url") or first_rss_url(self.options))
             or self.site_name
         )
         # 流控三元组。两种语义，靠站点配置里的 limit_mode 区分：
@@ -415,10 +417,12 @@ class BaseSiteSpider(ABC):
             # 站点把链接写成 httpss:// 时整个 fetch 直接炸，报错还是「没有 base_url 属性」，
             # 用户完全看不出是链接协议的问题。
             opts = getattr(self, "options", None) or {}
+            from config.config import first_rss_url
+
             base = (
                 getattr(self, "base_url", "")
                 or opts.get("base_url")
-                or opts.get("rss_url")
+                or first_rss_url(opts)
                 or ""
             )
             base_scheme = (urlsplit(str(base)).scheme or "https").lower()

@@ -577,11 +577,13 @@ def resolve_tracker_site(host: str, rules: Dict[str, str], sites) -> str:
     for site in sites or []:
         if isinstance(site, dict):
             domain = str(site.get("domain") or "")
-            url = site.get("base_url") or (site.get("options") or {}).get("rss_url") or ""
+            url = site.get("base_url") or first_rss_url(site.get("options") or {})
             name = str(site.get("name") or "")
         else:
             domain = str(getattr(site, "domain", "") or "")
-            url = getattr(site, "base_url", "") or ""
+            # 只填 rss_urls 的站点（手写配置/CookieCloud 只给地址）也要能从 RSS 地址推域名，
+            # 否则「tracker 主机 → 站点」的映射规则永远命不中这一站。
+            url = getattr(site, "base_url", "") or first_rss_url(getattr(site, "options", None) or {})
             name = str(getattr(site, "name", "") or "")
         if not name:
             continue
@@ -600,13 +602,16 @@ def site_key(site) -> str:
     """
     if isinstance(site, dict):
         explicit = str(site.get("domain") or "")
-        url = site.get("base_url") or (site.get("options") or {}).get("rss_url") or ""
+        opts = site.get("options") or {}
+        url = site.get("base_url") or first_rss_url(opts)
         fallback = str(site.get("name") or "")
     else:
         explicit = str(getattr(site, "domain", "") or "")
         url = getattr(site, "base_url", "") or ""
         if not url:
-            url = ((getattr(site, "options", None) or {}).get("rss_url")) or ""
+            # 只填 rss_urls（多地址）的站点也要能推出同一把键，否则「参与刷流的站点」
+            # 里选中的域名和这里算出来的站点名对不上，选择会静默失效。
+            url = first_rss_url(getattr(site, "options", None) or {})
         fallback = str(getattr(site, "name", "") or "")
     return explicit or site_domain_of(url) or fallback
 
