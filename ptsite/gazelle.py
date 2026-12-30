@@ -42,6 +42,29 @@ REMAIN_HOUR_RE = re.compile(r"(\d+)\s*(?:小时|时)")
 REMAIN_EN_WEEK_RE = re.compile(r"(\d+)\s*weeks?\b(?:\s*[,，]?\s*(?:and\s*)?(\d+)\s*days?)?", re.I)
 REMAIN_EN_DAY_RE = re.compile(r"(\d+)\s*days?\b", re.I)
 REMAIN_EN_HOUR_RE = re.compile(r"(\d+)\s*hours?\b", re.I)
+# 分钟粒度。中文站会把「2 天 52 分」这种「天 + 分」直接写出来（不给小时），
+# 英文站则是 "2 days 52 minutes"。以前只认周/天/小时，分钟一律丢掉：
+# 「剩余 2 天 52 分」算成 48 小时，「剩余 0 天 52 分」算成 0 —— 后者立刻被判
+# 免费已结束（免费剩余时长门槛拦掉本可再刷的种、免费到期删种到点就删）。
+REMAIN_MIN_RE = re.compile(r"(\d+)\s*分(?:钟)?")
+REMAIN_EN_MIN_RE = re.compile(r"(\d+)\s*mins?\b|(\d+)\s*minutes?\b", re.I)
+
+
+def _looks_permanent_free(title: str) -> bool:
+    """判断 tl_free 的 title 是不是「永久免费」而不是限时免费。
+
+    海豚这类站的全站免费期里，标签文案就是「免费下载！」/ "Free"（没有括号、
+    没有任何数字）；限时免费则会带「(剩余 2 天 52 分)」这类时长。
+    只看「带免费字样、且一个数字都没有」这一种形状，模板改了（title 变成空串
+    或别的文案）时仍然回落到默认时长，不会把整站都当成永久免费。
+    """
+    text = html.unescape(title or "").strip()
+    if not text:
+        return False
+    if not re.search(r"免费|free", text, re.I):
+        return False
+    return not re.search(r"\d", text)
+
 
 
 def _parse_size(text: str) -> int:
@@ -77,40 +100,70 @@ def _parse_created(text: str) -> Optional[datetime]:
 def _parse_remain(title: str) -> Optional[timedelta]:
     """把 tl_free 的 title 换成剩余免费时长；抠不到返回 None（由调用方回落到默认小时数）。
 
-    中英文、三种粒度都要认：
+    中英文、四种粒度都要认，且要**按段累加**：
 
     - 英文原站：``Free download (2 weeks, 1 day)``
     - 中文翻译站：``免费下载 (剩余 2 周, 1 天)``
     - 只给一种粒度：``剩余 2 周`` / ``剩余 3 天`` / ``剩余 6 小时``
+    - 天 + 分钟（海豚实测的写法）：``剩余 2 天 52 分`` / ``剩余 0 天 52 分``
 
-    以前只认中文「剩余 X 周, Y 天」这一种写法，于是 ① 英文站的免费种全部落回默认
-    24 小时；② 中文站「只剩 N 周」不带天数时同样落回默认。free_end_time 一旦被记成
-    「24 小时后到期」，而种子实际还有十几天免费，「免费结束前删种」
-    （brush.free_end_delete_minutes）到点就会把它当成「免费期即将结束仍未下完」删掉。
+    以前只认单段：要么「周（可带天）」，要么「仅天」，要么「仅小时」，后面接的
+    更细粒度一律丢掉。于是 ① 英文站的免费种全部落回默认 24 小时；
+    ② 「剩余 2 天 52 分」被算成 48 小时（少 52 分钟）；③ 更要紧的是
+    「剩余 0 天 52 分」被算成 0 —— free_end_time 直接等于「现在」，这颗本该再免费
+    52 分钟的种子会被「免费剩余时长不足」拦掉，已加种的还会被「免费到期删种」立即删掉。
     """
     text = html.unescape(title or "")
     if not text:
         return None
+    low = text.lower()
+    total = timedelta()
+    found = False
+
+    # 天：先看「周（可带天）」，再看「仅天」，中文优先、英文兜底
     hit = REMAIN_RE.search(text)
     if hit:
-        return timedelta(days=int(hit.group(1) or 0) * 7 + int(hit.group(2) or 0))
-    hit = REMAIN_DAY_ONLY_RE.search(text)
-    if hit:
-        return timedelta(days=int(hit.group(1)))
+        total += timedelta(days=int(hit.group(1) or 0) * 7 + int(hit.group(2) or 0))
+        found = True
+    else:
+        hit = REMAIN_DAY_ONLY_RE.search(text)
+        if hit:
+            total += timedelta(days=int(hit.group(1)))
+            found = True
+        else:
+            hit = REMAIN_EN_WEEK_RE.search(low)
+            if hit:
+                total += timedelta(days=int(hit.group(1) or 0) * 7 + int(hit.group(2) or 0))
+                found = True
+            else:
+                hit = REMAIN_EN_DAY_RE.search(low)
+                if hit:
+                    total += timedelta(days=int(hit.group(1)))
+                    found = True
+
+    # 小时：跟在「天」后面的小时也要算进去（"剩余 1 天 23 小时"）
     hit = REMAIN_HOUR_RE.search(text)
     if hit:
-        return timedelta(hours=int(hit.group(1)))
-    low = text.lower()
-    hit = REMAIN_EN_WEEK_RE.search(low)
+        total += timedelta(hours=int(hit.group(1)))
+        found = True
+    else:
+        hit = REMAIN_EN_HOUR_RE.search(low)
+        if hit:
+            total += timedelta(hours=int(hit.group(1)))
+            found = True
+
+    # 分钟：同上
+    hit = REMAIN_MIN_RE.search(text)
     if hit:
-        return timedelta(days=int(hit.group(1)) * 7 + int(hit.group(2) or 0))
-    hit = REMAIN_EN_DAY_RE.search(low)
-    if hit:
-        return timedelta(days=int(hit.group(1)))
-    hit = REMAIN_EN_HOUR_RE.search(low)
-    if hit:
-        return timedelta(hours=int(hit.group(1)))
-    return None
+        total += timedelta(minutes=int(hit.group(1)))
+        found = True
+    else:
+        hit = REMAIN_EN_MIN_RE.search(low)
+        if hit:
+            total += timedelta(minutes=int(hit.group(1) or hit.group(2) or 0))
+            found = True
+
+    return total if found else None
 
 
 class GazelleSpider(BaseSiteSpider):
@@ -151,6 +204,14 @@ class GazelleSpider(BaseSiteSpider):
         remain = _parse_remain(title)
         if remain is not None:
             return now + remain
+        if _looks_permanent_free(title):
+            # 「免费下载！」这种是**永久免费**（全站免费期的种），站点根本没给截止时间。
+            # 按默认 24 小时记账等于把它当「24 小时后免费就结束」的临时种：
+            # 免费到期删种会在 24 小时后把仍在下载的种连文件删掉，促销复核也会把它
+            # 当成「已经不免费了」。这里给远期占位，和 services 里「站点没给免费截止
+            # 时间 → 按 1 年后处理」是同一口径。
+            logger.debug(f"[{self.site_name}] 免费标签没有截止时间（永久免费）：{title!r}")
+            return now + timedelta(days=365)
         hours = opt_number(
             self.options.get("default_free_hours"), 24, "default_free_hours", self.site_name
         )
@@ -175,6 +236,13 @@ class GazelleSpider(BaseSiteSpider):
             try:
                 rows = self._rows(page)
             except Exception as e:  # noqa: BLE001
+                if page == 1:
+                    # 第一页就失败：这轮一个候选都没抓到（登录态失效、被 CF 拦、网络不通）。
+                    # 以前这里同样只写一行日志就 break，上层拿到的是「站点 ok、抓到 0 个」——
+                    # 海豚只靠列表页抓种，cookie 一失效界面就一片正常、永远没有候选，
+                    # 用户只能靠翻日志发现。抛给上层，让它把本站记成「抓取失败」并推通知。
+                    # 第 2 页之后失败仍有候选入池，维持只记日志、不算整站失败。
+                    raise RuntimeError(f"第 1 页抓取失败：{e}") from e
                 logger.error(f"[{self.site_name}] 第 {page} 页抓取失败：{e}")
                 break
             if not rows:
