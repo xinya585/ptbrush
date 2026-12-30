@@ -151,6 +151,10 @@ TORRENT_FROZEN_RE = re.compile(
 )
 # 登录页/2FA 页的典型标记：出现这些说明「没登录或没验证」，不是种子被删
 _LOGIN_WALL_RE = re.compile(r"takelogin\.php|take2fa\.php|login\.php\?", re.I)
+# 详情页里指向「本种」的锚点（download.php?id=N / details.php?id=N）。
+# 促销复核用它区分两种情况：有锚点、只是没有促销图标 = 站点明确说这颗不免费（"none"）；
+# 连锚点都没有 = 这根本不是详情页（登录墙/维护页/验证码页），不能下结论（None）。
+_DETAIL_ANCHOR_RE = re.compile(r"(?:download|details)\.php\?id=\d+", re.I)
 TAG_ANY_RE = re.compile(r"<[^>]+>")
 # 判措辞前先把脚本/样式整块丢掉，再剥标签：只认页面上真正渲染出来的文字
 _SCRIPT_STYLE_RE = re.compile(
@@ -484,7 +488,14 @@ class NexusPhpSpider(BaseSiteSpider):
         return html[max(0, start - 600): start + 2600]
 
     def promotion_of_torrent(self, torrent_id) -> Optional[str]:
-        """读种子详情页，返回站点当前给的促销类型；读不到或页面异常返回 None。"""
+        """读种子详情页，返回站点当前给的促销类型；拿不到「本种详情页」时返回 None。
+
+        返回 None 的语义是「这次判断不了，别下结论」：「促销复核」拿到 None 只跳过、
+        不删种。反过来返回 "none" 就是「站点明确说这颗不免费」，复核会立刻删种。
+        区别很关键：Cookie 过期、站点 404、二次验证拦截时页面里一个促销图标都没有，
+        以前这里会如实返回 "none"，复核把该站所有在下载的种子连文件删掉
+        （白烧下载量，还可能踩 H&R）。所以这里补上和 `_detail_status` 同一套拦截。
+        """
         try:
             tid = int(torrent_id)
             url = f"{self.base_url}/details.php?id={tid}"
@@ -492,6 +503,21 @@ class NexusPhpSpider(BaseSiteSpider):
             html = resp.text or ""
         except Exception as e:  # noqa: BLE001
             logger.warning(f"[{self.site_name}] 详情页取促销失败 id={torrent_id}: {e}")
+            return None
+        status_code = int(getattr(resp, "status_code", 200) or 0)
+        if status_code and status_code >= 400:
+            self._warn_promo_page_once(
+                f"详情页 {torrent_id} 返回 HTTP {status_code}，本次促销复核不下结论"
+            )
+            return None
+        if not html.strip():
+            self._warn_promo_page_once(f"详情页 {torrent_id} 返回空内容，本次促销复核不下结论")
+            return None
+        if _LOGIN_WALL_RE.search(html) and len(html) < 40000:
+            self._warn_promo_page_once(
+                "详情页被登录墙/二次验证拦截（Cookie 失效或站点要求 2FA），"
+                "本次促销复核不下结论；请重新复制 Cookie"
+            )
             return None
         # 窗口定位失败时退回「本种标题起 4000 字符」，与 _parse_detail_page 同口径。
         # 绝不能退回整个 html：详情页底部「同片其他版本」表格里每个版本各带自己的促销图标，
@@ -512,7 +538,25 @@ class NexusPhpSpider(BaseSiteSpider):
         # 刚到手的免费种当「促销已结束」直接删掉（白烧下载量，还可能踩 H&R）。
         if SELF_FREE_RE.search(strip_tags(html)):
             return "free"
+        # 到这里是「页面上没有任何促销标记」：只有确认这一页真是本种的详情页
+        # （正文里带 download.php / details.php 链接）才能把它当 "none"。
+        # 登录墙、维护页、验证码页同样没有促销图标，但它们不含这些锚点——
+        # 不区分的话，Cookie 一过期整站种子会被当成「促销已结束」删掉。
+        if not _DETAIL_ANCHOR_RE.search(html):
+            self._warn_promo_page_once(
+                f"详情页 {torrent_id} 不含本种下载/详情锚点（很可能是登录墙或错误页），"
+                "本次促销复核不下结论；请重新复制 Cookie"
+            )
+            return None
         return "none"
+
+    def _warn_promo_page_once(self, message: str) -> None:
+        """同一轮里同站只警告一次：促销复核每轮会对该站每颗在下载的种子调一次。"""
+        if getattr(self, "_promo_page_warned", False):
+            logger.debug(f"[{self.site_name}] {message}")
+            return
+        self._promo_page_warned = True
+        logger.warning(f"[{self.site_name}] {message}")
 
     def free_torrents(self) -> Generator[Torrent, Torrent, Torrent]:
         if self.rss_fetch:
