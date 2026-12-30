@@ -34,6 +34,11 @@ LIST_URLS = {
 DATA_DIR = data_dir()
 CACHE_FILE = DATA_DIR / "ptlist_cache.json"
 CACHE_TTL = 24 * 3600
+# 有一组清单没拉到（走缓存兜底）时的重试间隔。清单本身按周更新，不需要每分钟重试；
+# 但按 24 小时算就等于「一次失败按一天压住」，新站一周都进不来。
+# 6 小时是个折中：raw.githubusercontent 在部分网络环境本就不通，别把它变成
+# 每次打开 CookieCloud 预览都卡两个 10 秒超时。
+RETRY_TTL = 6 * 3600
 
 # 这些前缀下面挂的是 API / tracker / 文档域名，不是站点入口，自动建站时跳过。
 # 注意别按「小前缀」一刀切：u2.（U2 分享园 u2.dmhy.org）、share.（花园 share.dmhy.org）、
@@ -109,6 +114,13 @@ def load_lists(force: bool = False, timeout: int = 10) -> Dict[str, Any]:
     if cache and not force and time.time() - float(cache.get("fetched_at") or 0) < CACHE_TTL:
         return cache
 
+    prev_at = 0.0
+    if cache:
+        try:
+            prev_at = float(cache.get("fetched_at") or 0)
+        except (TypeError, ValueError):
+            prev_at = 0.0
+
     result: Dict[str, Any] = {"fetched_at": time.time(), "domestic": [], "foreign": [], "errors": []}
     for group, url in LIST_URLS.items():
         try:
@@ -125,6 +137,11 @@ def load_lists(force: bool = False, timeout: int = 10) -> Dict[str, Any]:
                 result["errors"].append(f"{group} 拉取失败：{e}")
             if cache and cache.get(group + "_keywords"):
                 result[group + "_keywords"] = cache[group + "_keywords"]
+
+    # 有一次失败就不认这次的时间戳：失败分支把旧清单原样搬回来了，若把 fetched_at
+    # 写成「现在」，这份旧清单又会被 24 小时 TTL 按住，清单里新增的 PT 站一天都进不来。
+    if result["errors"]:
+        result["fetched_at"] = prev_at
 
     if result["domestic"] or result["foreign"]:
         try:
@@ -145,7 +162,10 @@ def get_lists(force: bool = False) -> Dict[str, Any]:
     """
     global _LISTS, _LISTS_AT
     now = time.time()
-    if _LISTS is None or force or (now - _LISTS_AT) >= CACHE_TTL:
+    # 上一轮有一组没拉到（用缓存兜底）时按 RETRY_TTL 重试，而不是跟着成功的 24 小时走：
+    # 进程内这层以前不看结果，一次失败就把旧清单按住一整天。
+    ttl = RETRY_TTL if (_LISTS and _LISTS.get("errors")) else CACHE_TTL
+    if _LISTS is None or force or (now - _LISTS_AT) >= ttl:
         _LISTS = load_lists(force=force)
         _LISTS_AT = now
     return _LISTS
