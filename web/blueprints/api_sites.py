@@ -26,7 +26,7 @@ from datetime import datetime, timedelta
 from flask import Blueprint, Response, jsonify, request
 from loguru import logger
 
-from config.config import PTBrushConfig, site_domain_of, validate_config_dict
+from config.config import PTBrushConfig, first_rss_url, site_domain_of, validate_config_dict
 from ptsite import TorrentFetch, site_type_options, throttle
 from ptsite import store as site_store_db
 from ptsite.profile import clear_cache, fetch_site_icon, fetch_site_profile, fetch_sites_overview, human_bytes
@@ -160,6 +160,15 @@ def _site_payload(site, snapshot=None, statistic=None) -> dict:
         timeout_value = int(options["timeout"]) if options.get("timeout") is not None else 30
     except (TypeError, ValueError):
         timeout_value = 30
+
+    def rss_list_of(opts: dict) -> list:
+        """options.rss_urls 归一成地址列表（单个字符串按一条处理，空串丢掉）。"""
+        multi = opts.get("rss_urls")
+        if isinstance(multi, str):
+            multi = [multi]
+        return [str(x).strip() for x in multi if str(x).strip()] if isinstance(multi, (list, tuple)) else []
+
+    rss_multi = rss_list_of(options)
     return {
         # ---- 配置 ----
         "domain": domain,
@@ -169,8 +178,12 @@ def _site_payload(site, snapshot=None, statistic=None) -> dict:
         "name": site.name,
         "type": site.type or "",
         "base_url": site.base_url or "",
-        "url": site.base_url or options.get("rss_url") or "",
-        "rss_url": options.get("rss_url") or "",
+        "url": site.base_url or first_rss_url(options),
+        # rss_url 给单地址（含「rss_urls 的第一条」），rss_urls 原样列出多地址供界面展示：
+        # 只配多地址的站点以前这两项全空，编辑框看着像「没填 RSS 地址」
+        "rss_url": first_rss_url(options),
+        "rss_urls": rss_multi,
+        "rss_multi_count": len(rss_multi),
         "priority": int(site.priority or 0),
         "enabled": bool(site.enabled),
         "public": bool(getattr(site, "public", False)),
@@ -968,7 +981,7 @@ def sites_probe():
         inferred_type = "mteam"
     if inferred_type in ("mteam", "peergo"):
         mode = inferred_type
-    elif inferred_type == "rss" or (options.get("rss_url") and _truthy(options.get("rss_fetch"), True)):
+    elif inferred_type == "rss" or (first_rss_url(options) and _truthy(options.get("rss_fetch"), True)):
         mode = "rss"
     else:
         mode = "page"
@@ -1168,7 +1181,7 @@ def _raw_domain(item: dict) -> str:
     explicit = str(item.get("domain") or "")
     if explicit:
         return site_domain_of(explicit) or explicit
-    url = item.get("base_url") or (item.get("options") or {}).get("rss_url") or ""
+    url = item.get("base_url") or first_rss_url(item.get("options") or {})
     return site_domain_of(url) or ""
 
 

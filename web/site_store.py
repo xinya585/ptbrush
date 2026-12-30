@@ -14,7 +14,7 @@
 from typing import Any, Dict, List, Optional
 from urllib.parse import urlsplit
 
-from config.config import SiteModel, site_domain_of
+from config.config import SiteModel, first_rss_url, site_domain_of
 from web.config_io import atomic_write, read_raw, with_config_lock
 from web.config_serializer import is_masked
 
@@ -73,7 +73,9 @@ def _domain_of(site: Dict[str, Any]) -> str:
     explicit = str(site.get("domain") or "")
     if explicit:
         return site_domain_of(explicit) or explicit
-    url = site.get("base_url") or (site.get("options") or {}).get("rss_url") or ""
+    # 没有 base_url 的纯 RSS 站点（含只配 rss_urls 的多地址站点）：从 RSS 地址推键，
+    # 和 SiteModel 的 domain 推导同一口径（first_rss_url 会照顾 rss_urls）
+    url = site.get("base_url") or first_rss_url(site.get("options") or {})
     return site_domain_of(url) or ""
 
 

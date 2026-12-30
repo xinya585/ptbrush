@@ -221,8 +221,10 @@ class SiteModel(BaseModel):
             # 「地址只有空格」由写入口（web.site_store._check_base_url）拦下来。
             self.base_url = self.base_url or ""
 
-        # 域名键：显式填了就归一化，没填就从站点地址推导
-        raw_domain = self.domain or self.base_url or (self.options or {}).get("rss_url") or ""
+        # 域名键：显式填了就归一化，没填就从站点地址推导。
+        # RSS 地址取「rss_url 或 rss_urls 的第一条」：只配多地址的站点以前推不出键，
+        # 落成空键后参与刷流的选择项、站点数据与图标都对不上。
+        raw_domain = self.domain or self.base_url or first_rss_url(self.options) or ""
         resolved_domain = site_domain_of(raw_domain)
         if resolved_domain:
             self.domain = resolved_domain
@@ -403,6 +405,26 @@ _SECOND_LEVEL_LABELS = frozenset((
     "ac", "co", "com", "edu", "go", "gob", "gouv", "gov", "mil", "ne", "net",
     "or", "org", "sch",
 ))
+
+
+def first_rss_url(options) -> str:
+    """站点 options 里的「第一条 RSS 地址」：`rss_url` 优先，其次 `rss_urls` 的第一条。
+
+    以前只有「看 rss_url」的判断，只配了 `rss_urls`（手写多地址/镜像/分频道）的站点
+    会被当成「没填 RSS 地址」：域名键推不出来（键落到空、参与刷流的选择项对不上）、
+    模拟抓取按网页抓取跑、界面上的 RSS 地址框是空的。三处都统一走这个函数。
+    """
+    opts = options if isinstance(options, dict) else {}
+    single = str(opts.get("rss_url") or "").strip()
+    if single:
+        return single
+    multi = opts.get("rss_urls")
+    if isinstance(multi, str):
+        multi = [multi]
+    for item in multi if isinstance(multi, (list, tuple)) else []:
+        if isinstance(item, str) and item.strip():
+            return item.strip()
+    return ""
 
 
 def site_domain_of(url: str) -> str:
