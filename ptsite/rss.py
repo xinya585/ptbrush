@@ -17,7 +17,7 @@ from xml.etree import ElementTree as ET
 from loguru import logger
 
 from model import Torrent
-from ptsite.base import BaseSiteSpider, opt_number, strip_tags
+from ptsite.base import BaseSiteSpider, _SafeFormat, opt_number, strip_tags
 
 # 前面必须不是「单词字符」：`?coverid=123` / `posterid=5` 这类参数里也含 `id=`，
 # 不加边界会被当成种子 id（实测会拿封面图的 id 当种子 id，并把它当下载地址去加种）。
@@ -92,11 +92,18 @@ class RssSpider(BaseSiteSpider):
     def _resolve_download_link(self, torrent_id: str, link: str) -> str:
         if self.download_template:
             base = urlparse(self.rss_urls[0])
-            return self.download_template.format(
-                base_url=f"{base.scheme}://{base.netloc}",
-                id=torrent_id,
-                passkey=self.passkey,
-            )
+            # 模板里可能写了别的占位符（{hash} 之类），也可能会被手改出半个花括号：
+            # 套不上就退回后面的 passkey / details 兜底，别让这一条直接抛异常。
+            try:
+                return self.download_template.format_map(_SafeFormat(
+                    base_url=f"{base.scheme}://{base.netloc}",
+                    id=torrent_id,
+                    passkey=self.passkey,
+                ))
+            except Exception as e:  # noqa: BLE001
+                logger.warning(
+                    f"[{self.site_name}] 下载模板套不上（{e}），改按 passkey / 详情页兜底: {self.download_template}"
+                )
         if self.passkey:
             base = urlparse(self.rss_urls[0])
             return f"{base.scheme}://{base.netloc}/download.php?id={torrent_id}&passkey={self.passkey}"

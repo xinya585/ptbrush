@@ -27,7 +27,7 @@ from xml.etree import ElementTree as ET
 from loguru import logger
 
 from model import Torrent
-from ptsite.base import BaseSiteSpider, human_size, opt_number, strip_tags, to_int
+from ptsite.base import BaseSiteSpider, _SafeFormat, human_size, opt_number, strip_tags, to_int
 
 TR_OPEN_RE = re.compile(r"<tr\b[^>]*>", re.I)
 # 必须排除 userdetails.php?id=xxx（页头"欢迎回来"里的用户链接），它的尾巴
@@ -289,6 +289,14 @@ class NexusPhpSpider(BaseSiteSpider):
             self.rss_rows = self.DEFAULT_RSS_ROWS
         # 单轮最多产出多少条（0 表示不限）
         self.rss_max = int(opt_number(opts.get("rss_max") or 0, 0, "rss_max", self.site_name))
+        # 下载模板里可以写 {passkey}：站点通常只在 RSS 地址里带 passkey（页面没有单独填它的地方），
+        # 所以没写 options.passkey 时从 rss_url 里取一次，否则模板会拼出一个空 passkey 的直链，
+        # 加种时被站点回登录页 / 403，表现为「下载种子内容失败」且看不出原因。
+        self.passkey = str(opts.get("passkey") or "").strip()
+        if not self.passkey:
+            guess = re.search(r"[?&]passkey=([^&\s]+)", self.rss_url or "")
+            if guess:
+                self.passkey = guess.group(1).strip()
         # RSS 里带的直链（多数带 passkey），优先用它下载，避免再拼 download.php 被站点当 404
         self._link_cache: Dict[str, str] = {}
 
@@ -1680,17 +1688,35 @@ class NexusPhpSpider(BaseSiteSpider):
             self._link_cache.clear()
         self._link_cache[str(torrent_id)] = url
 
+    def _format_download_template(self, torrent_id) -> str:
+        """按 `download_url_template` 拼下载链接；套不上（未知占位符、畸形花括号）返回空串。
+
+        模板是能手改的（套餐文件 / config.toml 直接写）：出现 `{hash}` 这类没提供的占位符时，
+        `str.format` 会抛 KeyError，整颗种子记「处理种子异常」，模板也就彻底不可用；
+        这里未知占位符按空串填，真的套不上再退回详情页取真链。
+        """
+        try:
+            passkey = getattr(self, "passkey", "") or str(self.options.get("passkey") or "")
+            return self.download_url_template.format_map(_SafeFormat(
+                base_url=self.base_url,
+                id=torrent_id,
+                passkey=passkey,
+            ))
+        except Exception as e:  # noqa: BLE001
+            logger.warning(
+                f"[{self.site_name}] 下载模板套不上（{e}），改从详情页取链接: {self.download_url_template}"
+            )
+            return ""
+
     def parse_torrent_link(self, torrent_id: str) -> str:
         # RSS 模式：条目里自带带 passkey 的直链，直接用它，别再拼 download.php 撞 404
         cached = self._link_cache.get(str(torrent_id))
         if cached:
             return self._fix_link_scheme(cached)
         if self.download_url_template:
-            return self._fix_link_scheme(self.download_url_template.format(
-                base_url=self.base_url,
-                id=torrent_id,
-                passkey=self.options.get("passkey", ""),
-            ))
+            templated = self._format_download_template(torrent_id)
+            if templated:
+                return self._fix_link_scheme(templated)
         # TTG 走 /dl/<id>/<token>、天空走带 sign 的 download.php，凭空拼 download.php?id=
         # 会被站点当 404（点下载就回「下载到的内容是空的」）。详情页里其实带着完整链接，
         # 先取一次真实链接，取不到再退回老写法。

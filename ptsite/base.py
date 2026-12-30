@@ -111,6 +111,17 @@ def strip_tags(html: str) -> str:
     return _SPACE_RE.sub(" ", _TAG_RE.sub(" ", html or "")).strip()
 
 
+class _SafeFormat(dict):
+    """`str.format_map` 用：模板里出现没提供的占位符时按空串填，不抛 KeyError。
+
+    下载模板是能手改的（config.toml / 套餐文件），写个 `{hash}` 之类没提供的占位符时
+    `str.format` 会抛 KeyError，整颗种子被记成「处理种子异常」，模板也就彻底不可用。
+    """
+
+    def __missing__(self, key):  # noqa: D105
+        return ""
+
+
 def opt_number(value: Any, default: float, label: str, site_name: str = "") -> float:
     """
     站点 options 里的数字取值。
