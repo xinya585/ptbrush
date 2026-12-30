@@ -111,6 +111,17 @@ def site_type_options() -> List[Dict[str, Any]]:
     return [dict(item) for item in SITE_TYPE_META]
 
 
+def _is_blank_promotions(value) -> bool:
+    """站点 options 里的促销是否等于「没填」：None / 空串 / 全是空白的列表。"""
+    if value is None:
+        return True
+    if isinstance(value, str):
+        return not value.strip()
+    if isinstance(value, (list, tuple, set)):
+        return not any(str(x or "").strip() for x in value)
+    return False
+
+
 class TorrentFetch:
     # 放在类体里 import：此时 ptsite.base 已加载完，不会循环导入
     from ptsite.mteam import MTeamSpider
@@ -162,13 +173,20 @@ class TorrentFetch:
         else:
             name, type_hint, base_url, options = "", "", "", {}
 
-        # 全局选种策略注入 options，站点自己配了就以站点为准
-        if promotions is not None:
-            options.setdefault("promotions", list(promotions))
-        if exclude_hr is not None:
-            options.setdefault("exclude_hr", bool(exclude_hr))
-        if min_free_hours is not None:
-            options.setdefault("min_free_hours", float(min_free_hours))
+        # 全局选种策略注入 options，站点自己配了就以站点为准。
+        # 「站点写了个空值」和「站点根本没写」必须是同一件事：选种/加种前促销复核
+        # 两处（tasks.services.site_filter_policy）都按「空 → 跟随全局」算，抓种这边
+        # 若把空列表照旧传给适配器，base 会把它当成「用户就要出厂默认 free/free_2x」，
+        # 同一份站点配置就有了两套策略：非免费种在抓种阶段直接被丢掉，选种那边再也
+        # 看不到，界面上只表现成「这个站候选很少 / 促销不符一堆」，查不到原因。
+        if promotions is not None and _is_blank_promotions(options.get("promotions")):
+            options["promotions"] = list(promotions)
+        # exclude_hr / min_free_hours 同理：站点写了 null 时 base 会退回自己的默认
+        # （True / 3 小时），而选种侧按全局算，口径同样会分叉。
+        if exclude_hr is not None and options.get("exclude_hr") is None:
+            options["exclude_hr"] = bool(exclude_hr)
+        if min_free_hours is not None and options.get("min_free_hours") is None:
+            options["min_free_hours"] = float(min_free_hours)
 
         resolved = self.resolve_type(name, type_hint, base_url, options)
         self.site_name = name or resolved

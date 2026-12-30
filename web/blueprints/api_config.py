@@ -1515,10 +1515,12 @@ def brush_idle_clean():
                 continue
             try:
                 qb.reannounce(hit)
-                # delete_torrents 会反查确认，返回 False 说明种子还在，不能算删掉
-                if not qb.delete_torrents(hit):
-                    failed.extend(hit)
-                    continue
+                # 按「qB 真的删掉了哪些」记账：一批里删掉一部分是常态（某个种被别的任务
+                # 占着、文件删不掉）。以前只认 delete_torrents 的布尔值，删掉 9 个剩 1 个
+                # 会把整批算成「没删掉」——接口报「10 个没删掉（qB 里还在）」，其实 qB 里
+                # 只剩 1 个；那 9 个既不写删种记录、也不计进本次清理数，删种历史和日报
+                # 就此永久少这几条。delete_torrents_detail 正是为分批删除准备的返回值。
+                _all_gone, gone, still = qb.delete_torrents_detail(hit)
             except Exception as e:
                 logger.exception(f"手动清理空转种失败: {e}")
                 failed.extend(hit)
@@ -1526,9 +1528,12 @@ def brush_idle_clean():
             # 删除已经成功了，后面的记账必须单独兜住：写在同一个 try 里的话，
             # 记录删种日志时抛个异常（字段为空做除法之类）就会被当成「没删掉」，
             # 页面上报「N 个没删掉（qB 里还在）」，其实种子早就没了
-            deleted += len(hit)
-            logger.info(f"手动清理空转种 {len(hit)} 个: {hit}")
-            _record_idle_deletions(svc, before, hit)
+            if gone:
+                deleted += len(gone)
+                logger.info(f"手动清理空转种 {len(gone)} 个: {gone}")
+                _record_idle_deletions(svc, before, gone)
+            if still:
+                failed.extend(still)
     finally:
         _close_qbs(qbs)
 
