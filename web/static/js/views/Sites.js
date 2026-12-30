@@ -912,8 +912,11 @@ export default defineComponent({
             if (site && site.has_api_key) return 'API';
             return '自动识别';
         }
-        // 抓种来源：填了 RSS 且没关「用 RSS 抓种」就是 RSS 模式，否则按列表页
+        // 抓种来源：填了 RSS 且没关「用 RSS 抓种」就是 RSS 模式，否则按列表页。
+        // 例外：gazelle（海豚这类音乐站）适配器只解析 torrents.php 列表页、根本不读 RSS，
+        // 站点上留着 rss_url 也不能显示成「RSS 抓种」——那会让人以为改 RSS 地址能救抓种。
         function isRssSite(site) {
+            if (site && String(site.type || '').toLowerCase() === 'gazelle') return false;
             return !!(site && String(site.rss_url || '').trim()) && site.rss_fetch !== false;
         }
         // 近 24 小时已加种 / 每日上限；上限为 0 时只显示已加数

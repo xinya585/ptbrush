@@ -117,7 +117,31 @@ _RE_USER_CLASS = re.compile(
 )
 # 海豚这类只写 "xinya585 Member"（无链接）
 _RE_USER_MEMBER = re.compile(r"\s([A-Za-z0-9_.\-@]{2,24})\s+Member\b")
-_RE_LEVEL = re.compile(r"(?:等级|Level|用户等级)[^0-9A-Za-z]{0,6}([0-9A-Za-z.]+)", re.I)
+_RE_LEVEL = re.compile(
+    r"(?i:等级|Level|用户等级)[^0-9A-Za-z]{0,6}"
+    r"([0-9A-Za-z][0-9A-Za-z.]*(?:\s+[A-Z][0-9A-Za-z.]*){0,3})"
+)
+
+
+def _looks_like_level(value: str) -> bool:
+    """判断抓到的「等级」到底是不是等级，而不是公告里带 level 的句子。
+
+    海豚 index.php 顶上挂着一条公告：``the first time the site has launched the VIP
+    level system.``，旧正则把后面的 ``system.`` 当成了用户等级，站点卡片上于是显示
+    「等级：system.」——纯英文小写单词加句号，一眼就能看出是句子碎片。
+    真实等级都是站点定义的名字（User / Power User / Elite / VIP / 管理员…），
+    不会是一个纯小写英文单词，所以按这条排除。
+    """
+    text = (value or "").strip()
+    if not text or len(text) > 32:
+        return False
+    # 句子里被抓出来的碎片一定带句号（"system. If"、"level system."），
+    # 真实等级名（User / Power User / Elite / VIP / 管理员）不会带句点。
+    if "." in text:
+        return False
+    if re.fullmatch(r"[a-z]+", text):
+        return False
+    return True
 
 
 def _strip_tags(html: str) -> str:
@@ -207,8 +231,13 @@ def _parse_profile_html(html: str) -> Dict:
             user = m.group(1)
     out["username"] = user
 
-    level = _RE_LEVEL.search(txt)
-    out["user_level"] = _clean(level.group(1)) if level else ""
+    # 公告里的句子（"the VIP level system."）不算等级，见 _looks_like_level。
+    # 一条条试：公告里带 level 的句子常排在真实等级前面，只取第一个命中会把它当等级。
+    out["user_level"] = ""
+    for level in _RE_LEVEL.finditer(txt):
+        if _looks_like_level(level.group(1)):
+            out["user_level"] = _clean(level.group(1))
+            break
 
     for key in ("seeding", "leeching"):
         digits = re.sub(r"[^\d]", "", str(out[key]))

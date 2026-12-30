@@ -915,6 +915,33 @@ _PROBE_MAX = 100
 _PROBE_DEFAULT_SAMPLE = 50
 
 
+def _probe_mode(site, options) -> str:
+    """模拟抓取结果里「来源」的判定：必须和真正跑起来的适配器一致。
+
+    以前只看 site.type 显式值，type 留空（「自动（按凭证推断）」）的站点一律显示
+    「站点列表页」—— 只填了 API Key 的 M-Team 站明明是走 x-api-key 接口，却被说成
+    网页抓取。后来补了「有 rss_url 且开着 rss_fetch 就是 RSS」，又反过来把 Gazelle
+    站（海豚）算错了：Gazelle 适配器只解析 torrents.php 列表页、根本不读 RSS，
+    站点上留着的 rss_url 多半是从站点复制按钮顺手带过来的。来源报成 RSS 会让人
+    抓不到种时先去改 RSS 地址，实际该看的是 Cookie 和列表页。
+
+    口径：显式类型优先（mteam / peergo 各自上报；gazelle 是页面抓取；rss 是 RSS），
+    没写类型再按凭证推断（有 api_key 就是 M-Team），最后才按「填了 RSS 且开着
+    rss_fetch」判 RSS —— 这条规则只对 NexusPHP 这类会真的去读 RSS 的适配器成立。
+    """
+    explicit_type = str(getattr(site, "type", "") or "").strip().lower()
+    inferred_type = explicit_type
+    if not inferred_type and str(getattr(site, "api_key", "") or "").strip():
+        inferred_type = "mteam"
+    if inferred_type in ("mteam", "peergo"):
+        return inferred_type
+    if inferred_type == "gazelle":
+        return "page"
+    if inferred_type == "rss" or (first_rss_url(options) and _truthy(options.get("rss_fetch"), True)):
+        return "rss"
+    return "page"
+
+
 @api_sites_bp.route("/api/sites/probe", methods=["POST"])
 @login_required
 def sites_probe():
@@ -970,21 +997,8 @@ def sites_probe():
     options["rss_max"] = sample
     site.options = options
 
-    # 报给界面的「来源」必须和真正跑起来的适配器一致：以前只看 site.type 显式值，
-    # type 留空（「自动（按凭证推断）」）的站点一律显示「站点列表页」——
-    # 只填了 API Key 的 M-Team 站明明是走 x-api-key 接口，却被说成网页抓取。
-    # 显式类型优先，其次按凭证推断（和 TorrentFetch.resolve_type 同口径），
-    # 都没命中再按「有 rss_url 且开着 rss_fetch 就是 RSS」的老规则。
-    explicit_type = str(getattr(site, "type", "") or "").strip().lower()
-    inferred_type = explicit_type
-    if not inferred_type and str(getattr(site, "api_key", "") or "").strip():
-        inferred_type = "mteam"
-    if inferred_type in ("mteam", "peergo"):
-        mode = inferred_type
-    elif inferred_type == "rss" or (first_rss_url(options) and _truthy(options.get("rss_fetch"), True)):
-        mode = "rss"
-    else:
-        mode = "page"
+    # 报给界面的「来源」必须和真正跑起来的适配器一致（口径见 _probe_mode）
+    mode = _probe_mode(site, options)
 
     allowed = {str(p).lower() for p in site_promos} or {"free", "free_2x"}
     exclude_hr = bool(site_exclude_hr)
