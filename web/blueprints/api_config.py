@@ -16,8 +16,10 @@ from config.config import (
     PROMOTION_META,
     PTBrushConfig,
     SiteModel,
+    first_rss_url,
     normalize_target_sites,
     parse_tracker_map,
+    rss_url_list,
     site_domain_of,
     site_key,
     validate_config_dict,
@@ -202,6 +204,11 @@ def _serialize_sites(sites) -> list:
     result = []
     for site in sites or []:
         options = site.options or {}
+        # 只配 rss_urls（手写 TOML 的多地址）的站点，options 里没有 rss_url 这个键：
+        # 直接读 options["rss_url"] 会让刷流配置页的站点表把「RSS 地址」显示成空，
+        # 用户以为站点没配源、或者顺手再填一遍，等于凭空多抓一轮。统一走 first_rss_url。
+        rss_url = first_rss_url(options)
+        rss_urls = rss_url_list(options)
         result.append(
             {
                 # 「参与刷流的站点」下拉的 value 直接用后端算出的稳定键（域名优先），
@@ -210,7 +217,10 @@ def _serialize_sites(sites) -> list:
                 "name": site.name,
                 "type": site.type or "",
                 "base_url": site.base_url or "",
-                "rss_url": options.get("rss_url") or "",
+                "rss_url": rss_url,
+                # 多地址配置额外带出来，前端只展示不写回；写回也不会把地址弄丢
+                "rss_urls": rss_urls,
+                "rss_multi_count": len(rss_urls),
                 "cookie": mask(site.cookie or ""),
                 "headers": [
                     {"key": h.key, "value": mask(h.value)} for h in (site.headers or [])
@@ -1099,7 +1109,9 @@ def config_health():
                 # Gazelle 音乐站全靠网页 Cookie 抓列表
                 valid = valid or bool(s.base_url and (s.cookie or has_header))
             elif resolved == "rss":
-                valid = valid or bool(health_options.get("rss_url"))
+                # 只认 rss_url 会让「只配了 rss_urls（多地址）」的站点在系统体检里
+                # 被标成「凭证缺失」，而它其实能正常抓种——跟 resolve_type 的口径对齐
+                valid = valid or bool(first_rss_url(health_options))
         if not valid:
             missing.append("sites[*].credentials")
     return jsonify({"ok": not missing, "missing": missing})

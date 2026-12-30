@@ -30,7 +30,7 @@ from typing import Any, Dict, List, Optional
 import requests
 from flask import Blueprint, jsonify, request
 
-from config.config import BrushConfig, PTBrushConfig, bare_host, site_domain_of
+from config.config import BrushConfig, PTBrushConfig, bare_host, first_rss_url, site_domain_of
 from web.auth import login_required
 from web.boolflag import truthy
 from web.preset_config import SHARE_KEYS, apply_preset, preview_preset
@@ -352,15 +352,12 @@ def _site_catalog() -> List[Dict[str, Any]]:
                 raw_domain = str(site.get("domain") or "").strip()
                 name = str(site.get("name") or "")
                 options = site.get("options") if isinstance(site.get("options"), dict) else {}
-                raw_url = str(site.get("base_url") or (options or {}).get("rss_url") or "")
+                raw_url = str(site.get("base_url") or first_rss_url(options) or "")
             else:
                 raw_domain = str(getattr(site, "domain", "") or "").strip()
                 name = str(getattr(site, "name", "") or "")
                 options = getattr(site, "options", None) or {}
-                raw_url = str(
-                    getattr(site, "base_url", "")
-                    or ((options.get("rss_url") if isinstance(options, dict) else "") or "")
-                )
+                raw_url = str(getattr(site, "base_url", "") or first_rss_url(options) or "")
             # 没有显式 domain 的站点（CookieCloud 一键加的站只写 base_url、手写 config.toml
             # 也只填 base_url）：这里必须和站点页、刷流、tracker 归属同一口径推域名，
             # 否则这些站在参数广场永远显示「未配置」，点进去也没有「本站已配置」标记。

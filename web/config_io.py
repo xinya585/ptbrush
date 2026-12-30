@@ -23,7 +23,7 @@ try:
 except ImportError:  # pragma: no cover
     import tomli as tomllib  # type: ignore
 
-from config.config import CONFIG_FILE_PATH, site_domain_of
+from config.config import CONFIG_FILE_PATH, first_rss_url, site_domain_of
 from web.config_serializer import is_masked
 
 # 可重入：一个请求里往往是「进锁 → 改 → atomic_write（内部也要进同一把锁）」
@@ -173,14 +173,20 @@ def merge_with_mask(old: Dict[str, Any], new: Dict[str, Any]) -> Dict[str, Any]:
         # 按域名键匹配老站点（站点名可以改，域名键更稳）；匹配不到再按位置 / 站点名兜底
         old_site = {}
         domain = site_domain_of(
-            site.get("domain") or site.get("base_url") or (site.get("options") or {}).get("rss_url") or ""
+            site.get("domain")
+            or site.get("base_url")
+            # 只配 rss_urls（多地址）的站点三个字段都是空，推不出 domain 就会掉到
+            # 「按位置 / 站点名」兜底：同一次保存里改了站名，老站点匹配不上，
+            # options（含 rss_urls / pages / limit_*）与 domain 会被整段覆盖成新的几个键
+            or first_rss_url(site.get("options") or {})
+            or ""
         )
         if domain:
             for cand in old_sites:
                 cand_domain = site_domain_of(
                     cand.get("domain")
                     or cand.get("base_url")
-                    or (cand.get("options") or {}).get("rss_url")
+                    or first_rss_url(cand.get("options") or {})
                     or ""
                 )
                 if cand_domain and cand_domain == domain:

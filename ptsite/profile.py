@@ -414,9 +414,15 @@ def _mteam_uid(site: SiteModel) -> str:
     uid = str(opts.get("uid") or "").strip()
     if uid.isdigit():
         return uid
-    rss = str(opts.get("rss_url") or "")
-    m = re.search(r"[?&]uid=(\d+)", rss)
-    return m.group(1) if m else ""
+    # 只配 rss_urls（多地址）的站点没有 rss_url 这个键，只看 rss_url 会把 uid 丢掉，
+    # 请求就退化成「不带 uid」——馒头那边能返自己数据，但一旦账号解析不到就整站没流量
+    from config.config import rss_url_list
+
+    for rss in rss_url_list(opts):
+        m = re.search(r"[?&]uid=(\d+)", rss)
+        if m:
+            return m.group(1)
+    return ""
 
 
 def _mteam_profile(site: SiteModel, api_base: str, headers: Dict[str, str], timeout: int) -> Dict:

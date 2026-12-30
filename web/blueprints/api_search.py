@@ -90,7 +90,7 @@ def search_site_list():
     /api/sites 为了站点配置页要聚合 qB 做种数，没配下载器时会卡十几秒，
     搜片页只需要「名字 + 域名 + 类型」，单开一个快接口。
     """
-    from config.config import site_domain_of
+    from config.config import first_rss_url, site_domain_of
     from web.site_store import list_sites_raw
 
     def _resolved_type(raw: dict) -> str:
@@ -126,7 +126,9 @@ def search_site_list():
     for raw in list_sites_raw():
         domain = str(raw.get("domain") or "").strip().lower()
         if not domain:
-            domain = site_domain_of(raw.get("base_url") or (raw.get("options") or {}).get("rss_url") or "") or ""
+            # 只配 rss_urls（多地址）的站点推不出 domain 就会退到站点名当 key，
+            # 搜片页的站点筛选与站点配置页（用域名键）对不上
+            domain = site_domain_of(raw.get("base_url") or first_rss_url(raw.get("options") or {}) or "") or ""
         sites.append({
             "name": str(raw.get("name") or ""),
             "key": domain or str(raw.get("name") or ""),
@@ -740,11 +742,11 @@ _TID_RE = re.compile(r"^[A-Za-z0-9]{1,40}$")
 
 
 def _site_key_of(site) -> str:
-    from config.config import site_domain_of
+    from config.config import first_rss_url, site_domain_of
 
     return (
         str(getattr(site, "domain", "") or "")
-        or site_domain_of(getattr(site, "base_url", "") or (getattr(site, "options", None) or {}).get("rss_url") or "")
+        or site_domain_of(getattr(site, "base_url", "") or first_rss_url(getattr(site, "options", None) or {}) or "")
         or str(getattr(site, "name", "") or "")
     )
 

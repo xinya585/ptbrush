@@ -59,7 +59,14 @@ class RssSpider(BaseSiteSpider):
         for item_url in multi if isinstance(multi, (list, tuple)) else []:
             if isinstance(item_url, str) and item_url.strip():
                 urls.append(item_url.strip())
-        self.rss_urls: List[str] = urls
+        # 同一个地址出现两次（rss_url 与 rss_urls 第一条重复 / 手写 TOML 里写重了）时
+        # 以前会顺序抓两遍：站点请求量凭空翻倍、更容易吃 429，条目也会在同轮重复产出。
+        # 去重保序，别的行为不变。
+        deduped: List[str] = []
+        for _u in urls:
+            if _u not in deduped:
+                deduped.append(_u)
+        self.rss_urls: List[str] = deduped
         if not self.rss_urls:
             raise ValueError(f"[{self.site_name}] rss 适配器需要在 options 里填 rss_url")
         self.default_free_hours = max(

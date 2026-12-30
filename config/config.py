@@ -427,6 +427,29 @@ def first_rss_url(options) -> str:
     return ""
 
 
+def rss_url_list(options) -> List[str]:
+    """站点 options 里的全部 RSS 地址（`rss_url` 在前，`rss_urls` 依次追加，去重保序）。
+
+    `rss_urls` 是手写 TOML 的自由项，可能是单个字符串、也可能混着非字符串脏值；
+    只配 `rss_url` 的站点行为不变（列表里就只有那一条）。界面展示、导出、日志
+    需要「几条源」时用这个函数，别再各自去猜 options 里的结构。
+    """
+    opts = options if isinstance(options, dict) else {}
+    out: List[str] = []
+    single = str(opts.get("rss_url") or "").strip()
+    if single:
+        out.append(single)
+    multi = opts.get("rss_urls")
+    if isinstance(multi, str):
+        multi = [multi]
+    for item in multi if isinstance(multi, (list, tuple)) else []:
+        if isinstance(item, str) and item.strip():
+            url = item.strip()
+            if url not in out:
+                out.append(url)
+    return out
+
+
 def site_domain_of(url: str) -> str:
     """
     把一个地址归一成站点域名键。
