@@ -587,14 +587,34 @@ class NexusPhpSpider(BaseSiteSpider):
 
         rss_rows 恒为正值（0/不填在初始化时已经落到 DEFAULT_RSS_ROWS），
         这里不再有「原样请求」的分支，避免用户地址里写死 rows=10 又把窗口卡小。
+
+        改写时必须是「键值对列表」，不能先 dict(parse_qsl(...))：NexusPHP 的
+        torrentrss.php 用重复键表达多选条件（我堡的
+        `standard[]=2&standard[]=1&standard[]=5` 就是把三类一起勾上），
+        dict 只留最后一个值，等于把用户配的筛选条件悄悄改成单选 ——
+        RSS 直接少一大半条目，日志、仪表盘上都看不出原因。
         """
         url = self.rss_url
         if self.rss_rows <= 0:
             return url
         parts = urlsplit(url)
-        query = dict(parse_qsl(parts.query, keep_blank_values=True))
-        query["rows"] = str(self.rss_rows)
-        return urlunsplit((parts.scheme, parts.netloc, parts.path, urlencode(query), parts.fragment))
+        pairs = parse_qsl(parts.query, keep_blank_values=True)
+        rows = str(self.rss_rows)
+        out: List[tuple] = []
+        replaced = False
+        for key, value in pairs:
+            if key.lower() == "rows":
+                # 地址里重复写了 rows 时只留一个（多值会让站点按最后一个算，行为不可预期），
+                # 键名沿用用户自己的大小写
+                if replaced:
+                    continue
+                out.append((key, rows))
+                replaced = True
+            else:
+                out.append((key, value))
+        if not replaced:
+            out.append(("rows", rows))
+        return urlunsplit((parts.scheme, parts.netloc, parts.path, urlencode(out), parts.fragment))
 
     @staticmethod
     def _rss_fields(item) -> Dict[str, str]:
