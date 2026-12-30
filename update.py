@@ -399,11 +399,31 @@ def check(timeout: int = 10) -> Dict[str, Any]:
     latest = str(data.get("version") or "").strip()
     current = get_version()
 
-    if deploy_mode() == "linux" and not platform.get("url"):
+    if not platform.get("url") and upgradeable():
+        # 清单里这个部署方式的安装包还没传上来：状态必须一起改掉，不能只写一句 error
+        # 就把原来的 has_update 留着——界面上会出现「有新版本 1.4.19」＋点「下载」回
+        # 「当前没有可下载的更新，请先检查更新」，自己把自己的结论推翻。
+        label = {"linux": "Linux 安装包", "windows": "Windows 安装包"}.get(deploy_mode(), "安装包")
         with _lock:
-            _state["error"] = "版本清单里还没有 Linux 安装包，稍后再试"
+            _state["error"] = f"版本清单里还没有{label}，稍后再试"
             _state["checked_at"] = time.time()
+            _state["current"] = current
+            _state["latest"] = latest
+            _state["has_update"] = False
+            _state["url"] = None
+            _state["manifest_source"] = best["node"]
         return state()
+
+    # 已经下好、校验过的安装包要能跨过这次检查继续用：老逻辑每次 check 都把
+    # downloaded/ready 清成空，6 小时一轮的后台自动检查（或者用户随手再点一次
+    # 「检查更新」）之后，刚下好的包在界面上就没了，点「立即更新」只回一句
+    # 「还没有下载好的更新包」，看着像上一轮下载白做了。
+    keep_downloaded = None
+    prev = state()
+    if prev.get("ready") and prev.get("downloaded") and str(prev.get("latest") or "") == latest:
+        prev_path = Path(str(prev["downloaded"]))
+        if _package_ok(prev_path, platform.get("size"), (platform.get("sha256") or "").lower() or None):
+            keep_downloaded = str(prev_path)
 
     with _lock:
         _state.update(
@@ -420,8 +440,8 @@ def check(timeout: int = 10) -> Dict[str, Any]:
                 "mirrors": data.get("mirrors") or {},
                 "platform_key": key,
                 "deploy": deploy_mode(),
-                "downloaded": None,
-                "ready": False,
+                "downloaded": keep_downloaded,
+                "ready": bool(keep_downloaded),
                 "checked_at": time.time(),
                 "error": None,
                 "manifest_source": best["node"],
