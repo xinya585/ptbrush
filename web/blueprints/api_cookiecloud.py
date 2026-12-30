@@ -22,6 +22,7 @@ from ptsite.cookiecloud_sync import fingerprint, merge_into_sites, record_sync, 
 from ptsite import ptnames
 from ptsite.ptlist import count_pt, get_lists, lookup, skip_reason
 from web.auth import login_required
+from web.boolflag import truthy
 from web.config_io import atomic_write, locked_update, read_raw
 from web.config_serializer import is_masked
 
@@ -225,8 +226,10 @@ def add_pt_sites():
     if not cookie_data:
         return jsonify({"ok": False, "message": "CookieCloud 里没有 cookie_data，插件可能还没上传过数据"}), 200
 
-    lists = get_lists(force=bool(body.get("refresh_list")))
-    names = ptnames.get_names(force=bool(body.get("refresh_list")))
+    # "false" 走 bool() 会变成强制刷新：同一份清单连着请求两次就把上游拉两遍
+    force_refresh = truthy(body.get("refresh_list"), False)
+    lists = get_lists(force=force_refresh)
+    names = ptnames.get_names(force=force_refresh)
 
     def _apply(raw):
         sites = raw.get("sites") or []

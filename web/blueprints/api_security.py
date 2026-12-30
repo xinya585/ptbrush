@@ -17,6 +17,7 @@ from flask import Blueprint, jsonify, request
 from config.config import COOKIECLOUD_TRIGGERS, PTBrushConfig, build_proxy_url, validate_config_dict
 from ptsite.cookiecloud_sync import read_state
 from web.auth import is_login_required, login_required
+from web.boolflag import truthy
 from web.config_io import atomic_write, read_raw, with_config_lock
 from web.config_serializer import MASKED_SENTINEL
 from web.runtime import reschedule_cookiecloud
@@ -41,7 +42,9 @@ def _serialize_proxy(raw: dict) -> dict:
 
 
 def _validated_proxy(body: dict) -> dict:
-    enabled = bool(body.get("enabled", False))
+    # 请求体里传的是 "false" 时 bool("false") 是 True：会把系统代理「关」存成「开」，
+    # 下一轮抓种/加种/校验全走代理（地址没填时还会误报「请填写代理地址」）。
+    enabled = truthy(body.get("enabled"), False)
     proxy_type = (body.get("type") or "http").strip().lower()
     host = (body.get("host") or "").strip()
     try:

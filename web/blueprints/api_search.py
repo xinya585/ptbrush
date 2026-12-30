@@ -29,6 +29,7 @@ from loguru import logger
 
 from paths import data_dir
 from web.auth import login_required
+from web.boolflag import truthy
 from web.search_store import (
     get_settings,
     public_view,
@@ -143,7 +144,8 @@ def search_site_toggle():
     domain = str(payload.get("domain") or "").strip().lower()
     if not domain:
         return jsonify({"error": "缺少站点域名"}), 400
-    enabled = bool(payload.get("enabled"))
+    # 传 "false"/"0" 时 bool() 是 True，会把「关掉这个站的搜索」存成「打开」
+    enabled = truthy(payload.get("enabled"), False)
     set_site_flag(domain, enabled)
     return jsonify({"ok": True, "domain": domain, "enabled": enabled, "sites": site_flags()})
 

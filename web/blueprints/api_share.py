@@ -32,6 +32,7 @@ from flask import Blueprint, jsonify, request
 
 from config.config import BrushConfig, PTBrushConfig, bare_host, site_domain_of
 from web.auth import login_required
+from web.boolflag import truthy
 from web.preset_config import SHARE_KEYS, apply_preset, preview_preset
 from web.presets import (
     CUSTOM_SLOT_COUNT,
@@ -697,7 +698,8 @@ def api_share_publish():
                 "note": note,
                 "site": site,
                 "brush": brush,
-                "ip_public": bool(body.get("ip_public")),
+                # 传 "false" 时 bool() 是 True：会把「不公开 IP」发成「公开 IP」
+                "ip_public": truthy(body.get("ip_public"), False),
                 "client_version": _version(),
             },
         )
