@@ -687,6 +687,9 @@ def _seed_time_preview(old_dict, new_dict):
     统计口径和条件删种一致：扣掉保护名单、逐颗走 `_delete_reason` 判，只数「做种时长」
     这条命中的——H&R 种按站点时数单独回收、不受这里改小影响，以前把它一起数进去，
     提示里的颗数会比实际删的多。H&R 名单读不到就不报数字。
+    **手动暂停/停止的种子也要扣掉**（`USER_PAUSED_STATES`）：条件删种对这类种子一律跳过，
+    它们的做种时长停在暂停那一刻、早就超过阈值，不扣的话改小保种时间会弹「有 N 颗已到期」，
+    实际一颗都不删（提示数字比真实动作大）。
     下载器读不到就返回 None（不挡保存，也不编数字）。
     """
     try:
@@ -701,7 +704,7 @@ def _seed_time_preview(old_dict, new_dict):
         return None
     qbs: list = []
     try:
-        from tasks.services import QBTorrentService
+        from tasks.services import USER_PAUSED_STATES, QBTorrentService
 
         svc = QBTorrentService()
         qbs = list(getattr(svc, "_qbs", None) or [])
@@ -712,10 +715,16 @@ def _seed_time_preview(old_dict, new_dict):
         if hr_keys is None:
             return None
         hit = 0
+        skipped_paused = 0
         for qb in svc._qbs:
             try:
                 for t in qb.torrents:
                     if svc._is_protected(t, keep):
+                        continue
+                    if (getattr(t, "state", "") or "") in USER_PAUSED_STATES:
+                        # 条件删种对暂停/停止的种一律跳过（暂停后做种时长不再增长，
+                        # 改小阈值时它们照样「已到期」），预览不扣掉就会多报颗数
+                        skipped_paused += 1
                         continue
                     key = (str(getattr(t, "site", "") or ""), str(getattr(t, "torrent_id", "") or ""))
                     reason = svc._delete_reason(t, key in hr_keys, float(hr_keys.get(key, 0) or 0))
@@ -724,7 +733,12 @@ def _seed_time_preview(old_dict, new_dict):
             except Exception as e:  # noqa: BLE001
                 logger.warning(f"统计保种时间命中数失败：{e}")
                 return None
-        return {"seed_time": new_t, "hit": hit, "per_round": per_round}
+        return {
+            "seed_time": new_t,
+            "hit": hit,
+            "per_round": per_round,
+            "skipped_paused": skipped_paused,
+        }
     except Exception as e:  # noqa: BLE001
         logger.warning(f"保种时间预览不可用：{e}")
         return None

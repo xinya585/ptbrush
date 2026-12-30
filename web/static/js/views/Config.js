@@ -329,8 +329,12 @@ export default defineComponent({
                     const cap = pv.per_round > 0
                         ? `每轮最多删 ${pv.per_round} 颗，其余在后续轮次依次删除`
                         : '未设置每轮上限，会一次性全部删除';
+                    // 手动暂停/停止的种不参与任何自动删种，提示里说清已被排除
+                    const paused = pv.skipped_paused > 0
+                        ? `（另有 ${pv.skipped_paused} 颗你手动暂停/停止的种，不会被删）`
+                        : '';
                     ElMessage.warning({
-                        message: `保种时间改成 ${pv.seed_time} 小时后，当前有 ${pv.hit} 颗种子已到期：${cap}。`,
+                        message: `保种时间改成 ${pv.seed_time} 小时后，当前有 ${pv.hit} 颗种子已到期：${cap}。${paused}`,
                         duration: 8000,
                     });
                 }
