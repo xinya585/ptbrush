@@ -262,6 +262,19 @@ class TorrentFetch:
             logger.warning(f"[{self.site_name}] 核对种子 {torrent_id} 状态时出错，按「不动」处理: {e}")
             return None
 
+    def state_check_supported(self) -> bool:
+        """适配器自己实现了 torrent_state 吗（能直接给出 missing/exists/frozen）。
+
+        base.BaseSiteSpider 的默认实现只回 None，所以「继承了但还是 None」不等于没实现。
+        调用方（Tracker 报错核对）在 state 为 None 时本来会再走一次 torrent_missing 兜底，
+        但 NexusPHP 的 torrent_missing 内部就是再调一次 torrent_state —— 同一颗种子在同一
+        轮里对站点打两次详情页，Cookie 失效、429 限流的站上纯属浪费，还可能把本来就紧张
+        的请求配额挤掉。只有没实现 torrent_state 的适配器（M-Team 这类走接口判断的）才需要
+        兜底。
+        """
+        fn = getattr(type(self._spider), "torrent_state", None)
+        return fn is not None and fn is not BaseSiteSpider.torrent_state
+
     def find_torrent_id(self, name: str) -> str:
         """按种子名在站内搜出种子 ID（映射缺失时的兜底）。
 

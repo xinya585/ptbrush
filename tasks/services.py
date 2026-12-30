@@ -3938,8 +3938,11 @@ class QBTorrentService():
                     fn = getattr(fetcher, "torrent_state", None)
                     if fn is not None:
                         state = fn(tid)
-                    if state is None:
-                        # 兼容没有 torrent_state 的适配器：退回布尔判断
+                    if state is None and not fetcher.state_check_supported():
+                        # 兼容没有 torrent_state 的适配器：退回布尔判断。
+                        # 适配器自己实现了 torrent_state 的（NexusPHP）不再兜底：它的
+                        # torrent_missing 内部就是再调一次 torrent_state，再问一遍等于同一颗
+                        # 种在同一轮里对站点打两次详情页，Cookie 失效/限流的站上纯浪费。
                         missing = fetcher.torrent_missing(tid)
                         state = "missing" if missing is True else ("exists" if missing is False else None)
                 except Exception as e:  # noqa: BLE001

@@ -46,13 +46,24 @@ _POSTER_PATH_RE = re.compile(r"^/[A-Za-z0-9._\-/]{1,200}$")
 
 _IMAGE_LOCK = threading.Lock()
 _HTTP_TIMEOUT = 15
+# 每线程一个 Session（见 _http_session）
+_HTTP_TL = threading.local()
 
 
 def _http_session() -> requests.Session:
-    """TMDB 和海报都直连；容器里就算配了代理环境变量也不自动接手，行为可预期。"""
-    session = requests.Session()
-    session.trust_env = False
-    session.headers.update({"Accept": "application/json"})
+    """TMDB 和海报都直连；容器里就算配了代理环境变量也不自动接手，行为可预期。
+
+    按线程复用同一个 Session：以前每次调用都新建 Session 且没人 close，海报一张图最多
+    重试 3 次就是 3 个连接池 + 一堆 socket 挂在垃圾回收队列里，搜片页一屏十几张图就是
+    十几个；图片缓存命中后不再请求，但冷启动那一次照样是成批的。Session 不跨线程共享
+    （requests 的连接池不是线程安全的），每个请求线程自己一个，用完随线程回收。
+    """
+    session = getattr(_HTTP_TL, "session", None)
+    if session is None:
+        session = requests.Session()
+        session.trust_env = False
+        session.headers.update({"Accept": "application/json"})
+        _HTTP_TL.session = session
     return session
 
 
