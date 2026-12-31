@@ -544,23 +544,28 @@ def _rss_allowed_map(config) -> Dict[str, Set[str]]:
     return allowed
 
 
-def _rss_ids_for(config, site_name: str) -> Optional[Set[str]]:
+def _rss_ids_for(config, site_name: str, allowed_map: Optional[Dict[str, Set[str]]] = None) -> Optional[Set[str]]:
     """该站点本轮允许选的 RSS 种子 id；None 表示不是 RSS 站点（或还没抓过，不过滤）。
 
     注意：空集合是有效返回值（这一轮 RSS 没有可下条目），和 None 的「没有限制」不是一回事。
+    allowed_map 传进来时直接用：调用方一次要问多个站时，别每站都把轮次文件读一遍。
     """
-    return _rss_allowed_map(config).get(str(site_name))
+    if allowed_map is None:
+        allowed_map = _rss_allowed_map(config)
+    return allowed_map.get(str(site_name))
 
 
-def _site_pool_cond(config, site_name: str):
+def _site_pool_cond(config, site_name: str, allowed_map: Optional[Dict[str, Set[str]]] = None):
     """单站候选条件：RSS 站点锁在最近一轮 RSS 条目里，其它站按原样。
 
     除了轮次 id，再补一条「最近 RSS_ROUND_KEEP_MINUTES 分钟内被 RSS 抓过」的兜底：
     updated_time 只在抓种入库时写，等价于「这一轮 RSS 里确实见过它」。轮次文件写失败、
     或者某一轮中途断掉漏记 id 时，这些已入库的真实候选仍然能被选中，不会变成死数据。
+
+    allowed_map 是 `_rss_allowed_map` 的结果，多站一起拼条件时由调用方算一次传下来。
     """
     cond = TorrentDB.site == site_name
-    ids = _rss_ids_for(config, site_name)
+    ids = _rss_ids_for(config, site_name, allowed_map)
     if ids is None:
         return cond
     if not ids:
@@ -572,10 +577,16 @@ def _site_pool_cond(config, site_name: str):
 
 
 def _sites_pool_cond(config, names: List[str]):
-    """多站候选条件：逐站拼 OR，各自套自己的 RSS 限制。"""
+    """多站候选条件：逐站拼 OR，各自套自己的 RSS 限制。
+
+    轮次白名单只读一次：以前每个站点各自调一次 `_rss_allowed_map`，一次选种要把
+    rss_round.json 读 N 遍、把站点配置过 N×N 遍；站点多的时候（17 站）纯属白读，
+    而且两次读之间若正好抓种写了轮次，同一次选种里不同站点会拿不同版本的白名单。
+    """
     cond = None
+    allowed = _rss_allowed_map(config)
     for name in names:
-        piece = _site_pool_cond(config, name)
+        piece = _site_pool_cond(config, name, allowed)
         cond = piece if cond is None else (cond | piece)
     return cond
 
@@ -1058,7 +1069,7 @@ class PtTorrentService():
                 # 站点抓到一半断掉（某条脏数据、详情取链异常）时 ok=False，但前面已经入库的
                 # 条目是这一轮真实 RSS 条目：不记进轮次的话，它们会「库里有、白名单没有」，
                 # 选种阶段永远看不见，等于白抓。所以有入库条目就照记（空轮次语义不受影响）。
-                self._write_rss_round(site, site_ids)
+                self._write_rss_round(site, site_ids, keep_names=[str(s.name) for s in (config.sites or [])])
                 if not round_ok:
                     reason = str(getattr(torrent_fetcher, "rss_empty_reason", "") or "").strip()
                     logger.warning(
@@ -1176,7 +1187,7 @@ class PtTorrentService():
             logger.debug(f"读取已刷种子 id 失败（不影响抓种）: {e}")
             return set()
 
-    def _write_rss_round(self, site: Any, ids: List[str]) -> None:
+    def _write_rss_round(self, site: Any, ids: List[str], keep_names: Optional[Sequence[str]] = None) -> None:
         """记下某站最近一轮 RSS 的种子 id（按站点名存，同一站多份解析器也只有一份）。
 
         上一轮记录不再直接丢弃：RSS 站点的候选池就锁在这份 id 里，轮次一覆盖，上一轮
@@ -1190,10 +1201,14 @@ class PtTorrentService():
 
         读改写整体加锁：抓种线程和网页端触发的抓取可能同时写这个文件，先读后写不加锁
         会把另一份刚写进去的站点条目覆盖掉（表现为「某一站刚抓的候选选不到」）。
+
+        keep_names 传了配置里的全部站点名时，顺手把已从配置里删掉/改名的站点记录清掉：
+        这些键不会再被任何站点命中（选种按当前站点名取），留着只会让文件越来越长。
         """
         path = _rss_round_file()
         now = datetime.now()
         new_ids = [str(i) for i in ids if str(i).strip()]
+        keep = {str(n).strip() for n in (keep_names or []) if str(n).strip()}
         with _RSS_ROUND_LOCK:
             data: Dict[str, object] = {}
             try:
@@ -1203,6 +1218,12 @@ class PtTorrentService():
                         data = raw
             except Exception:
                 data = {}
+            if keep:
+                dropped = [k for k in data if k not in keep and k != str(site.name)]
+                for k in dropped:
+                    data.pop(k, None)
+                if dropped:
+                    logger.info("RSS 轮次文件清理掉停用/改名站点的旧记录: " + "、".join(dropped[:8]))
             prev = data.get(str(site.name))
             merged = _merge_rss_round_ids(prev, new_ids, now)
             data[str(site.name)] = {
@@ -4471,10 +4492,13 @@ class BrushService():
         if rotate_download:
             per_site_pool = max(count * 20, 120)
             candidates = []
+            # 轮次白名单一次读齐：下面每个站点都要用它拼自己的候选条件
+            rss_allowed = _rss_allowed_map(self._config)
             for name in names:
                 rows = list(
                     TorrentDB.select()
-                    .where((TorrentDB.brushed == False) & _site_pool_cond(self._config, name))  # noqa: E712
+                    .where((TorrentDB.brushed == False)  # noqa: E712
+                           & _site_pool_cond(self._config, name, rss_allowed))
                     .order_by(TorrentDB.score.desc())
                     .limit(per_site_pool)
                 )
