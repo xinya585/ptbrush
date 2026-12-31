@@ -1228,17 +1228,46 @@ class PtTorrentService():
         # 发布时间由适配器解析，解析不到就是 None——绝不能用入库时间顶替，
         # 否则「发布时间范围」会把刚入库的老种当成新种放过去。
         pub_time = getattr(torrent, "pub_time", None)
+        hr_new = bool(getattr(torrent, "hit_and_run", False))
+        try:
+            hr_hours_new = float(getattr(torrent, "hr_hours", 0) or 0)
+        except (TypeError, ValueError):
+            hr_hours_new = 0.0
         logger.info(f"正在更新种子信息: 站点={torrent.site}, ID={torrent.id}, 名称={torrent.name}")
+        # H&R 的两个字段故意不进 on_conflict 的更新字典：适配器拿不到详情页时给的是
+        # (hit_and_run=False, hr_hours=0)，那是「没读到」，不是「站点说这颗不是 H&R」——
+        # 详情页请求失败（登录墙/2FA/错误页）和「这颗已经刷过、跳过详情」都会走到这条。
+        # 以前它们跟着无条件覆盖：一颗 72 小时的彩虹岛 H&R 种，下一轮抓种后库里就变成
+        # 「非 H&R、0 小时」，低速/等不到下载/免费到期/保种总量这些规则按普通种照删，
+        # 站点那边照样记 H&R 处罚。与上面 name/size 同一口径：读到的才写，而且只往保守方向写。
         TorrentDB.insert(name=torrent.name, site=torrent.site, torrent_id=torrent.id, leechers=torrent.leechers, seeders=torrent.seeders,
                          size=torrent.size, free_end_time=torrent.free_end_time, score=torrent.score,
-                         promotion=torrent.promotion, hit_and_run=torrent.hit_and_run,
-                         hit_and_run_hours=float(getattr(torrent, "hr_hours", 0) or 0),
+                         promotion=torrent.promotion, hit_and_run=hr_new,
+                         hit_and_run_hours=hr_hours_new,
                          pub_time=pub_time,
                          ).on_conflict(conflict_target=[TorrentDB.site, TorrentDB.torrent_id], update=dict(
                              updated_time=updated_time, leechers=torrent.leechers, seeders=torrent.seeders,
                              free_end_time=torrent.free_end_time, score=torrent.score,
-                             promotion=torrent.promotion, hit_and_run=torrent.hit_and_run,
-                             hit_and_run_hours=float(getattr(torrent, "hr_hours", 0) or 0))).execute()
+                             promotion=torrent.promotion)).execute()
+        # 已有的 H&R 标记不会被「没读到」清掉：只补写 True，时长只往大了写。
+        if hr_new:
+            try:
+                (TorrentDB.update(hit_and_run=True)
+                 .where((TorrentDB.site == torrent.site)
+                        & (TorrentDB.torrent_id == torrent.id)
+                        & (TorrentDB.hit_and_run != True))  # noqa: E712
+                 .execute())
+            except Exception as e:  # noqa: BLE001
+                logger.warning(f"补写 H&R 标记失败（不影响入库）: {e}")
+        if hr_hours_new > 0:
+            try:
+                (TorrentDB.update(hit_and_run_hours=hr_hours_new)
+                 .where((TorrentDB.site == torrent.site)
+                        & (TorrentDB.torrent_id == torrent.id)
+                        & (TorrentDB.hit_and_run_hours < hr_hours_new))
+                 .execute())
+            except Exception as e:  # noqa: BLE001
+                logger.warning(f"补写 H&R 时长失败（不影响入库）: {e}")
         # 名字和体积「有条件地」刷新，故意不放进 on_conflict 的更新字典：
         # 站点重新发布（改标题、改体积）时要跟着改，但这一轮解析失败拿到的
         # 空名字 / 0 体积绝不能写回库里——一旦覆盖，上一次解析正确的值就没了：
