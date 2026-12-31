@@ -174,11 +174,19 @@ export default defineComponent({
             if (mq && mq.removeEventListener) mq.removeEventListener('change', applyViewport);
         });
 
+        // 右侧「加入 QQ 群」浮标：竖排文字贴在状态栏上方，点一下从右侧滑出二维码面板。
+        const qqOpen = ref(false);
+
+        function toggleQq() {
+            qqOpen.value = !qqOpen.value;
+        }
+
         return {
             authState, logout, version, headerPadRight, isMobile, menuOpen,
             whatsNew, whatsNewOpen, whatsNewNever, whatsNewKind,
             openWhatsNew, openChangelog, onWhatsNewClosed,
             noticeText, noticeScroll, noticeBox,
+            qqOpen, toggleQq,
         };
     },
     template: `
@@ -359,6 +367,22 @@ export default defineComponent({
                     </div>
                 </template>
             </el-dialog>
+
+            <!-- 右侧浮标 + 滑出式二维码面板：不占正文宽度，点开才出现 -->
+            <div class="qq-panel" :class="{ 'is-open': qqOpen }">
+                <div class="qq-panel-head">
+                    <span class="qq-panel-title">加入 QQ 群</span>
+                </div>
+                <img class="qq-panel-qr" src="/static/img/qq-group.png?v=1" alt="PTBrush QQ 群二维码" />
+                <div class="qq-panel-tip">手机 QQ 扫一扫加入交流群</div>
+                <div class="qq-panel-hint">反馈问题 · 交流参数 · 跟进更新</div>
+            </div>
+            <button class="qq-tab" :class="{ 'is-open': qqOpen }" type="button"
+                :aria-expanded="qqOpen ? 'true' : 'false'"
+                :title="qqOpen ? '收起 QQ 群二维码' : '点击查看 QQ 群二维码'"
+                @click="toggleQq">
+                <span class="qq-tab-text">加入QQ群</span>
+            </button>
         </el-container>
     `,
 });

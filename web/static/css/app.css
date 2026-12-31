@@ -7413,3 +7413,96 @@ body {
     background: linear-gradient(150deg, #f2f6fd, #e8effa);
     border-radius: 4px;
 }
+/* ---------- 右侧「加入 QQ 群」浮标：竖排文字贴状态栏上方，点开从右向左滑出二维码 ---------- */
+.qq-tab {
+    position: fixed;
+    right: 0;
+    bottom: 58px;
+    z-index: 2001;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 14px 8px;
+    border: none;
+    border-radius: 10px 0 0 10px;
+    background: linear-gradient(180deg, #22d3ee 0%, #2563eb 100%);
+    color: #ffffff;
+    font-family: inherit;
+    font-size: 13px;
+    font-weight: 500;
+    line-height: 1;
+    letter-spacing: 1px;
+    cursor: pointer;
+    box-shadow: -2px 6px 18px rgba(37, 99, 235, .30);
+    transition: right .3s cubic-bezier(.22, .61, .36, 1), transform .2s ease, box-shadow .2s ease;
+}
+.qq-tab:hover {
+    transform: translateX(-2px);
+    box-shadow: -3px 8px 22px rgba(37, 99, 235, .38);
+}
+/* 展开后浮标跟着面板一起往左挪，留在面板外沿当收起把手 */
+.qq-tab.is-open {
+    right: 268px;
+    background: linear-gradient(180deg, #0ea5e9 0%, #1d4ed8 100%);
+}
+.qq-tab-text {
+    writing-mode: vertical-rl;
+    text-orientation: upright;
+    white-space: nowrap;
+}
+
+.qq-panel {
+    position: fixed;
+    right: 0;
+    bottom: 58px;
+    z-index: 2000;
+    width: 268px;
+    padding: 14px 16px 16px;
+    background: #ffffff;
+    border-radius: 14px 0 0 14px;
+    box-shadow: -10px 10px 34px rgba(15, 23, 42, .18);
+    transform: translateX(100%);
+    transition: transform .3s cubic-bezier(.22, .61, .36, 1);
+    pointer-events: none;
+}
+.qq-panel.is-open {
+    transform: translateX(0);
+    pointer-events: auto;
+}
+.qq-panel-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    margin-bottom: 10px;
+}
+.qq-panel-title {
+    font-size: 14px;
+    font-weight: 600;
+    color: #0f172a;
+    letter-spacing: .3px;
+}
+.qq-panel-qr {
+    display: block;
+    width: 100%;
+    max-width: 236px;
+    margin: 0 auto;
+    border-radius: 10px;
+    background: #ffffff;
+}
+.qq-panel-tip {
+    margin-top: 10px;
+    text-align: center;
+    font-size: 12px;
+    color: #334155;
+}
+.qq-panel-hint {
+    margin-top: 3px;
+    text-align: center;
+    font-size: 11px;
+    color: #94a3b8;
+}
+@media (max-width: 820px) {
+    .qq-tab { bottom: 46px; padding: 12px 7px; font-size: 12px; }
+    .qq-panel { bottom: 46px; width: min(268px, 84vw); }
+    .qq-tab.is-open { right: min(268px, 84vw); }
+}
