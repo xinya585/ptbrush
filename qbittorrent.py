@@ -560,13 +560,12 @@ class QBittorrent:
         contents = self._content_paths(targets)
 
         for attempt in (1, 2):
+            req_error = ""
             try:
                 self.qb.torrents_delete(delete_files=True, torrent_hashes=list(targets))
             except Exception as e:
+                req_error = str(e)
                 logger.warning(f"删除种子失败（第 {attempt} 次）: {e}")
-                if attempt == 2:
-                    return False, gone, list(targets)
-                continue
 
             left = self._still_present(targets)
             # 删过一次就把 5 秒的种子列表缓存作废：同一轮检查里后面还有
@@ -574,6 +573,12 @@ class QBittorrent:
             # 会把已经删掉的种子再删一遍（日志谎报「删除未成功」），更糟的是保种总量按旧值
             # 算偏大，会多删几颗本来能留的种子。作废缓存后每条规则都按当下真实列表判。
             self._scan_cache = None
+            if req_error and left is None:
+                # 请求报错、反查也失败：判断不了到底删没删。按「没删成」返回，
+                # 下一轮规则再试一次（种子真没了也不会再命中，不会误删别的）。
+                if attempt == 2:
+                    return False, gone, list(targets)
+                continue
             if left is None:
                 # 删除请求本身没报错，但反查 qB 失败：不确定种子到底有没有真删掉。
                 # 以前这里把「查不动」当成「已经不在了」，顺手把 seedmeta 映射删了；
@@ -584,6 +589,11 @@ class QBittorrent:
                 )
                 return True, list(all_targets), []
             if not left:
+                if req_error:
+                    # 请求抛了异常（qB 返回 500、连接被重置、读超时）但反查确认种子已经不在了：
+                    # 这次删除其实生效了。以前只看异常就直接 return False，调用方不写删种记录，
+                    # 下一轮这颗已经不在列表里、任何规则都不再命中 —— 删种历史和日报里就永久少这几条。
+                    logger.info(f"删除请求报错（{req_error[:80]}），但反查确认种子已不存在，按删除成功记账")
                 gone.extend(targets)
                 logger.info(
                     f"已删除 {len(targets)} 个种子及其下载文件"
