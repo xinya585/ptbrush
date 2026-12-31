@@ -664,7 +664,8 @@ class QBittorrent:
 
     # 这些文件名一律不当孤儿：qB 自己的临时文件（`xxx.mkv.!qB`）、系统说明文件。
     # 少了这一层，把 `.!qB` 当成孤儿删掉，正在下的那个种当场毁掉。
-    _ORPHAN_SKIP_NAMES = {".DS_Store", "desktop.ini", "Thumbs.db", "@eaDir"}
+    # 「绝不是本程序下载产生」的文件系统/系统杂物：扫到就当没看见，不列、不删
+    _ORPHAN_SKIP_NAMES = {".DS_Store", "desktop.ini", "Thumbs.db", "@eaDir", "lost+found"}
 
     @staticmethod
     def _norm_path(path) -> str:
@@ -756,7 +757,7 @@ class QBittorrent:
                 return True
         return False
 
-    def orphan_files(self, min_age_seconds: int = 600) -> dict:
+    def orphan_files(self, min_age_seconds: int = 600, progress=None) -> dict:
         """扫这台下载器的保存目录，找出「qB 里已经没有条目、盘上还留着」的数据。
 
         返回 `{"alias","roots","items":[{path,name,size,is_dir,mtime,fresh,root}],
@@ -765,17 +766,33 @@ class QBittorrent:
 
         `fresh` 表示这条是刚刚（`min_age_seconds` 内）落盘的：加种后 qB 建目录、
         写 torrent 记录有两三秒的窗口，这期间它当然还没有对应条目，不能当孤儿删。
+
+        `progress` 是可选回调 `(phase, done, total, name)`：界面要靠它显示进度条和
+        「正在对比哪个文件」。统计体积要递归走目录树，一个 800 GiB 的刷流目录扫一遍
+        要几秒到十几秒，没有进度就只能干等。
         """
         alias = getattr(self, "alias", "") or getattr(self, "qb_url", "") or ""
+
+        def report(phase: str, done: int, total: int, name: str = "") -> None:
+            if progress is None:
+                return
+            try:
+                progress(phase, done, total, name)
+            except Exception:  # noqa: BLE001
+                # 进度回调只是给界面看的，它自己出问题不能影响扫描
+                pass
+
         out = {
             "alias": alias, "roots": [], "items": [], "count": 0, "size": 0,
             "error": "", "unreadable": [],
         }
+        report("读取下载器条目", 0, 1)
         try:
             infos = self._torrent_dicts()
         except Exception as e:  # noqa: BLE001
             out["error"] = f"读取下载器种子列表失败：{e}"
             return out
+        report("读取下载器条目", 1, 1)
 
         refs = set()
         for t in infos:
@@ -798,7 +815,9 @@ class QBittorrent:
             out["error"] = "这台下载器没有可扫描的保存目录（没设保存路径，qB 里也没有本程序的种子）"
             return out
 
-        now = time.time()
+        # 先把每个目录下的条目列出来（只读目录，不递归），这样进度条的总数一开始就是准的
+        report("列出保存目录", 0, len(roots))
+        pending = []  # [(root, name, full)]
         for root in roots:
             if not os.path.isdir(root):
                 out["unreadable"].append({"root": root, "reason": "目录不存在或不是目录"})
@@ -809,38 +828,49 @@ class QBittorrent:
                 out["unreadable"].append({"root": root, "reason": str(e)[:160]})
                 continue
             for name in entries:
-                if name.startswith(".") or name in self._ORPHAN_SKIP_NAMES:
-                    continue
-                if name.endswith(".!qB") or name.endswith(".parts"):
-                    # qB 的未完成临时文件：它的种子一定还在，不是孤儿
-                    continue
-                full = os.path.join(root, name)
-                full_key = self._norm_path(full)
-                if full_key in protected:
-                    continue
-                if self._referenced(full_key, refs):
-                    continue
-                try:
-                    st = os.stat(full, follow_symlinks=False)
-                except OSError:
-                    continue
-                is_dir = os.path.isdir(full) and not os.path.islink(full)
-                try:
-                    size = self._dir_size(full) if is_dir else int(st.st_size)
-                except OSError:
-                    size = 0
-                out["items"].append({
-                    "path": full_key,
-                    "name": name,
-                    "size": size,
-                    "is_dir": is_dir,
-                    "mtime": int(st.st_mtime),
-                    "fresh": (now - st.st_mtime) < min_age_seconds,
-                    "root": root,
-                })
+                pending.append((root, name))
+        total = len(pending)
+        report("列出保存目录", len(roots), len(roots))
+
+        now = time.time()
+        for idx, (root, name) in enumerate(pending, start=1):
+            if name.startswith(".") or name in self._ORPHAN_SKIP_NAMES:
+                report("对比条目与文件", idx, total, name)
+                continue
+            if name.endswith(".!qB") or name.endswith(".parts"):
+                # qB 的未完成临时文件：它的种子一定还在，不是孤儿
+                report("对比条目与文件", idx, total, name)
+                continue
+            report("对比条目与文件", idx, total, name)
+            full = os.path.join(root, name)
+            full_key = self._norm_path(full)
+            if full_key in protected:
+                continue
+            if self._referenced(full_key, refs):
+                continue
+            try:
+                st = os.stat(full, follow_symlinks=False)
+            except OSError:
+                continue
+            is_dir = os.path.isdir(full) and not os.path.islink(full)
+            try:
+                size = self._dir_size(full) if is_dir else int(st.st_size)
+            except OSError:
+                size = 0
+            out["items"].append({
+                "path": full_key,
+                "name": name,
+                "size": size,
+                "is_dir": is_dir,
+                "mtime": int(st.st_mtime),
+                "fresh": (now - st.st_mtime) < min_age_seconds,
+                "root": root,
+            })
         out["items"].sort(key=lambda x: x["size"], reverse=True)
         out["count"] = len(out["items"])
         out["size"] = sum(int(x["size"] or 0) for x in out["items"])
+        # 收尾这一下别有名字：界面会把空名字当成「还没开始」，得留着最后一个真实文件名
+        report("对比条目与文件", total, total, pending[-1][1] if pending else "")
         return out
 
     @staticmethod

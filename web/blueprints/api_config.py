@@ -1,6 +1,7 @@
 import json
 import os
 import threading
+import time
 from pathlib import Path
 from typing import List
 
@@ -1588,6 +1589,148 @@ def brush_idle_clean():
     return jsonify(out)
 
 
+# 孤儿数据扫描的进度：扫描要递归统计每个条目的体积（800 GiB 的目录十几秒），
+# 界面得能看见「正在对比哪个文件」。用一条后台线程 + 轮询快照，别把请求挂在那儿。
+_ORPHAN_SCAN_LOCK = threading.Lock()
+_ORPHAN_SCAN = {
+    "id": "", "state": "idle", "phase": "", "done": 0, "total": 0,
+    "name": "", "started": 0.0, "finished": 0.0, "result": None, "error": "",
+}
+
+
+def _orphan_scan_snapshot() -> dict:
+    with _ORPHAN_SCAN_LOCK:
+        return {
+            "id": _ORPHAN_SCAN["id"],
+            "state": _ORPHAN_SCAN["state"],
+            "phase": _ORPHAN_SCAN["phase"],
+            "done": _ORPHAN_SCAN["done"],
+            "total": _ORPHAN_SCAN["total"],
+            "name": _ORPHAN_SCAN["name"],
+            "started": _ORPHAN_SCAN["started"],
+            "finished": _ORPHAN_SCAN["finished"],
+            "error": _ORPHAN_SCAN["error"],
+            "result": _ORPHAN_SCAN["result"],
+        }
+
+
+def _orphan_scan_update(**fields) -> None:
+    with _ORPHAN_SCAN_LOCK:
+        _ORPHAN_SCAN.update(fields)
+
+
+def _orphan_scan_worker(scan_id: str, min_age: int) -> None:
+    """后台跑一遍全量扫描，把进度和最终结果写进 _ORPHAN_SCAN。"""
+    from tasks.services import QBTorrentService
+
+    items, groups, unavailable, roots = [], [], [], []
+    qbs = []
+    try:
+        svc = QBTorrentService()
+        qbs = list(getattr(svc, "_qbs", None) or [])
+        unavailable.extend([
+            {"alias": alias, "reason": reason}
+            for alias, _url, reason in getattr(svc, "_qb_failures", [])
+        ])
+        if not qbs:
+            raise RuntimeError("没有可用的下载器（都没连上或没配置）")
+        for index, qb in enumerate(qbs):
+            alias = getattr(qb, "alias", "") or getattr(qb, "qb_url", "") or ""
+
+            def progress(phase, done, total, name, _index=index, _alias=alias):
+                # 多台下载器时把进度折算成「第几台 + 这台走到哪」：
+                # 读条目占 2%、列目录占 3%，其余 95% 是真正逐条对比的进度。
+                # 不这样分段的话，一进「列目录」就 100%，下一秒又掉回去，看着像抽风。
+                ratio = done / total if total else 0.0
+                if phase.startswith("读取下载器"):
+                    frac = 0.02 * ratio
+                elif phase.startswith("列出保存目录"):
+                    frac = 0.05 + 0.00 * ratio
+                else:
+                    frac = 0.05 + 0.95 * ratio
+                overall = (_index + min(1.0, frac)) / max(1, len(qbs))
+                _orphan_scan_update(
+                    phase=phase,
+                    done=int(overall * 1000),
+                    total=1000,
+                    name=(f"[{_alias}] {name}" if _alias else name),
+                )
+
+            scan = qb.orphan_files(min_age_seconds=min_age, progress=progress)
+            if scan.get("error"):
+                unavailable.append({"alias": scan.get("alias", ""), "reason": scan["error"]})
+                continue
+            for it in scan.get("items") or []:
+                it["qb_alias"] = scan.get("alias", "")
+                items.append(it)
+            roots.extend(scan.get("roots") or [])
+            for bad in scan.get("unreadable") or []:
+                unavailable.append({
+                    "alias": scan.get("alias", ""),
+                    "reason": f"目录读不到：{bad.get('root')}（{bad.get('reason')}）",
+                })
+            groups.append({
+                "alias": scan.get("alias", ""),
+                "roots": scan.get("roots") or [],
+                "count": scan.get("count", 0),
+                "size": scan.get("size", 0),
+            })
+        items.sort(key=lambda x: int(x.get("size") or 0), reverse=True)
+        result = {
+            "min_age": min_age,
+            "count": len(items),
+            "size": sum(int(i.get("size") or 0) for i in items),
+            "items": items,
+            "groups": groups,
+            "roots": sorted({r for r in roots if r}),
+            "unavailable": unavailable,
+        }
+        _orphan_scan_update(state="done", phase="完成", done=1000, total=1000,
+                            name="", result=result, finished=time.time())
+    except Exception as e:  # noqa: BLE001
+        logger.warning(f"孤儿数据扫描失败: {e}")
+        _orphan_scan_update(state="error", error=str(e)[:300], finished=time.time())
+    finally:
+        _close_qbs(qbs)
+
+
+@api_config_bp.route("/api/brush/orphans/scan", methods=["POST"])
+@login_required
+def brush_orphans_scan_start():
+    """开始一次后台扫描；已经有一轮在跑就直接把那一轮的 id 交回去。"""
+    payload = request.get_json(silent=True) or {}
+    try:
+        min_age = int(payload.get("min_age", 600) or 600)
+    except (TypeError, ValueError):
+        min_age = 600
+    min_age = max(60, min(min_age, 86400))
+
+    with _ORPHAN_SCAN_LOCK:
+        if _ORPHAN_SCAN["state"] == "running":
+            return jsonify({"scan_id": _ORPHAN_SCAN["id"], "reused": True})
+        scan_id = f"{int(time.time() * 1000)}"
+        _ORPHAN_SCAN.update({
+            "id": scan_id, "state": "running", "phase": "准备中", "done": 0,
+            "total": 1000, "name": "", "started": time.time(), "finished": 0.0,
+            "result": None, "error": "",
+        })
+    threading.Thread(
+        target=_orphan_scan_worker, args=(scan_id, min_age),
+        name=f"ptbrush-orphan-scan-{scan_id}", daemon=True,
+    ).start()
+    return jsonify({"scan_id": scan_id, "reused": False})
+
+
+@api_config_bp.route("/api/brush/orphans/scan/<scan_id>", methods=["GET"])
+@login_required
+def brush_orphans_scan_progress(scan_id):
+    """查扫描进度；done 时 result 里就是 /api/brush/orphans 那套结构。"""
+    snap = _orphan_scan_snapshot()
+    if snap["id"] and snap["id"] != scan_id:
+        return jsonify({"message": "这轮扫描已经被新的一轮替换了，请重新开始", "state": "gone"}), 409
+    return jsonify(snap)
+
+
 @api_config_bp.route("/api/brush/orphans", methods=["GET"])
 @login_required
 def brush_orphans():
@@ -1597,6 +1740,8 @@ def brush_orphans():
     ——文件被占用（校验/刮削/硬链接）时它会删掉条目却留下文件；用户在 qB 界面上手删
     没勾「同时删除文件」也会留下。条目没了、文件还在，这些数据就永远不会再被任何规则
     命中，只能一直占盘，所以单独做一次「目录 ↔ 条目」对账。
+
+    同步版（不带进度）：界面走 /scan 那套异步接口，这里留给脚本和排障用。
     """
     from tasks.services import QBTorrentService
 

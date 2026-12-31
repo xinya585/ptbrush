@@ -282,11 +282,96 @@ export default defineComponent({
         const orphanLoading = ref(false);
         // 刚落盘 N 秒内的条目一律跳过：加种后 qB 建目录和写条目之间有几秒窗口
         const ORPHAN_MIN_AGE = 600;
+        // 扫描进度：后台线程跑，这里轮询快照，进度条 + 正在对比的文件名都取它
+        const orphanScan = reactive({
+            visible: false,
+            phase: '',
+            name: '',
+            done: 0,
+            total: 0,
+            percent: 0,
+        });
+        let orphanScanTimer = 0;
+
+        // 进度里没有具体文件名时不要空着：直接换成人话，不然「正在对比：」后面一片空白
+        const orphanName = computed(function () {
+            if (orphanScan.name) return orphanScan.name;
+            if (orphanScan.percent >= 100) return '对比完成';
+            if (orphanScan.done > 0) return '条目已读完，正在汇总';
+            return '正在读取下载器条目…';
+        });
+
+        function stopOrphanPolling() {
+            if (orphanScanTimer) {
+                clearInterval(orphanScanTimer);
+                orphanScanTimer = 0;
+            }
+        }
+
+        function orphanSleep(ms) {
+            return new Promise(function (resolve) { setTimeout(resolve, ms); });
+        }
+
+        // 后台扫描 + 轮询进度，返回最终结果（和 /api/brush/orphans 同一套结构）
+        async function runOrphanScan() {
+            const start = await api.post('/api/brush/orphans/scan', { min_age: ORPHAN_MIN_AGE });
+            const scanId = (start && start.scan_id) || '';
+            orphanScan.visible = true;
+            orphanScan.phase = '准备中';
+            orphanScan.name = '';
+            orphanScan.done = 0;
+            orphanScan.total = 0;
+            orphanScan.percent = 0;
+            const t0 = Date.now();
+            try {
+                for (let i = 0; i < 3000; i++) {
+                    const snap = await api.get('/api/brush/orphans/scan/' + encodeURIComponent(scanId));
+                    const total = Number(snap.total || 0);
+                    const done = Number(snap.done || 0);
+                    orphanScan.phase = snap.phase || '对比中';
+                    orphanScan.name = snap.name || '';
+                    orphanScan.done = done;
+                    orphanScan.total = total;
+                    orphanScan.percent = total ? Math.min(100, Math.round(done * 100 / total)) : 0;
+                    if (snap.state === 'done') {
+                        orphanScan.phase = '对比完成';
+                        orphanScan.percent = 100;
+                        return snap.result || { items: [], unavailable: [] };
+                    }
+                    if (snap.state === 'error') throw new Error(snap.error || '扫描失败');
+                    if (snap.state === 'gone') throw new Error('这轮扫描被新的一轮替换了，请重新开始');
+                    await orphanSleep(400);
+                }
+                throw new Error('扫描超时（进度停了 20 分钟），请重新开始');
+            } finally {
+                // 一条几百个条目的目录不到半秒就扫完了，对话框一闪而过反而像出了 bug：
+                // 进度条至少让人看清楚跑到 100%，再收起来。
+                const left = 900 - (Date.now() - t0);
+                if (left > 0) await orphanSleep(left);
+                orphanScan.visible = false;
+                stopOrphanPolling();
+            }
+        }
 
         async function checkOrphans() {
+            // 先确认保存目录确实挂载进容器：没挂载的话扫描只会显示「目录读不到」，
+            // 用户容易以为是软件坏了，所以把这件事在开始前说明白
+            try {
+                await ElMessageBox.confirm(
+                    '孤儿文件检测会直接读取下载器的保存目录（例如 /vol2/1000/刷流），'
+                        + '再和下载器里的种子条目逐条对比。\n\n'
+                        + '开始前请确认这些目录已经挂载进 PTBrush 容器（Docker 的卷映射里能看到同一路径）。'
+                        + '没挂载的话，检测会提示「目录读不到」，扫不到任何文件，也不会删除任何东西。\n\n'
+                        + '检测只读不删，扫完会先列出清单，需要你确认才会清理。',
+                    '开始孤儿文件检测？',
+                    { type: 'info', confirmButtonText: '已挂载，开始检测', cancelButtonText: '取消' },
+                );
+            } catch (e) {
+                return;
+            }
             orphanLoading.value = true;
             try {
-                const res = await api.get('/api/brush/orphans?min_age=' + ORPHAN_MIN_AGE);
+                const res = await runOrphanScan();
                 const items = (res && res.items) || [];
                 // 有下载器/目录查不全时，这里的 0 个不等于「全都干净」
                 const down = (res && res.unavailable) || [];
@@ -298,7 +383,7 @@ export default defineComponent({
                         ElMessage.warning('这次没查到孤儿数据，但有 ' + down.length + ' 处查不全，结果不完整：' + downText);
                         return;
                     }
-                    ElMessage.success('刷流目录和下载器条目一致，没有孤儿数据');
+                    ElMessage.success('刷流目录和下载器条目一致，没有孤儿数据（共对比 ' + ((res.roots || []).join('、') || '保存目录') + '）');
                     return;
                 }
                 const del = items.filter(function (it) { return !it.fresh; });
@@ -688,6 +773,7 @@ export default defineComponent({
             if (reportTimer) clearInterval(reportTimer);
             if (sitesTimer) clearInterval(sitesTimer);
             if (delTimer) clearInterval(delTimer);
+            stopOrphanPolling();
         });
 
         return {
@@ -715,6 +801,8 @@ export default defineComponent({
             idleLoading,
             checkOrphans,
             orphanLoading,
+            orphanScan,
+            orphanName,
             brushSites,
             brushSitesUpdated,
             deletions,
@@ -1109,6 +1197,27 @@ export default defineComponent({
                     </template>
                 </el-table>
             </el-card>
+
+            <el-dialog
+                v-model="orphanScan.visible"
+                title="孤儿文件检测 · 正在对比"
+                width="520px"
+                :close-on-click-modal="false"
+                :close-on-press-escape="false"
+                :show-close="false"
+            >
+                <el-progress :percentage="orphanScan.percent" :stroke-width="10" :show-text="false" />
+                <div style="margin-top:10px;font-size:13px;color:#606266;">
+                    <span>{{ orphanScan.phase || '对比中' }}</span>
+                    <span v-if="orphanScan.total">　{{ orphanScan.done }} / {{ orphanScan.total }}</span>
+                </div>
+                <div style="margin-top:6px;font-size:12px;color:#909399;word-break:break-all;min-height:18px;">
+                    正在对比：{{ orphanName }}
+                </div>
+                <div style="margin-top:12px;font-size:12px;color:#909399;">
+                    检测只读不删，扫完会先列出清单，需要你确认才会清理。
+                </div>
+            </el-dialog>
         </div>
     `,
 });

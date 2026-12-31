@@ -39,7 +39,10 @@ def run_web_server(host='0.0.0.0', port=8000, debug=False):
     while True:
         attempt += 1
         try:
-            app.run(host=host, port=port, debug=debug, use_reloader=False)
+            # threaded=True 明确写出来：孤儿文件检测这类要边跑边查进度的功能，
+            # 靠的就是「一个请求在后台跑、另一个请求随时能进来拿进度」。
+            # Flask 默认也是 True，但这里不赌默认值。
+            app.run(host=host, port=port, debug=debug, use_reloader=False, threaded=True)
             return
         except SystemExit as e:
             if e.code in (0, None):
