@@ -3267,19 +3267,44 @@ class QBTorrentService():
             try:
                 # 和其它删种分支一致：删前先汇报一次，让站点尽快记下这一轮做种数据
                 qb.reannounce(hashes)
-                if not qb.delete_torrents(hashes):
-                    deferred_fail += len(hashes)
-                    failed_bytes += max(0, qb_bytes - missing_bytes)
-                    continue
+                # 按「到底删掉了哪些」记账：qB 删一批只删掉一部分是常态（某个种被别的任务
+                # 占着、文件删不掉）。以前只认 delete_torrents 的布尔值，一批里删掉 9 颗剩 1 颗
+                # 也会被整批算成「没删成」——那 9 颗既不写删种记录（删种历史/日报永久少几条），
+                # 体积又整批计进 failed_bytes，「删后总量」虚高，日志还会建议用户去放宽
+                # 「保种总量」上限，而盘上其实已经腾出来了。条件删种那边早就改用 detail 了。
+                detail = getattr(qb, "delete_torrents_detail", None)
+                if callable(detail):
+                    _all_gone, gone, still = detail(hashes)
+                else:
+                    gone = list(hashes) if qb.delete_torrents(hashes) else []
+                    still = [] if gone else list(hashes)
             except Exception as e:  # noqa: BLE001
                 logger.warning(f"保种总量删种执行失败（下一轮重试）: {e}")
                 deferred_fail += len(hashes)
                 failed_bytes += max(0, qb_bytes - missing_bytes)
                 continue
-            deleted += len(hashes)
+            gone_set = {str(h).lower() for h in (gone or [])}
+            still_set = {str(h).lower() for h in (still or [])}
+            deleted_this = 0
+            for t in torrents:
+                h = str(getattr(t, "hash", "") or "").lower()
+                if not h:
+                    # 没 hash 的没删成（见上面 missing 那段），别在「删种记录」里记成已删
+                    continue
+                if h in gone_set and h not in still_set:
+                    deleted_this += 1
+                    continue
+                # 没被确认删掉的一颗颗算「仍占着盘」，不再整批一起算
+                deferred_fail += 1
+                failed_bytes += (
+                    int(getattr(t, "total_size", 0) or 0) or int(getattr(t, "size", 0) or 0)
+                )
+            deleted += deleted_this
             for t in torrents:
                 if not t.hash:
-                    # 没 hash 的没删成（见上面 missing 那段），别在「删种记录」里记成已删
+                    continue
+                h = str(t.hash or "").lower()
+                if h in still_set or h not in gone_set:
                     continue
                 self._record_deletion(
                     t,
