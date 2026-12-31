@@ -262,6 +262,35 @@ def site_snapshot_baseline(domain: str, today: str):
     return snap, base, fell_back
 
 
+def snapshot_today_delta(snap, base, today: str) -> tuple:
+    """按站点账号页的累计值算「今日上传 / 今日下载（计费）」两个增量。
+
+    口径（仪表盘「正在执行的刷流站点」那张卡片直接用这个）：
+    - 现状快照必须还是今天的：今天一条成功快照都没刷出来时，算出来的是昨天一整天的
+      增量，不能当成今天，返回 (0, 0)，前端另有「刷新失败」提示；
+    - 基线必须是**真快照**：upload 或 download 至少有一个不为 0。两个都是 0 的那种是
+      「登录失效 / 没拿到流量」的空快照，拿它相减会把站点几十 TiB 的累计量当成今日增量；
+    - 但基线的某一项为 0 是正常数据：新号、或者一直只下免费种的账号累计计费下载就是 0，
+      只做种的账号累计下载也可能是 0。以前要求「base.download>0 才肯相减」，这种站今天
+      下了计费种也一直显示 0；现在是「基线真不真」看两个数之和，两个增量各减各的。
+    """
+    if snap is None or base is None:
+        return 0, 0
+    if getattr(base, "id", None) == getattr(snap, "id", None):
+        return 0, 0
+    if str(getattr(snap, "updated_day", "") or "") != str(today):
+        return 0, 0
+    base_up = int(getattr(base, "upload", 0) or 0)
+    base_dl = int(getattr(base, "download", 0) or 0)
+    if base_up <= 0 and base_dl <= 0:
+        return 0, 0
+    up = int(getattr(snap, "upload", 0) or 0)
+    dl = int(getattr(snap, "download", 0) or 0)
+    today_up = max(0, up - base_up) if up else 0
+    today_dl = max(0, dl - base_dl) if dl else 0
+    return today_up, today_dl
+
+
 class SiteStatistic(peewee.Model):
     """站点健康统计：每站一行，累加成功/失败次数，并记**最后一次**访问的耗时与状态。
 

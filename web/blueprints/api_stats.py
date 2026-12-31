@@ -312,19 +312,14 @@ def get_brush_sites():
             # 现状快照还停在昨天（今天一条成功快照都没刷出来）时不算「今日增量」：
             # 否则算出来的是昨天一整天的增量，却被当成「今日上传」显示出来。
             # 「每日汇总」通知在同一分支上直接回「未知」，两边口径要对齐。
-            if (
-                snap
-                and str(getattr(snap, "updated_day", "") or "") == today
-                and base
-                and base.id != snap.id
-            ):
-                # 基线的流量为 0 时不能相减：那是「登录失效 / 没拿到流量」的空快照，
-                # 直接减会把站点累计量当成当日增量。以前上传和下载共用一个 `up` 守卫，
-                # 只下载不上传的站点（新加站、只刷下载）今日下载会被一起吞成 0。
-                if up and int(base.upload or 0):
-                    today_up = max(0, up - int(base.upload or 0))
-                if dl and int(base.download or 0):
-                    today_dl = max(0, dl - int(base.download or 0))
+            # 相减的细节（基线必须 upload>0 但 download 可以是 0）统一在
+            # db.snapshot_today_delta 里，别再在这里各写一份。
+            try:
+                from db import snapshot_today_delta
+
+                today_up, today_dl = snapshot_today_delta(snap, base, today)
+            except Exception:  # noqa: BLE001
+                today_up = today_dl = 0
             # 站点账号页的「下载量」本身只累计计费流量：免费种子下多少都不涨
             # （实测 TTG 一天下了 353G 免费种，站点下载量一动不动；天空只有计费那部分才跳）。
             # 所以这里的站点增量就是计费量，不能再减一遍本机记录的免费量，否则会把真实计费减成 0。
