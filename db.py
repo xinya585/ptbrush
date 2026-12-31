@@ -262,32 +262,47 @@ def site_snapshot_baseline(domain: str, today: str):
     return snap, base, fell_back
 
 
-def snapshot_today_delta(snap, base, today: str) -> tuple:
+def snapshot_today_delta(snap, base, today: str, unknown_none: bool = False) -> tuple:
     """按站点账号页的累计值算「今日上传 / 今日下载（计费）」两个增量。
 
-    口径（仪表盘「正在执行的刷流站点」那张卡片直接用这个）：
+    口径（仪表盘「正在执行的刷流站点」那张卡片、每日汇总都直接用这个，只此一份）：
     - 现状快照必须还是今天的：今天一条成功快照都没刷出来时，算出来的是昨天一整天的
       增量，不能当成今天，返回 (0, 0)，前端另有「刷新失败」提示；
     - 基线必须是**真快照**：upload 或 download 至少有一个不为 0。两个都是 0 的那种是
       「登录失效 / 没拿到流量」的空快照，拿它相减会把站点几十 TiB 的累计量当成今日增量；
-    - 但基线的某一项为 0 是正常数据：新号、或者一直只下免费种的账号累计计费下载就是 0，
-      只做种的账号累计下载也可能是 0。以前要求「base.download>0 才肯相减」，这种站今天
-      下了计费种也一直显示 0；现在是「基线真不真」看两个数之和，两个增量各减各的。
+    - 「基线某一项为 0」不代表基线坏了，但要分两个指标看：
+      * 下载（计费）：只要基线是真快照就能相减。一直只下免费种的账号累计计费下载本来就是
+        0，以前要求「base.download>0 才肯相减」，这种站今天下了计费种也一直显示 0；
+      * 上传：必须 base.upload>0 才算得出来。`base.upload=0` 既可能是「新号真的一字未传」，
+        也可能是「那一行没解析出上传」——后者相减等于把站点累计上传（几十 TiB）当成今日上传，
+        宁可显示 0（汇总侧显示「暂无」）也不给出一个假的大数。
+    - `unknown_none=True` 时，「算不出来」的那一项返回 None 而不是 0，供每日汇总区分
+      「今天真的 0」和「这条算不出来」，避免汇总与仪表盘各写一套守卫又漂移。
     """
+    miss = (None, None) if unknown_none else (0, 0)
     if snap is None or base is None:
-        return 0, 0
+        return miss
     if getattr(base, "id", None) == getattr(snap, "id", None):
-        return 0, 0
+        return miss
     if str(getattr(snap, "updated_day", "") or "") != str(today):
-        return 0, 0
+        return miss
     base_up = int(getattr(base, "upload", 0) or 0)
     base_dl = int(getattr(base, "download", 0) or 0)
     if base_up <= 0 and base_dl <= 0:
-        return 0, 0
+        return miss
     up = int(getattr(snap, "upload", 0) or 0)
     dl = int(getattr(snap, "download", 0) or 0)
-    today_up = max(0, up - base_up) if up else 0
-    today_dl = max(0, dl - base_dl) if dl else 0
+    if base_dl > 0:
+        today_dl = max(0, dl - base_dl) if dl else 0
+    elif dl > 0:
+        # 基线计费下载为 0：这一项本身是正常数据，按 0 起算
+        today_dl = dl
+    else:
+        today_dl = 0
+    if base_up > 0:
+        today_up = max(0, up - base_up) if up else 0
+    else:
+        today_up = None if unknown_none else 0
     return today_up, today_dl
 
 

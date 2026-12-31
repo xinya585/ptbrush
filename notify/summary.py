@@ -108,9 +108,11 @@ def _reasons_today(site: str, day_start: datetime, limit: int = REASON_TOP_N) ->
 def _site_today_upload(domain: str) -> int:
     """站点账号页口径的「当日上传」字节数，拿不到时返回 UNKNOWN。
 
-    今日最新快照 − 基线。快照挑选与基线优先级直接复用 db.site_snapshot_baseline，
-    和仪表盘「站点」卡片是同一段代码——两边各写一套时，同一站点会给出两个数
-    （仪表盘先取「今天最早一条有流量的」，汇总先取「昨天最后一条」，差一个刷新周期）。
+    今日最新快照 − 基线。快照挑选、基线优先级、相减口径全部复用 db.site_snapshot_baseline +
+    db.snapshot_today_delta，和仪表盘「正在执行的刷流站点」是同一段代码——两边各写一套时，
+    同一站点会给出两个数（仪表盘先取「今天最早一条有流量的」，汇总先取「昨天最后一条」，
+    差一个刷新周期；或者一边要求 base.upload>0、另一边只要两项之和不为 0）。
+    `unknown_none=True` 让「算不出来」返回 None，好和「今天真的是 0」分开：
     站点自己不给流量（馒头这类）或者现状还停在昨天时返回 UNKNOWN，别显示成 0，
     免得看成「今天一点没传」。
     """
@@ -118,7 +120,7 @@ def _site_today_upload(domain: str) -> int:
         return UNKNOWN
 
     try:
-        from db import site_snapshot_baseline
+        from db import site_snapshot_baseline, snapshot_today_delta
 
         today = datetime.now().strftime("%Y-%m-%d")
         snap, base, _fell_back = site_snapshot_baseline(domain, today)
@@ -127,20 +129,11 @@ def _site_today_upload(domain: str) -> int:
         # 现状还停在昨天（今天全是失败快照）：今天的增量无从谈起
         if str(getattr(snap, "updated_day", "") or "") != today:
             return UNKNOWN
-        up = int(snap.upload or 0)
-        if up <= 0:
+        up, _dl = snapshot_today_delta(snap, base, today, unknown_none=True)
+        if up is None:
+            # 算不出来（没有基线 / 基线是空快照 / 上传那一项没解析出来）→ 「未知」
             return UNKNOWN
-        if base is None or base.id == snap.id:
-            # 只有一条快照、或找不到可用基线：这一天的增量算不出来
-            return UNKNOWN
-        base_up = int(base.upload or 0)
-        if base_up <= 0:
-            # 基线是「失败 / 没拿到流量」的空快照（容器或站点断了一整天，昨天最后一条
-            # 是登录失效那种）。它的 upload 是 0，直接相减会把站点**累计**上传（几十 TiB）
-            # 当成「当日上传」发出去；仪表盘那边有 base.upload>0 的守卫，同一站显示 0，
-            # 两边又对不上。这里按「算不出来」处理，和仪表盘同口径。
-            return UNKNOWN
-        return max(0, up - base_up)
+        return int(up)
     except Exception as e:  # noqa: BLE001
         logger.debug(f"算站点当日上传失败 {domain}: {e}")
         return UNKNOWN
