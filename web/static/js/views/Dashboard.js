@@ -953,7 +953,7 @@ export default defineComponent({
                             <div class="brush-mobile-kv"><span>做种数</span><span>{{ row.ok ? row.seeding : '—' }}</span></div>
                             <div class="brush-mobile-kv"><span>做种量</span><span>{{ bytesOrDash(row, 'seeding_size') }}</span></div>
                             <div class="brush-mobile-kv"><span>今日上传</span><span>{{ todayText(row, 'today_up') }}</span></div>
-                            <div class="brush-mobile-kv"><span>今日下载（计费）</span><span>{{ todayText(row, 'today_dl') }}</span></div>
+                            <div class="brush-mobile-kv"><span>今日下载（计费）</span><span class="today-dl">{{ todayText(row, 'today_dl') }}</span></div>
                         </div>
                     </div>
                     <div v-if="!brushSites.length" style="color:#909399;font-size:12px;">

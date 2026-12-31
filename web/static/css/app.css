@@ -2542,7 +2542,7 @@ body {
 .brush-sites .site-domain { font-size: 11px; color: #a8abb2; line-height: 1.35; }
 .brush-sites .site-note { font-size: 11px; color: #e6a23c; line-height: 1.35; }
 .brush-sites .today-up { color: #1f2937; font-weight: 600; }
-.brush-sites .today-dl { color: #909399; }
+.brush-sites .today-dl { color: #e5453c; font-weight: 600; }
 
 /* 仪表盘「未识别」：认不出站点归属的种子单独一类，弱化但不藏起来 */
 .unrecognized-card .el-card__header { border-bottom: 1px solid rgba(230, 162, 60, 0.22); }
