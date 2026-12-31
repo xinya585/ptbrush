@@ -225,6 +225,9 @@ export default defineComponent({
                         <div class="field-help">
                             这个下载器的默认保存目录（qB 所在机器上的绝对路径）。站点编辑里没单独填保存路径时，种子就落这里；
                             留空则用 qB 的分类路径（默认下载目录/_ptbrush）。
+                            <br />
+                            Docker 部署时，这个目录还要按<b>相同路径</b>挂进 PTBrush 容器（例如
+                            <code>- /vol2/1000/刷流:/vol2/1000/刷流</code>），否则孤儿文件检测会提示「目录读不到」。
                         </div>
                     </el-form-item>
 
