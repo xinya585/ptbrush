@@ -278,6 +278,63 @@ export default defineComponent({
             }
         }
 
+        // 孤儿数据：qB 里已经没有条目、刷流目录里还留着的文件/目录（先检测再确认删除）
+        const orphanLoading = ref(false);
+        // 刚落盘 N 秒内的条目一律跳过：加种后 qB 建目录和写条目之间有几秒窗口
+        const ORPHAN_MIN_AGE = 600;
+
+        async function checkOrphans() {
+            orphanLoading.value = true;
+            try {
+                const res = await api.get('/api/brush/orphans?min_age=' + ORPHAN_MIN_AGE);
+                const items = (res && res.items) || [];
+                // 有下载器/目录查不全时，这里的 0 个不等于「全都干净」
+                const down = (res && res.unavailable) || [];
+                const downText = down.map(function (it) {
+                    return (it.alias || '下载器') + '：' + (it.reason || '读不到');
+                }).join('；');
+                if (!items.length) {
+                    if (down.length) {
+                        ElMessage.warning('这次没查到孤儿数据，但有 ' + down.length + ' 处查不全，结果不完整：' + downText);
+                        return;
+                    }
+                    ElMessage.success('刷流目录和下载器条目一致，没有孤儿数据');
+                    return;
+                }
+                const del = items.filter(function (it) { return !it.fresh; });
+                const fresh = items.length - del.length;
+                if (!del.length) {
+                    ElMessage.warning('查到的 ' + items.length + ' 条都是刚落到盘上的（10 分钟内），这次先不删，稍后再查一次');
+                    return;
+                }
+                const lines = del.slice(0, 12).map(function (it) {
+                    return (it.is_dir ? '目录' : '文件') + ' ｜ ' + String(it.name).slice(0, 44) + ' ｜ ' + formatBytes(it.size || 0);
+                });
+                const more = del.length > 12 ? '\n…另有 ' + (del.length - 12) + ' 条' : '';
+                await ElMessageBox.confirm(
+                    '将删除 ' + del.length + ' 条孤儿数据，共 ' + formatBytes(res.size || 0) + '：\n\n'
+                        + lines.join('\n') + more
+                        + '\n\n这些数据在下载器里已经没有对应条目了（种子删掉了、文件没删掉，'
+                        + '或者是在下载器界面上手删时没勾选「同时删除文件」），留着只会一直占盘。'
+                        + '\n删除是直接从磁盘删掉，不可恢复。'
+                        + (fresh ? ('\n\n另有 ' + fresh + ' 条是 10 分钟内刚落盘的，按规矩跳过不删。') : '')
+                        + (down.length ? ('\n\n注意：还有 ' + down.length + ' 处查不全，那些目录这次没有扫描：' + downText) : ''),
+                    '清理孤儿数据',
+                    { type: 'warning', confirmButtonText: '全部删除', cancelButtonText: '取消' },
+                );
+                const done = await api.post('/api/brush/orphans/clean', {
+                    paths: del.map(function (it) { return it.path; }),
+                    min_age: ORPHAN_MIN_AGE,
+                });
+                ElMessage.success((done && done.message) || ('已删除 ' + (done.deleted || 0) + ' 条孤儿数据'));
+                loadStats();
+            } catch (e) {
+                if (e !== 'cancel') ElMessage.error(e.message || '检测失败');
+            } finally {
+                orphanLoading.value = false;
+            }
+        }
+
         async function loadHealth() {
             try {
                 health.value = await api.get('/api/config/health');
@@ -656,6 +713,8 @@ export default defineComponent({
             freeEndShort,
             cleanIdle,
             idleLoading,
+            checkOrphans,
+            orphanLoading,
             brushSites,
             brushSitesUpdated,
             deletions,
@@ -995,6 +1054,7 @@ export default defineComponent({
                     <div style="display:flex;justify-content:space-between;align-items:center;">
                         <span>刷流种子 · 按免费到期排序</span>
                         <div style="display:flex;align-items:center;gap:12px;">
+                            <el-button size="small" plain :loading="orphanLoading" @click="checkOrphans">孤儿文件检测</el-button>
                             <el-button size="small" plain :loading="idleLoading" @click="cleanIdle">清理空转种</el-button>
                             <span style="color:#909399;font-size:12px;">
                                 最后更新: {{ stats.timestamp || '-' }}

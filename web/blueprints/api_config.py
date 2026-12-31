@@ -1588,6 +1588,118 @@ def brush_idle_clean():
     return jsonify(out)
 
 
+@api_config_bp.route("/api/brush/orphans", methods=["GET"])
+@login_required
+def brush_orphans():
+    """列出「孤儿数据」：刷流保存目录里还在、qB 里已经没有对应条目的文件/目录。
+
+    这是用户侧问题的兜底：软件删种时是带 delete_files 的，但 qB 的「删文件」是尽力而为
+    ——文件被占用（校验/刮削/硬链接）时它会删掉条目却留下文件；用户在 qB 界面上手删
+    没勾「同时删除文件」也会留下。条目没了、文件还在，这些数据就永远不会再被任何规则
+    命中，只能一直占盘，所以单独做一次「目录 ↔ 条目」对账。
+    """
+    from tasks.services import QBTorrentService
+
+    try:
+        min_age = int(request.args.get("min_age", 600) or 600)
+    except (TypeError, ValueError):
+        min_age = 600
+    min_age = max(60, min(min_age, 86400))
+
+    svc = QBTorrentService()
+    qbs = list(getattr(svc, "_qbs", None) or [])
+    items, groups, unavailable, roots = [], [], [], []
+    try:
+        for qb in qbs:
+            scan = qb.orphan_files(min_age_seconds=min_age)
+            if scan.get("error"):
+                unavailable.append({"alias": scan.get("alias", ""), "reason": scan["error"]})
+                continue
+            for it in scan.get("items") or []:
+                it["qb_alias"] = scan.get("alias", "")
+                items.append(it)
+            roots.extend(scan.get("roots") or [])
+            if scan.get("unreadable"):
+                for bad in scan["unreadable"]:
+                    unavailable.append({
+                        "alias": scan.get("alias", ""),
+                        "reason": f"目录读不到：{bad.get('root')}（{bad.get('reason')}）",
+                    })
+            groups.append({
+                "alias": scan.get("alias", ""),
+                "roots": scan.get("roots") or [],
+                "count": scan.get("count", 0),
+                "size": scan.get("size", 0),
+            })
+        items.sort(key=lambda x: int(x.get("size") or 0), reverse=True)
+    finally:
+        _close_qbs(qbs)
+
+    return jsonify({
+        "min_age": min_age,
+        "count": len(items),
+        "size": sum(int(i.get("size") or 0) for i in items),
+        "items": items,
+        "groups": groups,
+        "roots": sorted({r for r in roots if r}),
+        # 有下载器/目录查不全时，这里的「0 个」不等于「全都干净」
+        "unavailable": unavailable,
+    })
+
+
+@api_config_bp.route("/api/brush/orphans/clean", methods=["POST"])
+@login_required
+def brush_orphans_clean():
+    """删掉指定的孤儿数据（只认重新扫描确认过、且不是刚落盘的那批）。"""
+    from tasks.services import QBTorrentService
+
+    payload = request.get_json(silent=True) or {}
+    paths = [str(p) for p in (payload.get("paths") or []) if p]
+    if not paths:
+        return jsonify({"message": "没有要删除的数据", "deleted": 0}), 400
+    try:
+        min_age = int(payload.get("min_age", 600) or 600)
+    except (TypeError, ValueError):
+        min_age = 600
+    min_age = max(60, min(min_age, 86400))
+
+    svc = QBTorrentService()
+    qbs = list(getattr(svc, "_qbs", None) or [])
+    deleted, freed, failed, skipped, unavailable, details = 0, 0, [], [], [], []
+    try:
+        for qb in qbs:
+            res = qb.delete_orphan_files(paths, min_age_seconds=min_age)
+            if res.get("error"):
+                unavailable.append({"alias": res.get("alias", ""), "reason": res["error"]})
+                continue
+            deleted += res.get("deleted", 0)
+            freed += int(res.get("size") or 0)
+            skipped += res.get("skipped", 0)
+            failed.extend(res.get("failed") or [])
+            details.extend(res.get("details") or [])
+    finally:
+        _close_qbs(qbs)
+
+    out = {
+        "deleted": deleted,
+        "freed": freed,
+        "failed": failed,
+        "skipped": skipped,
+        "details": details,
+        "unavailable": unavailable,
+    }
+    msg = f"已删除 {deleted} 个孤儿数据，释放 {freed / 1024 ** 3:.2f} GiB"
+    if failed:
+        msg += f"，{len(failed)} 个删不掉（占用或权限问题，日志里有原因）"
+    if skipped:
+        # 这期间刚被加进 qB、或目录刚建还没写进条目：一律不删
+        msg += f"，{skipped} 个已经对上 qB 条目/刚落盘，已跳过"
+    if unavailable:
+        msg += f"，{len(unavailable)} 台下载器查不全，那些目录本次没有处理"
+    out["message"] = msg
+    return jsonify(out)
+
+
 @api_config_bp.route("/api/brush/report", methods=["GET"])
 @login_required
 def brush_report():

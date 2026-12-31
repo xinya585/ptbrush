@@ -8,7 +8,10 @@
 """
 from datetime import datetime, timedelta
 from pathlib import Path
+import os
 import re
+import shutil
+import time
 from collections.abc import Mapping
 from typing import List, Optional
 import qbittorrentapi
@@ -593,6 +596,13 @@ class QBittorrent:
                     SeedMeta.delete().where(SeedMeta.hash.in_(hash_variants(all_targets))).execute()
                 except Exception as e:  # noqa: BLE001
                     logger.warning(f"清理种子 hash 映射失败: {e}")
+                # 种子确认删掉了，但文件不一定跟着没了：qB 的 delete_files 是尽力而为。
+                # 这里按删除前记下的 content_path 复查一遍，没删干净的当场补删。
+                # 单独兜异常：补删失败不能把「种子已经删掉」这个结果改写掉。
+                try:
+                    self.cleanup_leftover_files(contents)
+                except Exception as e:  # noqa: BLE001
+                    logger.warning(f"删除后补删残留文件失败（请稍后用孤儿文件检测复查）: {e}")
                 return True, gone, []
 
             logger.warning(f"删除后仍有 {len(left)} 个种子存在，重试一次: {left[:5]}")
@@ -649,7 +659,279 @@ class QBittorrent:
         except Exception as e:
             logger.warning(f"种子重新汇报失败（不影响删除）: {e}")
             return False
-    
+
+    # ------------------------------------------------ 孤儿文件（qB 里没条目、盘上还留着）
+
+    # 这些文件名一律不当孤儿：qB 自己的临时文件（`xxx.mkv.!qB`）、系统说明文件。
+    # 少了这一层，把 `.!qB` 当成孤儿删掉，正在下的那个种当场毁掉。
+    _ORPHAN_SKIP_NAMES = {".DS_Store", "desktop.ini", "Thumbs.db", "@eaDir"}
+
+    @staticmethod
+    def _norm_path(path) -> str:
+        """统一成「无尾斜杠的绝对路径」，用来比对 qB 的 content_path 与磁盘条目。"""
+        p = str(path or "").strip().replace("\\", "/")
+        while p.endswith("/") and len(p) > 1:
+            p = p[:-1]
+        return p
+
+    def _torrent_dicts(self) -> List[dict]:
+        """这台下载器上的全部种子（原始 dict），读不到就抛异常让调用方判「查不全」。"""
+        return [t for t in (self.qb.torrents_info() or []) if isinstance(t, dict)]
+
+    def _save_roots(self, infos: Optional[List[dict]] = None) -> List[str]:
+        """这台下载器实际落盘用到的目录：配置的保存路径 + 种子自报的 save_path。
+
+        只用「配置里的保存路径 + 本程序在用的分类种子自报的目录」：别的应用（下载机、
+        影音库）的目录不进来，避免把不相干的文件当孤儿删了。
+        """
+        infos = infos if infos is not None else self._torrent_dicts()
+        roots: List[str] = []
+        if self.default_save_path:
+            roots.append(self.default_save_path)
+        for t in infos:
+            if str(t.get("category") or "") != self.category:
+                continue
+            sp = self._norm_path(t.get("save_path"))
+            if sp:
+                roots.append(sp)
+        out: List[str] = []
+        for r in roots:
+            r = self._norm_path(r)
+            if r and r not in out:
+                out.append(r)
+        # 长的在前：同一棵树下不会重复扫（下面按「是别的 root 的子目录就跳过」处理）
+        out.sort(key=len, reverse=True)
+        return out
+
+    def _protected_dirs(self, infos: List[dict]) -> set:
+        """扫描时跳过的目录：qB 各分类的保存目录、qB 自己的默认下载目录。
+
+        分类目录（例如刷流目录下的 `ptbrush/` 子目录）本身不是任何种子的 content_path，
+        不挡掉的话第一轮就会被当成孤儿整目录删掉。
+        """
+        out = set()
+        try:
+            for name, cat in (self.qb.torrents_categories() or {}).items():
+                sp = self._norm_path((cat or {}).get("savePath"))
+                if sp:
+                    out.add(sp)
+        except Exception as e:  # noqa: BLE001
+            logger.debug(f"读取 qB 分类目录失败（跳过分类目录的保护）: {e}")
+        try:
+            out.add(self._norm_path(self.qb.app_default_save_path()))
+        except Exception:  # noqa: BLE001
+            pass
+        for t in infos:
+            sp = self._norm_path(t.get("save_path"))
+            if sp:
+                out.add(sp)
+        return {p for p in out if p}
+
+    @staticmethod
+    def _dir_size(path: str) -> int:
+        total = 0
+        for root, _dirs, files in os.walk(path):
+            for f in files:
+                try:
+                    total += os.path.getsize(os.path.join(root, f))
+                except OSError:
+                    pass
+        return total
+
+    def _referenced(self, path: str, refs) -> bool:
+        """这个路径是否还挂在某个种子上。
+
+        双向都算：路径本身等于种子落盘点；路径**里面**还套着别的种子的落盘点
+        （一部剧的合集目录里还有分集种子）；或者路径在某个种子目录里面。
+        """
+        key = self._norm_path(path)
+        for ref in refs:
+            if not ref:
+                continue
+            if key == ref:
+                return True
+            if ref.startswith(key + "/"):
+                return True
+            if key.startswith(ref + "/"):
+                return True
+        return False
+
+    def orphan_files(self, min_age_seconds: int = 600) -> dict:
+        """扫这台下载器的保存目录，找出「qB 里已经没有条目、盘上还留着」的数据。
+
+        返回 `{"alias","roots","items":[{path,name,size,is_dir,mtime,fresh,root}],
+        "count","size","error","unreadable"}`。`error` 非空表示这一台**查不全**
+        （种子列表读不到），调用方必须据此拒绝删除：查不全时扫出来的都不是孤儿。
+
+        `fresh` 表示这条是刚刚（`min_age_seconds` 内）落盘的：加种后 qB 建目录、
+        写 torrent 记录有两三秒的窗口，这期间它当然还没有对应条目，不能当孤儿删。
+        """
+        alias = getattr(self, "alias", "") or getattr(self, "qb_url", "") or ""
+        out = {
+            "alias": alias, "roots": [], "items": [], "count": 0, "size": 0,
+            "error": "", "unreadable": [],
+        }
+        try:
+            infos = self._torrent_dicts()
+        except Exception as e:  # noqa: BLE001
+            out["error"] = f"读取下载器种子列表失败：{e}"
+            return out
+
+        refs = set()
+        for t in infos:
+            cp = self._norm_path(t.get("content_path"))
+            if cp:
+                refs.add(cp)
+            sp = self._norm_path(t.get("save_path"))
+            nm = str(t.get("name") or "").strip()
+            if sp and nm:
+                refs.add(sp + "/" + nm)
+        protected = self._protected_dirs(infos)
+        roots = self._save_roots(infos)
+        # 别的 root 是当前 root 的子目录时不再单独扫
+        roots = [
+            r for r in roots
+            if not any(r != o and r.startswith(o + "/") for o in roots)
+        ]
+        out["roots"] = roots
+        if not roots:
+            out["error"] = "这台下载器没有可扫描的保存目录（没设保存路径，qB 里也没有本程序的种子）"
+            return out
+
+        now = time.time()
+        for root in roots:
+            if not os.path.isdir(root):
+                out["unreadable"].append({"root": root, "reason": "目录不存在或不是目录"})
+                continue
+            try:
+                entries = sorted(os.listdir(root))
+            except OSError as e:
+                out["unreadable"].append({"root": root, "reason": str(e)[:160]})
+                continue
+            for name in entries:
+                if name.startswith(".") or name in self._ORPHAN_SKIP_NAMES:
+                    continue
+                if name.endswith(".!qB") or name.endswith(".parts"):
+                    # qB 的未完成临时文件：它的种子一定还在，不是孤儿
+                    continue
+                full = os.path.join(root, name)
+                full_key = self._norm_path(full)
+                if full_key in protected:
+                    continue
+                if self._referenced(full_key, refs):
+                    continue
+                try:
+                    st = os.stat(full, follow_symlinks=False)
+                except OSError:
+                    continue
+                is_dir = os.path.isdir(full) and not os.path.islink(full)
+                try:
+                    size = self._dir_size(full) if is_dir else int(st.st_size)
+                except OSError:
+                    size = 0
+                out["items"].append({
+                    "path": full_key,
+                    "name": name,
+                    "size": size,
+                    "is_dir": is_dir,
+                    "mtime": int(st.st_mtime),
+                    "fresh": (now - st.st_mtime) < min_age_seconds,
+                    "root": root,
+                })
+        out["items"].sort(key=lambda x: x["size"], reverse=True)
+        out["count"] = len(out["items"])
+        out["size"] = sum(int(x["size"] or 0) for x in out["items"])
+        return out
+
+    @staticmethod
+    def _remove_path(path: str) -> None:
+        if os.path.islink(path) or os.path.isfile(path):
+            os.remove(path)
+        elif os.path.isdir(path):
+            shutil.rmtree(path)
+        else:
+            raise FileNotFoundError(path)
+
+    def delete_orphan_files(self, paths: List[str], min_age_seconds: int = 600) -> dict:
+        """删指定的孤儿文件/目录，**删前按当下磁盘与 qB 列表重新确认一次**。
+
+        前端拿到的列表可能是几十秒前的：这期间那颗种子可能刚加进 qB（目录已经有主），
+        所以这里不认前端传的结论，只认「刚刚重新扫出来、且不是 fresh」的那批。
+        返回 `{"deleted","freed","size","skipped","failed","error"}`。
+        """
+        scan = self.orphan_files(min_age_seconds=min_age_seconds)
+        res = {"alias": scan.get("alias", ""), "deleted": 0, "freed": 0, "size": 0,
+               "skipped": 0, "failed": [], "error": scan.get("error", ""), "details": []}
+        if res["error"]:
+            return res
+        wanted = {self._norm_path(p) for p in (paths or []) if p}
+        allowed = {it["path"]: it for it in scan["items"] if not it["fresh"]}
+        for key, item in allowed.items():
+            if key not in wanted:
+                continue
+            try:
+                self._remove_path(key)
+            except Exception as e:  # noqa: BLE001
+                logger.warning(f"删除孤儿数据失败: {item['name']}（{key}）: {e}")
+                res["failed"].append({"path": key, "reason": str(e)[:160]})
+                continue
+            res["deleted"] += 1
+            res["freed"] += 1
+            res["size"] += int(item["size"] or 0)
+            res["details"].append({"name": item["name"], "size": int(item["size"] or 0)})
+            logger.info(
+                f"已删除孤儿数据（qB 里没有对应条目）: {item['name']}，"
+                f"{item['size'] / 1024 ** 3:.2f} GiB"
+            )
+        res["skipped"] = max(0, len(wanted) - len(allowed.keys() & wanted))
+        return res
+
+    def cleanup_leftover_files(self, contents: List[str]) -> int:
+        """种子已经删掉、但文件还留在盘上时，把它们补删掉，返回补删的条数。
+
+        qB 的 `delete_files=True` 是「尽力而为」：种子的文件正被别的进程占用（校验、
+        硬链接正在写、影音库正在刮削）时，qB 会删掉条目却留下文件。条目没了、文件还在，
+        文件就再也没人管——既不算任何种子、也不会被任何删种规则命中，只能永久占盘。
+        这里在确认「种子确实不在了」之后按 content_path 复查一次，没删干净的补删。
+
+        三条保险：只动本程序保存目录里的路径；其它种子还挂着的路径不动（合集目录、
+        硬链接复用）；读不到剩余种子列表时**不删**（判断不了就宁可留着）。
+        """
+        paths = [self._norm_path(p) for p in (contents or []) if p]
+        existing = [p for p in paths if p and os.path.exists(p)]
+        if not existing:
+            return 0
+        try:
+            infos = self._torrent_dicts()
+        except Exception as e:  # noqa: BLE001
+            logger.warning(f"删除后复查残留文件：读不到种子列表，先不补删: {e}")
+            return 0
+        refs = set()
+        for t in infos:
+            cp = self._norm_path(t.get("content_path"))
+            if cp:
+                refs.add(cp)
+            sp = self._norm_path(t.get("save_path"))
+            nm = str(t.get("name") or "").strip()
+            if sp and nm:
+                refs.add(sp + "/" + nm)
+        roots = self._save_roots(infos)
+        removed = 0
+        for p in existing:
+            if not any(p == r or p.startswith(r + "/") for r in roots):
+                logger.info(f"种子已删，残留文件不在本程序保存目录内，不动: {p}")
+                continue
+            if self._referenced(p, refs):
+                logger.debug(f"种子已删，但这份数据还被别的种子引用，保留: {p}")
+                continue
+            try:
+                self._remove_path(p)
+                removed += 1
+                logger.warning(f"种子已从下载器删除，但文件仍在盘上，已补删: {p}")
+            except Exception as e:  # noqa: BLE001
+                logger.warning(f"补删残留文件失败（请手动处理）: {p}: {e}")
+        return removed
+
 
 
         # self.qb.torrents_delete(delete_files=True, torrent_hashes=[torrent_hash])

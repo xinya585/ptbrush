@@ -210,8 +210,74 @@ def checkpoint_wal(trigger_mib: int = WAL_TRIGGER_MIB) -> bool:
         return False
 
 
+def purge_orphan_files(min_age_seconds: int = 1800) -> Dict[str, float]:
+    """每日对账一次「刷流保存目录 ↔ 下载器条目」，删掉 qB 里已经没有条目的数据。
+
+    qB 的「删种同时删文件」是尽力而为：文件被占用（校验、刮削、硬链接正在写）时它会
+    删掉条目却留下文件；用户在下载器界面上手删时没勾选「同时删除文件」也会留下。
+    条目没了、文件还在，这些数据再也不会被任何规则命中，只能一直占盘。
+
+    这里只走「确认无对应条目 + 落盘超过 min_age_seconds」的那批；任何一台下载器
+    查不全（种子列表读不到）就整台跳过，宁可不删也不猜。
+    """
+    try:
+        from tasks.services import build_qb_clients
+        from config.config import PTBrushConfig
+    except Exception as e:  # noqa: BLE001
+        logger.warning(f"孤儿数据对账：模块加载失败，跳过: {e}")
+        return {"files": 0, "mib": 0.0, "error": str(e)}
+
+    try:
+        clients, _by_alias, failures = build_qb_clients(PTBrushConfig())
+    except Exception as e:  # noqa: BLE001
+        logger.warning(f"孤儿数据对账：建下载器客户端失败，跳过: {e}")
+        return {"files": 0, "mib": 0.0, "error": str(e)}
+    if not clients:
+        logger.info("孤儿数据对账：没有可用下载器，跳过")
+        return {"files": 0, "mib": 0.0}
+
+    deleted, freed, skipped_fresh, errors = 0, 0, 0, []
+    try:
+        for qb in clients:
+            scan = qb.orphan_files(min_age_seconds=min_age_seconds)
+            if scan.get("error"):
+                errors.append(f"{scan.get('alias', '')}: {scan['error']}")
+                continue
+            targets = [it["path"] for it in scan.get("items") or [] if not it.get("fresh")]
+            skipped_fresh += len(scan.get("items") or []) - len(targets)
+            if not targets:
+                continue
+            res = qb.delete_orphan_files(targets, min_age_seconds=min_age_seconds)
+            if res.get("error"):
+                errors.append(f"{res.get('alias', '')}: {res['error']}")
+                continue
+            deleted += res.get("deleted", 0)
+            freed += int(res.get("size") or 0)
+            if res.get("failed"):
+                errors.append(f"{res.get('alias', '')}: {len(res['failed'])} 条删不掉")
+    finally:
+        for c in clients:
+            try:
+                c.close()
+            except Exception:  # noqa: BLE001
+                pass
+
+    if deleted:
+        logger.info(
+            f"孤儿数据对账：删除 {deleted} 条（qB 里没有对应条目），释放 {freed / 1024 ** 3:.2f} GiB"
+        )
+    if errors:
+        logger.warning("孤儿数据对账：" + "；".join(errors[:5]))
+    return {
+        "files": deleted,
+        "mib": round(freed / 1024 / 1024, 1),
+        **({"skipped_fresh": skipped_fresh} if skipped_fresh else {}),
+        **({"error": "；".join(errors[:5])} if errors else {}),
+    }
+
+
 def purge_stale_files() -> Dict[str, Dict[str, float]]:
-    """每日清理入口：日志 / 海报缓存 / 备份包 / 站点库快照 + WAL 检查点。"""
+    """每日清理入口：日志 / 海报缓存 / 备份包 / 站点库快照 / 孤儿数据 + WAL 检查点。"""
     started = datetime.now()
 
     def _one(name, fn):
@@ -227,6 +293,7 @@ def purge_stale_files() -> Dict[str, Dict[str, float]]:
         "poster_cache": _one("海报缓存", purge_poster_cache),
         "backups": _one("备份包", purge_backups),
         "snapshots": _one("站点库快照", purge_snapshots),
+        "orphans": _one("孤儿数据", purge_orphan_files),
     }
     wal_done = checkpoint_wal()
     total_files = sum(v.get("files", 0) for v in result.values())
