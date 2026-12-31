@@ -448,6 +448,24 @@ def _site_uses_rss(site: Any) -> bool:
     return _opt_truthy(opts.get("rss_fetch"), True)
 
 
+def rss_round_should_write(site_ok: bool, round_ok: bool, ids) -> bool:
+    """这一轮抓种要不要覆盖该站的 RSS 轮次记录（= 该站候选池的锁）。
+
+    三种情况：
+    - 本轮真抓到了条目（ids 非空）→ 一定覆盖。站点抓到一半抛异常也算：已入库的条目
+      本来就是这一轮的真实 RSS 条目，不记进轮次就变成「库里有、白名单没有」，选种永远看不见。
+    - 本轮没抓到条目、但抓取过程是干净的（ok 且适配器 rss_round_ok）→ 写空轮次。
+      RSS 这一轮确实没有可下条目时不能翻旧账，否则下架/过期的种子会被重新加进来。
+    - 本轮整站抓取异常（适配器构造就炸、中途抛异常）→ **保留**上一轮记录。
+      以前只看 rss_round_ok：适配器构造失败时它是 None 上的默认值 True，于是一次瞬时异常
+      就把该站上一轮的候选窗口整个清空（该站这个周期一个候选都没有，白抓也白等），
+      和「限流/解析失败要保留上一轮」的既定口径自相矛盾。
+    """
+    if ids:
+        return True
+    return bool(site_ok and round_ok)
+
+
 # 站点异常通知的去重命名空间：抓种失败、RSS 取种异常、账号数据抓取失败是三种不同的毛病。
 # 以前「抓种失败」和「账号数据抓取失败」拼出来的键一模一样（都是 site_error:站点名），
 # 同一批站点同时出这两种问题时，后发生的那条会被前一条的 6 小时窗口整条压掉：
@@ -1065,12 +1083,12 @@ class PtTorrentService():
             if not _site_uses_rss(site):
                 continue
             round_ok = bool(getattr(torrent_fetcher, "rss_round_ok", True))
-            if round_ok or site_ids:
+            if rss_round_should_write(ok, round_ok, site_ids):
                 # 站点抓到一半断掉（某条脏数据、详情取链异常）时 ok=False，但前面已经入库的
                 # 条目是这一轮真实 RSS 条目：不记进轮次的话，它们会「库里有、白名单没有」，
                 # 选种阶段永远看不见，等于白抓。所以有入库条目就照记（空轮次语义不受影响）。
                 self._write_rss_round(site, site_ids, keep_names=[str(s.name) for s in (config.sites or [])])
-                if not round_ok:
+                if not round_ok or not ok:
                     reason = str(getattr(torrent_fetcher, "rss_empty_reason", "") or "").strip()
                     logger.warning(
                         f"站点{site.name} 本轮 RSS 未完整取到"
@@ -1078,7 +1096,9 @@ class PtTorrentService():
                         + f"，但已入库 {len(site_ids)} 条，先按这批记轮次"
                     )
             else:
-                site_rows[-1]["skipped"] = "RSS 被限流或没取到列表，保留上一轮条目"
+                site_rows[-1]["skipped"] = (
+                    "RSS 被限流或没取到列表，保留上一轮条目" if ok else "抓取异常，保留上一轮条目"
+                )
                 reason = str(getattr(torrent_fetcher, "rss_empty_reason", "") or "").strip()
                 site_rows[-1]["rss_note"] = reason
                 logger.warning(
