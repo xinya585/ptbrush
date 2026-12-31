@@ -1206,13 +1206,23 @@ export default defineComponent({
                 :close-on-press-escape="false"
                 :show-close="false"
             >
-                <el-progress :percentage="orphanScan.percent" :stroke-width="10" :show-text="false" />
+                <el-progress
+                    :percentage="orphanScan.percent"
+                    :stroke-width="18"
+                    text-inside
+                    color="#409eff"
+                />
                 <div style="margin-top:10px;font-size:13px;color:#606266;">
-                    <span>{{ orphanScan.phase || '对比中' }}</span>
-                    <span v-if="orphanScan.total">　{{ orphanScan.done }} / {{ orphanScan.total }}</span>
+                    {{ orphanScan.phase || '对比中' }}
                 </div>
-                <div style="margin-top:6px;font-size:12px;color:#909399;word-break:break-all;min-height:18px;">
+                <div
+                    v-if="orphanScan.percent < 100"
+                    style="margin-top:6px;font-size:12px;color:#909399;word-break:break-all;min-height:18px;"
+                >
                     正在对比：{{ orphanName }}
+                </div>
+                <div v-else style="margin-top:6px;font-size:12px;color:#909399;min-height:18px;">
+                    已对比完全部条目，正在汇总
                 </div>
                 <div style="margin-top:12px;font-size:12px;color:#909399;">
                     检测只读不删，扫完会先列出清单，需要你确认才会清理。
