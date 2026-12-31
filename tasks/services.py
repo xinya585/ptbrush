@@ -3619,8 +3619,11 @@ class QBTorrentService():
     def clean_by_add_timeout(self) -> int:
         """添加超时：加入下载器后「真正在下载」的累计时长超过 N 小时仍未下完就删。
 
-        计时用 qB 的 `time_active`（累计活动时长）：暂停、排队、等待期间都不涨，所以
-        「你按了暂停 → 恢复后立刻被判超时删掉」不会发生，暂停也不会累计成超时。
+        计时用 qB 的 `time_active`（libtorrent 的 active_duration，累计活动时长）：
+        **手动暂停/停止的时段不算**，所以「你按了暂停 → 恢复后立刻被判超时删掉」不会发生，
+        暂停也不会累计成超时；但**排队、等待（stalledDL）的时段是照算的**（生产上实测
+        `time_active ≈ 加入后经过的时间`），这条规则本来就是用来收「一直没连上 peer、
+        永远下不完」的种，等待时间算进去才是预期语义。
         老版本 qB 没有这个字段（读不到/为 0）时退回「加入后经过的挂钟时间」，行为与以前一致。
         这条兜底的是「一直在下但下不完」的种（低速但速度不为 0、反复重连 tracker）。
 
@@ -3654,7 +3657,7 @@ class QBTorrentService():
                     # 手动暂停/停止的种一律不自动删：暂停时下载计时本来就不增长，
                     # 「加入这么久还没下完」是用户自己按了暂停，不是下不动
                     continue
-                # 优先用 qB 的累计活动时长（暂停/排队不涨）；字段缺失或为 0 时退回挂钟
+                # 优先用 qB 的累计活动时长（手动暂停/停止的时段不算，排队/等待照算）；字段缺失或为 0 时退回挂钟
                 active = float(getattr(torrent, "active_time", 0) or 0)
                 dltime = float(getattr(torrent, "dltime", 0) or 0)
                 elapsed = active if active > 0 else dltime
