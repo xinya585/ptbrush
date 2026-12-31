@@ -3617,12 +3617,12 @@ class QBTorrentService():
         return count
 
     def clean_by_add_timeout(self) -> int:
-        """添加超时：已下载耗时超过 N 小时仍未下完就删，不看当前状态。
+        """添加超时：加入下载器后「真正在下载」的累计时长超过 N 小时仍未下完就删。
 
-        计时用的是 qB 的 `dltime`（真正在下载的累计时间），排队、暂停的时间不计入——
-        所以这条兜底的是「一直在下但下不完」的种（低速但速度不为 0、反复重连 tracker）。
-        只停在 queuedDL/stalledDL 里不动的种 `dltime` 基本不涨，这条管不到，
-        它们由「低速下载不占下载位」按等待态处理。
+        计时用 qB 的 `time_active`（累计活动时长）：暂停、排队、等待期间都不涨，所以
+        「你按了暂停 → 恢复后立刻被判超时删掉」不会发生，暂停也不会累计成超时。
+        老版本 qB 没有这个字段（读不到/为 0）时退回「加入后经过的挂钟时间」，行为与以前一致。
+        这条兜底的是「一直在下但下不完」的种（低速但速度不为 0、反复重连 tracker）。
 
         0 小时关闭；H&R 种子、保护名单、以及用户手动暂停/停止的种子跳过；不在删种时间窗时不动。
         """
@@ -3654,14 +3654,18 @@ class QBTorrentService():
                     # 手动暂停/停止的种一律不自动删：暂停时下载计时本来就不增长，
                     # 「加入这么久还没下完」是用户自己按了暂停，不是下不动
                     continue
+                # 优先用 qB 的累计活动时长（暂停/排队不涨）；字段缺失或为 0 时退回挂钟
+                active = float(getattr(torrent, "active_time", 0) or 0)
                 dltime = float(getattr(torrent, "dltime", 0) or 0)
-                if dltime < limit:
+                elapsed = active if active > 0 else dltime
+                if elapsed < limit:
                     continue
                 if (str(torrent.site or ""), str(torrent.torrent_id or "")) in hr_keys:
                     logger.info(f"添加超时但带 H&R 标记，保留继续处理: {torrent.name}")
                     continue
+                timed_by = "累计活动" if active > 0 else "加入时长（qB 未给活动时长，按挂钟算）"
                 detail = (
-                    f"已下载 {dltime / 3600:.1f} 小时仍未下完"
+                    f"{timed_by} {elapsed / 3600:.1f} 小时仍未下完"
                     f"（阈值 {hours:g} 小时，进度 {float(getattr(torrent, 'progress', 0) or 0) * 100:.1f}%）"
                 )
                 logger.info(f"添加超时，删除种子: {torrent.name} | {detail}")

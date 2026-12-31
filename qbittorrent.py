@@ -43,7 +43,8 @@ class QBitorrentTorrent(BaseModel):
     progress: float = 0.0        # 下载进度 0~1
     ratio: float = 0.0           # 分享率
     seeding_time: int = 0        # 下载完成后已做种多少秒
-    dltime: int = 0              # 加入后经过多少秒
+    dltime: int = 0              # 加入后经过多少秒（挂钟，排队/暂停期间也在走）
+    active_time: int = 0         # qB 的 time_active：累计活动时长（暂停/排队期间不涨）
     iatime: int = 0              # 距上次有上传或下载多少秒
     avg_upspeed: int = 0         # 累计平均上传速度 字节/秒
     total_size: int = 0          # 种子总大小（含未选中文件）
@@ -298,6 +299,10 @@ class QBittorrent:
             completion_on = i.get('completion_on') or 0
             last_activity = i.get('last_activity') or 0
             dltime = now_ts - added_on if added_on > 0 else 0
+            # qB 的 time_active：真正处于「活动」状态的累计秒数，暂停 / 排队期间不涨。
+            # 「添加超时」要的正是这个数：用挂钟会把用户暂停的几个小时也算成「下不动」，
+            # 暂停很久的种一恢复就在下一轮被当场删掉（暂停时计时不清、恢复后不重算）。
+            active_time = int(i.get('time_active') or 0)
             # 做种时长取「qB 自己的 seeding_time」和「完成后的挂钟时间」里更大的那个：
             # - qB 的字段只算真正处于做种状态的时间，暂停/排队期间不涨，单用它会让保种期被无限拉长；
             # - 挂钟（now - completion_on）会把暂停时间也算进去，但重新校验/重新加种会把
@@ -341,6 +346,7 @@ class QBittorrent:
                 ratio=ratio,
                 seeding_time=seeding_time,
                 dltime=dltime,
+                active_time=active_time,
                 iatime=iatime,
                 avg_upspeed=avg_upspeed,
                 total_size=total_size,
