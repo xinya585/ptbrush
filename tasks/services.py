@@ -1668,12 +1668,46 @@ class QBTorrentService():
                     break
         return mapping
 
+    @staticmethod
+    def _meta_suffix_site(raw_name: str) -> Tuple[str, str]:
+        """老命名「原名__meta.<站点>.<种子ID>.<免费截止>」里拆出 (原名, 站点)。
+
+        1.3.x 之前加种时会把这串后缀拼进种子名，后缀里的站点是加种时写死的，
+        比「按名字到库里反查」准（同一部剧在两个站同名的情况很常见）。没有后缀
+        就返回 (原名, "")，调用方继续走别的来源。
+        """
+        raw = str(raw_name or "")
+        if "__meta." not in raw:
+            return raw, ""
+        base, _, rest = raw.partition("__meta.")
+        site = rest.split(".")[0].strip()
+        return base.strip(), site
+
+    @staticmethod
+    def _name_site_map(rows) -> Dict[str, str]:
+        """(种子名, 站点) 列表 → 种子名到站点的映射，**同名跨站的不给结论**。
+
+        以前是 `setdefault`：同一部剧在两个站同名时，谁先扫到就用谁的站点，
+        剩下的那些种子会被打上错站的标签——做种数/做种量按错站统计，站点体积
+        配额也跟着错站算（一站看着满了、另一站还是空）。现在同名跨站的名字
+        直接从映射里剔掉，让调用方走 tracker 兜底（那里按 announce 域名判，是准的）。
+        """
+        seen: Dict[str, Set[str]] = {}
+        for name, site in rows or []:
+            key = str(name or "")
+            value = str(site or "")
+            if not key or not value:
+                continue
+            seen.setdefault(key, set()).add(value)
+        return {name: next(iter(sites)) for name, sites in seen.items() if len(sites) == 1}
+
     def sync_site_tags(self) -> int:
         """把 qB 里缺站点标签的种子补上标签，返回补标数量。
 
         「本轮加种」会直接带标签；老种子（1.3.x 之前加的、或手工加进分类的）没有标签，
         仪表盘按标签统计做种数/做种量就会漏算，所以定时扫一遍补齐。
-        站点来源：seedmeta 的 hash 映射优先，其次种子名在库里反查，最后按 tracker 域名兜底。
+        站点来源：老命名的 __meta 后缀 > seedmeta 的 hash 映射 > 种子名在库里反查
+        （同名跨站不给结论）> tracker 域名兜底。
         已经有「站点名标签」的种子一律不再动：用户自己打的其他标签不算数（仍然要补），
         但已有站名标签的（含同一颗种子跨站辅种）不再加第二个，避免做种数与体积双计。
         """
@@ -1689,14 +1723,24 @@ class QBTorrentService():
             if not infos:
                 continue
             hash_map = self._site_by_hash([str(i.get("hash")) for i in infos])
+            # 老命名后缀：`原名__meta.<站点>.<ID>.<截止>` 里的站点是加种时写死的，最准
+            suffix_site: Dict[str, str] = {}
+            for i in infos:
+                base, site = self._meta_suffix_site(i.get("name"))
+                if base and site:
+                    suffix_site[str(i.get("hash"))] = site
             # 名字兜底：老种子没进 seedmeta 时，用库里的种子名反查站点
             by_name: Dict[str, str] = {}
             try:
-                names = [str(i.get("name") or "").split("__meta.")[0] for i in infos]
+                names = [self._meta_suffix_site(i.get("name"))[0] for i in infos]
                 names = [n for n in names if n]
-                for chunk in [names[i:i + 200] for i in range(0, len(names), 200)]:
-                    for row in TorrentDB.select().where(TorrentDB.name.in_(chunk)):
-                        by_name.setdefault(str(row.name), str(row.site or ""))
+                if names:
+                    rows = []
+                    for chunk in [names[i:i + 200] for i in range(0, len(names), 200)]:
+                        for row in TorrentDB.select(TorrentDB.name, TorrentDB.site).where(TorrentDB.name.in_(chunk)):
+                            rows.append((str(row.name), str(row.site or "")))
+                    # 同名跨站时不给结论（以前 setdefault 谁先扫到用谁，会打错站标签）
+                    by_name = self._name_site_map(rows)
             except Exception as e:  # noqa: BLE001
                 logger.warning(f"按种子名反查站点失败（补标签继续）: {e}")
 
@@ -1717,7 +1761,8 @@ class QBTorrentService():
                 tagged[h] = tags
                 if tags & known_sites:
                     continue
-                site = hash_map.get(hash_key(h)) or by_name.get(str(i.get("name") or "").split("__meta.")[0]) or ""
+                site = (suffix_site.get(h) or hash_map.get(hash_key(h))
+                        or by_name.get(self._meta_suffix_site(i.get("name"))[0]) or "")
                 if site:
                     site_of[h] = site
                 else:
