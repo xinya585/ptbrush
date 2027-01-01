@@ -120,6 +120,10 @@ HR_DETAIL_CACHE_TTL = 6 * 3600
 # 一轮抓种里同一条会被多次读到（RSS 固定只有几十条），缓存 10 分钟就够。
 _DETAIL_STATUS_CACHE: Dict[tuple, tuple] = {}
 DETAIL_STATUS_TTL = 600
+# 「优惠历史」promotion.php?id=N 的缓存（瓷器/HDWinG 这类站只能从这里读促销）。
+# 详情页读不到促销时每颗种子要多一次请求，同一轮里 detail_status 与加种前的促销复核
+# 会重复读同一颗，靠这个缓存压掉一半。
+_PROMO_HISTORY_CACHE: Dict[tuple, tuple] = {}
 # 「读到了页面但读不出内容」的空状态（促销 none、体积 0、无 H&R）只能短缓存：
 # 登录墙做得很长的站会绕过 _LOGIN_WALL_RE 的长度阈值，解析出来一包空状态，
 # 按 10 分钟缓存等于这 10 分钟里整站种子都被当「体积 0 非免费」判掉，
@@ -155,6 +159,35 @@ _LOGIN_WALL_RE = re.compile(r"takelogin\.php|take2fa\.php|login\.php\?", re.I)
 # 促销复核用它区分两种情况：有锚点、只是没有促销图标 = 站点明确说这颗不免费（"none"）；
 # 连锚点都没有 = 这根本不是详情页（登录墙/维护页/验证码页），不能下结论（None）。
 _DETAIL_ANCHOR_RE = re.compile(r"(?:download|details)\.php\?id=\d+", re.I)
+# 详情页里「优惠历史 → 点击查询」的入口（瓷器/HDWinG 这类 hdchina 派生站）：
+# 这类站服务端不在详情页/列表页渲染促销（列表是空的 sp_state_placeholder 占位），
+# 促销只能从 promotion.php?id=N 的表格里读。
+PROMO_HISTORY_LINK_RE = re.compile(r"promotion\.php\?id=\d+", re.I)
+
+# 「优惠历史」表格里的优惠类型文字 → 内部促销值；同时生效多行时按这个顺序取最划算的
+_PROMO_RANK = {"free_2x": 4, "free": 3, "2x": 2, "half_down": 1}
+
+
+def _promo_from_label(label: str) -> str:
+    """把「优惠类型」单元格归一化成 free / free_2x / 2x / half_down，认不出返回空串。
+
+    实测瓷器写的是英文 `Free` / `50%`；中文站可能写「免费」「2X免费」「半价」。
+    30% 这类内部没有对应类型的优惠一律不认（返回空），宁可当没促销也不乱下结论。
+    """
+    text = (label or "").strip().lower()
+    if not text:
+        return ""
+    free = ("free" in text) or ("免费" in text) or ("免費" in text)
+    two = ("2x" in text) or ("２ｘ" in text) or ("双倍" in text) or ("2倍" in text)
+    if free and two:
+        return "free_2x"
+    if free:
+        return "free"
+    if two:
+        return "2x"
+    if ("50%" in text) or ("50％" in text) or ("半价" in text) or ("半價" in text) or ("五折" in text):
+        return "half_down"
+    return ""
 TAG_ANY_RE = re.compile(r"<[^>]+>")
 # 判措辞前先把脚本/样式整块丢掉，再剥标签：只认页面上真正渲染出来的文字
 _SCRIPT_STYLE_RE = re.compile(
@@ -548,7 +581,97 @@ class NexusPhpSpider(BaseSiteSpider):
                 "本次促销复核不下结论；请重新复制 Cookie"
             )
             return None
+        # 瓷器（HDWinG/hdchina）这类站：详情页和列表页都不渲染促销（列表是空的
+        # <span class="sp_state_placeholder">，服务端不填），唯一可信来源是
+        # 「优惠历史 → promotion.php?id=」。这里放在最后：只有确认这是真详情页
+        # 且页面上确实挂着优惠历史入口时才多拉一次，别给别的站凭空加请求。
+        if PROMO_HISTORY_LINK_RE.search(html):
+            hist = self._promotion_from_history(tid)
+            if hist:
+                return str(hist.get("promotion") or "none")
         return "none"
+
+    def _promotion_from_history(self, torrent_id) -> Optional[Dict[str, Any]]:
+        """从「种子优惠详情」promotion.php?id=N 读出当前生效的促销。
+
+        瓷器（HDWinG / hdchina 派生站）服务端**不在详情页渲染促销**，列表页里也只是
+        `<span class="sp_state_placeholder" id="N"></span>` 这种空占位（站点自己的 JS
+        也没填），所以详情页和列表页都读不到「免费」——实测 850457、850498 正在 Free 到
+        第二天，详情页里一个「免费 / Free」字样都没有（免费=0、free=0、2X=0）。
+        唯一可信来源是这个表格：优惠类型 / 开始时间 / 截止时间 / 操作人。
+
+        只认「开始 <= 现在 < 截止」的行（同一颗会堆多条记录，管理员记录和系统记录常常
+        重叠）；多行同时生效时按 free_2x > free > 2x > half_down 取最划算的一条。
+        拉不到页面返回 None（不下结论）；页面上没有生效行返回 {"promotion": "none"}。
+        """
+        tid = str(torrent_id)
+        key = (self.domain_key, tid)
+        now_ts = time.time()
+        hit = _PROMO_HISTORY_CACHE.get(key)
+        if hit:
+            # 读到「免费」缓存久一点（10 分钟）；读到「无促销」只缓存 3 分钟——
+            # 站点随时可能刚放出一颗免费种，别让缓存把它挡在门外。
+            ttl = 180 if str(hit[1].get("promotion") or "none") == "none" else 600
+            if now_ts - hit[0] < ttl:
+                return dict(hit[1])
+        try:
+            resp = self.fetch(f"{self.base_url}/promotion.php?id={tid}")
+        except Exception as e:  # noqa: BLE001
+            logger.warning(f"[{self.site_name}] 优惠历史页取不到 id={tid}: {e}")
+            return None
+        text = resp.text or ""
+        if int(getattr(resp, "status_code", 200) or 0) >= 400 or not text.strip():
+            logger.warning(
+                f"[{self.site_name}] 优惠历史页异常 id={tid}"
+                f"（HTTP {getattr(resp, 'status_code', '?')}），本条按「无促销」处理"
+            )
+            return {"promotion": "none"}
+        now = datetime.now()
+        best: Optional[Dict[str, Any]] = None
+        best_rank = -1
+        # 注意：这里必须先按 <tr> 切行再剥标签。若先对整个页面做去标签（脚本/样式整块丢），
+        # <tr>/<td> 也会一起没了，一行都匹配不到——2027-01-01 第一版就是这样，线上仍报
+        # 「全都不是免费种」。
+        for row in re.findall(r"<tr[^>]*>(.*?)</tr>", text, re.S):
+            cells = [strip_tags(c).strip() for c in re.findall(r"<td[^>]*>(.*?)</td>", row, re.S)]
+            if len(cells) < 3:
+                continue
+            label, start_raw, end_raw = cells[0], cells[1], cells[2]
+            promotion = _promo_from_label(label)
+            if not promotion:
+                continue
+            start = self._parse_promo_time(start_raw)
+            end = self._parse_promo_time(end_raw)
+            if start is None or end is None or not (start <= now < end):
+                continue
+            rank = _PROMO_RANK.get(promotion, 0)
+            if rank > best_rank:
+                best_rank = rank
+                best = {
+                    "promotion": promotion,
+                    "free_end": end if promotion in ("free", "free_2x") else None,
+                }
+        if best:
+            logger.debug(
+                f"[{self.site_name}] 优惠历史 {tid}：当前 {best['promotion']}，"
+                f"截止 {best.get('free_end') or '（非免费种，不计截止）'}"
+            )
+            _PROMO_HISTORY_CACHE[key] = (now_ts, dict(best))
+            if len(_PROMO_HISTORY_CACHE) > 4000:
+                _PROMO_HISTORY_CACHE.clear()
+            return best
+        _PROMO_HISTORY_CACHE[key] = (now_ts, {"promotion": "none"})
+        return {"promotion": "none"}
+
+    @staticmethod
+    def _parse_promo_time(raw: str) -> Optional[datetime]:
+        text = (raw or "").strip()
+        for fmt in ("%Y-%m-%d %H:%M:%S", "%Y-%m-%d %H:%M", "%Y-%m-%d"):
+            try:
+                return datetime.strptime(text, fmt)
+            except ValueError:
+                continue
+        return None
 
     def _warn_promo_page_once(self, message: str) -> None:
         """同一轮里同站只警告一次：促销复核每轮会对该站每颗在下载的种子调一次。"""
@@ -1061,6 +1184,22 @@ class NexusPhpSpider(BaseSiteSpider):
             # 不能让一个版式怪异的页面把整轮 RSS 抓取带走。
             logger.warning(f"[{self.site_name}] 详情页 {torrent_id} 解析失败，本条按 RSS 元数据判断：{e}")
             return None
+        # 详情页读不到促销、但页面挂着「优惠历史」入口（瓷器/HDWinG 这类）时，
+        # 去 promotion.php 读当前生效的优惠。否则这颗明明免费，也会被当「促销不符」筛掉，
+        # 界面上整站显示「全都不是免费的」——2027-01-01 线上就是这样（850457/850498 正在 Free）。
+        if status.get("promotion") == "none" and PROMO_HISTORY_LINK_RE.search(page):
+            hist = self._promotion_from_history(torrent_id)
+            if hist:
+                promotion = str(hist.get("promotion") or "none")
+                status["promotion"] = promotion
+                if promotion in ("free", "free_2x"):
+                    end = hist.get("free_end")
+                    status["free_end"] = end or (datetime.now() + timedelta(hours=self.default_free_hours))
+                elif promotion != "none":
+                    # 2X / 50% 这类不是免费：免费截止时间按「远期」占位，别让免费到期规则误删
+                    status["free_end"] = datetime.now() + timedelta(days=7)
+                elif status.get("free_end"):
+                    status["free_end"] = None
         if len(_DETAIL_STATUS_CACHE) > 8000:
             _DETAIL_STATUS_CACHE.clear()
         # 体积读不出来的那一包（促销 none / 体积 0）只短缓存：它多半不是「这颗种真的没有
