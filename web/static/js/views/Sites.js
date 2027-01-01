@@ -426,6 +426,11 @@ export default defineComponent({
         function openEdit(site) {
             menuKey.value = '';
             oldDomain.value = site.domain || '';
+            // 铺数据那次 watch 不算改名（见 libOpenName 注释）
+            libOpenName.value = String(site.name || '');
+            libTouched.value = false;
+            // 站点库上次没拉到（页面刚起来时后端还没就绪等）就趁这次再拉一次
+            loadLibSites();
             pmIconFail.value = false;
             rssNoteOpen.value = false;
             // 上一次的凭据报错不跨站点残留；说明展开状态按本地记忆恢复
@@ -479,6 +484,10 @@ export default defineComponent({
         function openNew() {
             menuKey.value = '';
             oldDomain.value = '';
+            // 新站点名初始为空，铺数据那次 watch 同样不算用户输入
+            libOpenName.value = '';
+            libTouched.value = false;
+            loadLibSites();
             pmIconFail.value = false;
             draft.value = {
                 ...emptySite(),
@@ -687,15 +696,25 @@ export default defineComponent({
                 libSites.value = list;
                 libLoaded.value = true;
             }).catch(() => {
-                // 站点库没同步成功 / 接口异常时不卡住新建流程：下拉退化成纯输入
+                // 站点库没同步成功 / 接口异常时不卡住新建流程：下拉退化成纯输入。
+                // 这里不能置 libLoaded：一旦置了，整页生命周期内再也不重试，
+                // 后面真修好了库也得刷新页面才有下拉；留成 false，下次打开弹窗再试一次。
                 libSites.value = [];
-                libLoaded.value = true;
             });
         }
 
         // 上一次处理过的站点名（用来判断「换站」时地址该不该跟着改）
         const libLastName = ref('');
-        const libByName = computed(() => {            const map = new Map();
+        // 弹窗刚打开时的那次 name 变化只是「把已有站点铺进去」，
+        // 不能当成用户改名：否则打开编辑、什么都不动直接保存，
+        // 会把用户自定义的名字来源悄悄翻成「跟随站点库」，以后库里改名就把他的站改了。
+        // 用「打开时的站名 + 是否已经发生过用户改名」判断，而不是一次性开关：
+        // 新建弹窗里初值就是空串，watch 可能一次都不触发（上一份 draft 也是空），
+        // 用一次性开关会把用户随后选中的第一个站当成「铺数据」白白吞掉。
+        const libOpenName = ref('');
+        const libTouched = ref(false);
+        const libByName = computed(() => {
+            const map = new Map();
             (libSites.value || []).forEach((item) => {
                 const key = String(item.name || '').trim().toLowerCase();
                 if (key && !map.has(key)) map.set(key, item);
@@ -755,8 +774,14 @@ export default defineComponent({
             const d = draft.value;
             if (!d) return;
             const prevEntry = libHit(libLastName.value);
-            const entry = libHit(name);
             libLastName.value = name;
+            if (!libTouched.value && name === libOpenName.value) {
+                // 弹窗打开时铺数据的那一次：只记名字，不改来源、不动地址
+                libTouched.value = true;
+                return;
+            }
+            libTouched.value = true;
+            const entry = libHit(name);
             if (entry) {
                 // 名字与库里的中文名完全一致 → 跟随站点库（库里改名会自动跟上）
                 d.name_source = String(name || '').trim() === String(entry.name || '') ? 'library' : 'user';
