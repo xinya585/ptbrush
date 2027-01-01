@@ -163,6 +163,10 @@ _DETAIL_ANCHOR_RE = re.compile(r"(?:download|details)\.php\?id=\d+", re.I)
 # 这类站服务端不在详情页/列表页渲染促销（列表是空的 sp_state_placeholder 占位），
 # 促销只能从 promotion.php?id=N 的表格里读。
 PROMO_HISTORY_LINK_RE = re.compile(r"promotion\.php\?id=\d+", re.I)
+# 「优惠历史」页面的表头。正常页一定带这四个字（没有历史的种是「只有表头、没有数据行」）。
+# 表头都没有 = 这不是优惠历史页：Cookie 失效跳到登录页、站点维护页、站点改版换了模板，
+# 这三种都是 HTTP 200 的「假正常页」，只有靠表头才分得出来。
+PROMO_HISTORY_HEADER_RE = re.compile(r"优惠类型|優惠類型")
 
 # 「优惠历史」表格里的优惠类型文字 → 内部促销值；同时生效多行时按这个顺序取最划算的
 _PROMO_RANK = {"free_2x": 4, "free": 3, "2x": 2, "half_down": 1}
@@ -587,6 +591,10 @@ class NexusPhpSpider(BaseSiteSpider):
         # 且页面上确实挂着优惠历史入口时才多拉一次，别给别的站凭空加请求。
         if PROMO_HISTORY_LINK_RE.search(html):
             hist = self._promotion_from_history(tid)
+            if hist is None:
+                # 优惠历史页取不到 / 是登录墙维护页：这次判不了，别把「判不了」说成「不免费」，
+                # 否则促销复核会立刻删掉正在免费的种
+                return None
             if hist:
                 return str(hist.get("promotion") or "none")
         return "none"
@@ -626,6 +634,15 @@ class NexusPhpSpider(BaseSiteSpider):
                 f"（HTTP {getattr(resp, 'status_code', '?')}），本条按「无促销」处理"
             )
             return {"promotion": "none"}
+        # 200 也可能是「假正常页」（登录墙 / 维护页 / 改版模板）：连「优惠类型」表头都没有。
+        # 以前这里直接返回 none，一旦 Cookie 在免费期内失效，促销复核会把正在免费的种
+        # 判成「促销已结束」删掉。没有表头就不下结论（None），让调用方保留原判定。
+        if not PROMO_HISTORY_HEADER_RE.search(text):
+            self._warn_promo_page_once(
+                f"优惠历史页 {tid} 没有「优惠类型」表头（很可能是登录墙或维护页），"
+                "本次促销复核不下结论；请重新复制 Cookie"
+            )
+            return None
         now = datetime.now()
         best: Optional[Dict[str, Any]] = None
         best_rank = -1
@@ -1189,6 +1206,10 @@ class NexusPhpSpider(BaseSiteSpider):
         # 界面上整站显示「全都不是免费的」——2027-01-01 线上就是这样（850457/850498 正在 Free）。
         if status.get("promotion") == "none" and PROMO_HISTORY_LINK_RE.search(page):
             hist = self._promotion_from_history(torrent_id)
+            if hist is None:
+                # 优惠历史页取不到（登录墙/维护页/网络）：这条的判断没有结论，
+                # 返回 None 让调用方退回 RSS 元数据，别按「不免费」处理，也别把空结果缓存 10 分钟
+                return None
             if hist:
                 promotion = str(hist.get("promotion") or "none")
                 status["promotion"] = promotion
