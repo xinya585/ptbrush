@@ -1014,7 +1014,11 @@ class PtTorrentService():
             self._write_fetch_round(0, skipped_rows, rotate_fetch, skipped=msg)
             return
         count = 0
-        ok_sites: List[str] = []
+        # 每站记「这一站真正抓完的时刻」，不能统一用本轮开始时间 now_ts：
+        # 一轮 18 站串起来跑，最后一站往往比 now_ts 晚十几分钟（瓷器 200 条实测一轮 ~20 分钟），
+        # 拿轮次开始时间当该站上次抓种时间，站点自己的 fetch_interval 会被算短、提前放行，
+        # 「最长休眠」闸门也会把本程序自己的耗时当成站点失联时长，误丢整轮候选。
+        ok_sites: List[Tuple[str, float]] = []
         # 配额已满 / 未到周期的站点都留痕，不然界面上像「这站凭空消失了」
         site_rows: List[Dict[str, object]] = list(skipped_rows)
         for site in sites:
@@ -1074,7 +1078,7 @@ class PtTorrentService():
             # 每站都要留痕（包括 0 个和抓失败的）：仪表盘「本轮抓取站点」直接读这份
             site_rows.append({"name": site.name, "count": site_count, "ok": ok, "error": error})
             if ok:
-                ok_sites.append(site.name)
+                ok_sites.append((site.name, time.time()))
             # 填了 RSS 的站点：记下本轮 RSS 条目，刷流选种只从这批里挑（cookie 只负责读详情）。
             # 抓取成功但这一轮 RSS 为空，也要写空轮次：否则会一直沿用上一轮旧条目，
             # 把已经下架/过期的 RSS 种子当成新候选重新加进来。
@@ -1109,11 +1113,13 @@ class PtTorrentService():
         logger.info(f"抓取PT站点种子完成，本轮共抓取到{count}个种子")
         # 记下各站本次抓取时间（单站周期要用），并更新「上次成功抓种」时间（休眠闸门要用）。
         # 只有真的抓成功才更新 last_success：一直失败说明站点或网络有问题，不能算「醒着」。
-        for name in ok_sites:
-            site_state[name] = now_ts
+        # 时间取「各站抓完的时刻」与「整轮结束时刻」：一轮本身可能跑几十分钟，
+        # 用轮次开始时间会把单站周期算短、把休眠时长算长（见上面 ok_sites 的注释）。
+        for name, done_ts in ok_sites:
+            site_state[name] = done_ts
         state["sites"] = site_state
         if ok_sites:
-            state["last_success"] = now_ts
+            state["last_success"] = time.time()
         self._write_fetch_state(state)
         self._write_fetch_round(count, site_rows, rotate_fetch)
         self._notify_fetch_problems(site_rows)
@@ -2260,6 +2266,9 @@ class QBTorrentService():
             if row is None:
                 # 加种时就记下了促销，先用它初始化；后面每 5 分钟的详情页复核会覆盖
                 # 「免费」只认免费/2X免费；白名单里可能还有 2X、50% 下载，用白名单判会把计费流量算成免费
+                # 促销读不出来（空值/候选库没这颗）时按「计费」起算：本机流水只作参考，
+                # 但把未知当免费会让「今日免费」虚高、把真实计费藏起来，方向错了不好发现。
+                # 免费期已经过去的候选也不能当免费：那是入库时的促销，加种时早就到期了。
                 is_free = False
                 try:
                     cand = TorrentDB.get_or_none(
@@ -2267,7 +2276,9 @@ class QBTorrentService():
                     )
                     if cand is not None:
                         promo = str(cand.promotion or "").strip().lower()
-                        is_free = (not promo) or _promo_is_free(promo)
+                        if _promo_is_free(promo):
+                            end = getattr(cand, "free_end_time", None)
+                            is_free = (end is None) or (end > datetime.now())
                 except Exception:
                     pass
                 TorrentDayDl.create(
