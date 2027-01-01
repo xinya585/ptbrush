@@ -1928,6 +1928,42 @@ class NexusPhpSpider(BaseSiteSpider):
                     return str(value).strip()
         return ""
 
+    @staticmethod
+    def _hashtoken_tid(url: str) -> str:
+        """从 `download.php?hash=<署名串>&uid=...` 里读出它属于哪个种子。
+
+        瓷器（HDWinG/hdchina）这类站的下载按钮是 `download.php?hash=<base64url>&uid=<uid>`：
+        链接里既没有字面 `id=`、也不是 `/dl/<id>/`，所以 `_link_is_tid` 对它永远不成立。
+        载荷是「base64url 明文前缀 + '.' + base64url 签名」，明文前缀形如
+        `1\\n850387\\n329877`（版本号 / 种子 id / uid，实测）。
+
+        注意必须按 '.' 切开只解前缀段：整串一起解会被签名段带歪——真实 token 64 字符
+        里含 1 个点，按整串算 padding 会直接抛 "Incorrect padding"，一颗种子都认不出来
+        （第 250 轮上线后就是这样，线上仍退回 `download.php?id=` 404）。
+        点前那段解不出来时再退回整串解一次，兼容没有点/点只是分隔符以外用途的站点。
+
+        读不出来（站点换结构、载荷被整体加密）返回空串，由调用方决定敢不敢用——
+        和 downhash 同一套口径：解不出 id 时不猜，宁可退回带 id 的老写法。
+        """
+        hit = re.search(r"hash=([^&\"'\s<>]+)", url or "")
+        if not hit:
+            return ""
+        token = hit.group(1)
+        segments = [token.split(".", 1)[0], token] if "." in token else [token]
+        for seg in segments:
+            if not seg:
+                continue
+            try:
+                raw = base64.urlsafe_b64decode((seg + "=" * (-len(seg) % 4)).encode("ascii"))
+            except Exception:  # noqa: BLE001
+                continue
+            # 只认「1~2 位版本号 / 换行 / 1~10 位种子 id / 换行 / uid」这种明文前缀，
+            # 免得把别的站完全不相关的 hash 参数误读成种子 id
+            m = re.match(rb"^\d{1,2}[\r\n]+(\d{1,10})[\r\n]+\d{1,12}", raw or b"")
+            if m:
+                return m.group(1).decode("ascii", "ignore")
+        return ""
+
     def _download_link_from_details(self, torrent_id: str) -> str:
         tid = str(torrent_id)
         try:
@@ -1963,6 +1999,27 @@ class NexusPhpSpider(BaseSiteSpider):
                 return self._fix_link_scheme(urljoin(self.base_url + "/", downhash_links[0]))
             logger.info(
                 f"[{self.site_name}] 种子 {tid} 详情页有 {len(downhash_links)} 条 downhash 链接"
+                "但都对不上这个种子，不猜，改用带 id 的下载链接"
+            )
+        # 第二轮补：瓷器这类 `download.php?hash=<署名串>&uid=<uid>` 的下载按钮。
+        # 以前这一轮不存在，只能落到下面的 _link_is_tid 放宽轮——而 hash 链接里没有 id=，
+        # 永远对不上，最终退回 `download.php?id=<tid>`。HDWinG 对裸 id 下载直接 404
+        # （实测「哎呀…您访问的页面不存在」），于是整站不管有没有免费种都加不进去：
+        # 加种阶段「下载种子内容失败」。这里只认 id 对得上的那条。
+        hash_links: List[str] = []
+        for m in re.finditer(r'download\.php\?hash=[^"\'\s<>]+', text):
+            link = html.unescape(m.group(0)).strip()
+            if link not in hash_links:
+                hash_links.append(link)
+        if hash_links:
+            matched = [u for u in hash_links if self._hashtoken_tid(u) == tid]
+            if matched:
+                return self._fix_link_scheme(urljoin(self.base_url + "/", matched[0]))
+            readable = [u for u in hash_links if self._hashtoken_tid(u)]
+            if not readable and len(hash_links) == 1:
+                return self._fix_link_scheme(urljoin(self.base_url + "/", hash_links[0]))
+            logger.info(
+                f"[{self.site_name}] 种子 {tid} 详情页有 {len(hash_links)} 条 hash 下载链接"
                 "但都对不上这个种子，不猜，改用带 id 的下载链接"
             )
         # 第三轮放宽：同一 id 的裸 download.php 就行（部分站不校验签名）
