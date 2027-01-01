@@ -48,6 +48,7 @@ api_sites_bp = Blueprint("api_sites", __name__)
 # 站点编辑框里可改的 options 项：其余开关（pages / request_interval 等）留在 toml 里不暴露
 _EDITABLE_OPTIONS = (
     "rss_url", "rss_fetch", "rss_detail_check", "rss_rows",
+    "list_promo_fallback", "list_promo_max",
     "user_agent", "timeout", "request_interval", "pages",
     # 单站抓种周期（分钟）：0/空 = 每个抓种周期都抓；填了就以它为准
     "fetch_interval",
@@ -203,6 +204,9 @@ def _site_payload(site, snapshot=None, statistic=None) -> dict:
         "rss_fetch": _truthy(options.get("rss_fetch"), True),
         "rss_detail_check": _truthy(options.get("rss_detail_check"), True),
         "rss_rows": _opt_int(options, "rss_rows", 0),
+        # 列表页 + 优惠历史兜底（默认关）：RSS 窗口外的免费种靠列表页补，逐颗读 promotion.php
+        "list_promo_fallback": _truthy(options.get("list_promo_fallback"), False),
+        "list_promo_max": _opt_int(options, "list_promo_max", 0),
         # 单站抓种周期（分钟）：0 表示跟随全局抓种节奏
         "fetch_interval": _opt_int(options, "fetch_interval", 0),
         "limit_seconds": int(getattr(site, "limit_seconds", 0) or 0),
@@ -1201,6 +1205,9 @@ def sites_probe():
         "site": site.name,
         "type": site.type or "",
         "mode": mode,
+        # 这次模拟有没有把「列表页 + 优惠历史兜底」也跑上：界面据此标一句，
+        # 否则结果里出现 RSS 窗口外的种子会被当成适配器乱抓。
+        "list_promo_fallback": _truthy(options.get("list_promo_fallback"), False),
         "elapsed": round(time.time() - started, 1),
         "count": len(items),
         "passed": sum(1 for it in items if it["allowed"]),

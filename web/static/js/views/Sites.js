@@ -83,6 +83,10 @@ function emptySite() {
         rss_detail_check: true,
         // 默认 50 条：站点 RSS 默认只给 10 条，新种几分钟就把免费种挤出窗口
         rss_rows: 50,
+        // 列表页 + 优惠历史兜底（默认关）：给「促销只在 promotion.php 里」的站补一条通道，
+        // RSS 窗口滑出去的免费种靠列表页第一页补回来，代价是每颗一次优惠历史请求
+        list_promo_fallback: false,
+        list_promo_max: 120,
         // 单站抓种周期（分钟）：0 = 跟随全局（每轮都抓）
         fetch_interval: 0,
         // 列表页抓取页数：只在列表页模式下生效（RSS 模式不看它）；1 = 只抓第一页
@@ -458,6 +462,9 @@ export default defineComponent({
                     : (Number(site.site_quota) > 0 ? 'custom' : 'default'),
                 site_used_gb: site.site_used_gb === null || site.site_used_gb === undefined
                     ? null : Math.max(0, Number(site.site_used_gb) || 0),
+                // 列表页兜底：后端未配置时回 0，界面上要看到默认的 120 而不是空框
+                list_promo_fallback: !!site.list_promo_fallback,
+                list_promo_max: Math.max(0, Number(site.list_promo_max) || 0) || 120,
             };
             apiTab.value = site.has_api_key && !site.has_cookie ? 'api' : 'cookie';
             // 访问频率：只有显式 custom，或老配置里确实填过数，才算「开着」。
@@ -659,6 +666,9 @@ export default defineComponent({
                     rss_fetch: rssUrl ? !!d.rss_fetch : false,
                     rss_detail_check: !!d.rss_detail_check,
                     rss_rows: Number(d.rss_rows) || 50,
+                    // 列表页 + 优惠历史兜底：只有 RSS 站点才带上，默认关
+                    list_promo_fallback: rssUrl ? !!d.list_promo_fallback : false,
+                    list_promo_max: Math.max(0, Math.round(Number(d.list_promo_max) || 0)) || 120,
                     // 单站抓种周期：0 = 每个抓种周期都抓
                     fetch_interval: Number(d.fetch_interval) || 0,
                     // 列表页抓取页数：1 = 只抓第一页（适配器里再 max(1) 兜一次底）
@@ -1100,6 +1110,10 @@ export default defineComponent({
                     rss_fetch: rssUrl ? !!site.rss_fetch : false,
                     rss_detail_check: !!site.rss_detail_check,
                     rss_rows: Number(site.rss_rows) || 50,
+                    // 和编辑框同一口径：兜底开关/上限要一起发，否则「模拟抓取」看不出
+                    // 开了兜底之后能补到哪些 RSS 窗口外的免费种。
+                    list_promo_fallback: rssUrl ? !!site.list_promo_fallback : false,
+                    list_promo_max: Math.max(0, Math.round(Number(site.list_promo_max) || 0)) || 120,
                     fetch_interval: Number(site.fetch_interval) || 0,
                     user_agent: (site && site.user_agent) || '',
                     // 和 buildPayload 同一口径：没给超时按默认 30 秒，别落成 0（= 不限制）。
@@ -1725,6 +1739,20 @@ export default defineComponent({
                                         <el-input-number v-model="draft.rss_rows" :min="0" :max="200" :step="10" controls-position="right" class="st-num" />
                                         <div class="sm-help">建议 50；填 0 或不填按 50 处理。</div>
                                     </div>
+                                    <div class="sm-f">
+                                        <div class="sm-toggle" :class="{ 'is-on': !!draft.list_promo_fallback }">
+                                            <div class="sm-toggle-row">
+                                                <el-switch v-model="draft.list_promo_fallback" size="small" />
+                                                <span class="sm-toggle-name">列表页兜底</span>
+                                            </div>
+                                            <div class="sm-help">给「促销只在优惠历史里」的站补抓 RSS 窗口外的免费种；每颗一次请求，判过没促销的 30 分钟内不重读。</div>
+                                        </div>
+                                    </div>
+                                    <div class="sm-f">
+                                        <div class="sm-l">兜底核对上限</div>
+                                        <el-input-number v-model="draft.list_promo_max" :min="0" :max="500" :step="10" controls-position="right" class="st-num" />
+                                        <div class="sm-help">每轮最多核对多少颗的优惠历史，0 或不填按 120。</div>
+                                    </div>
                                 </div>
                             </div>
                         </section>
@@ -2154,6 +2182,7 @@ export default defineComponent({
                         <div class="probe-title">模拟抓取 · {{ probeSite && probeSite.name }}</div>
                         <div class="probe-sub" v-if="probeResult">
                             来源 {{ probeResult.mode === 'rss' ? 'RSS + 详情页核对' : probeResult.mode === 'page' ? '站点列表页' : probeResult.mode }}
+                            <template v-if="probeResult.list_promo_fallback">（含列表页兜底）</template>
                             · 抓到 {{ probeResult.count }} 条
                             <template v-if="probeResult.sample && probeResult.sample > probeResult.count">（按 {{ probeResult.sample }} 条取样）</template>
                             · 按刷流设置通过 {{ probeResult.passed }} 条

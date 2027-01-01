@@ -129,6 +129,12 @@ _PROMO_HISTORY_CACHE: Dict[tuple, tuple] = {}
 # 按 10 分钟缓存等于这 10 分钟里整站种子都被当「体积 0 非免费」判掉，
 # 抓种静默 0 产出。按 60 秒缓存，既不会每条每轮都重查，也不会把一次失败固化 10 分钟。
 DETAIL_STATUS_BAD_TTL = 60
+# 「已经核对过、这颗现在确实没有促销」的负缓存：详情页 10 分钟、优惠历史 3 分钟太短，
+# 瓷器这类只能读 promotion.php 的站，一轮列表页兜底 + 一轮 RSS 就要为同一批老种重读一遍。
+# 拉到 30 分钟：老种刚被管理员挂上免费最多晚半小时发现（新种第一次读到就判，不受影响），
+# 换来的是第二轮起几乎不再为老种花请求。free 结论仍然只缓存 10 分钟（到期删种要准）。
+DETAIL_STATUS_NONE_TTL = 1800
+PROMO_HISTORY_NONE_TTL = 1800
 # RSS 条目自带的下载直链缓存（`_link_cache`）：只是「别为同一条重复拼 download.php」
 # 的小优化。站点与 RSS 条目都可能累计几万颗种子，无上限涨下去一年就是几百 MB 常驻字典，
 # 而 RSS 每轮都会重新给出这些链接，清空没有任何副作用。
@@ -284,6 +290,8 @@ class NexusPhpSpider(BaseSiteSpider):
     TYPE = "nexusphp"
     # RSS 默认一次拉多少条：太小会漏掉免费种（新种把窗口挤满），太大则详情页请求变多、易被限流
     DEFAULT_RSS_ROWS = 50
+    # 列表页兜底一轮最多核对多少颗的优惠历史（默认关，开了以后每颗一次请求，别无限翻）
+    DEFAULT_LIST_PROMO_MAX = 120
 
     def __init__(self, cookie: str = "", headers=None, site_name: str = "", options: Optional[Dict[str, Any]] = None):
         super().__init__(cookie, headers, site_name, options)
@@ -336,6 +344,17 @@ class NexusPhpSpider(BaseSiteSpider):
             self.rss_rows = self.DEFAULT_RSS_ROWS
         # 单轮最多产出多少条（0 表示不限）
         self.rss_max = int(opt_number(opts.get("rss_max") or 0, 0, "rss_max", self.site_name))
+        # ---- 列表页 + 优惠历史兜底（站点级开关，默认关）----
+        # 给「促销只在 promotion.php 里、RSS 窗口又很窄」的站（瓷器 / HDWinG 派生站）补一条通道：
+        # RSS 只给最近 rows 条，滑出窗口的免费种再也抓不到；列表页一页有一百多颗、覆盖更宽，
+        # 但列表页促销格对这些站是空占位，只能逐颗读一次优惠历史。代价 = 1 次列表页 + N 次
+        # promotion.php（N 上限 list_promo_max），配合 30 分钟负缓存，第二轮起基本不再花请求。
+        self.list_promo_fallback = self._truthy(opts.get("list_promo_fallback"), False)
+        self.list_promo_max = int(
+            opt_number(opts.get("list_promo_max") or 0, 0, "list_promo_max", self.site_name)
+        )
+        if self.list_promo_max <= 0:
+            self.list_promo_max = self.DEFAULT_LIST_PROMO_MAX
         # 下载模板里可以写 {passkey}：站点通常只在 RSS 地址里带 passkey（页面没有单独填它的地方），
         # 所以没写 options.passkey 时从 rss_url 里取一次，否则模板会拼出一个空 passkey 的直链，
         # 加种时被站点回登录页 / 403，表现为「下载种子内容失败」且看不出原因。
@@ -617,9 +636,11 @@ class NexusPhpSpider(BaseSiteSpider):
         now_ts = time.time()
         hit = _PROMO_HISTORY_CACHE.get(key)
         if hit:
-            # 读到「免费」缓存久一点（10 分钟）；读到「无促销」只缓存 3 分钟——
-            # 站点随时可能刚放出一颗免费种，别让缓存把它挡在门外。
-            ttl = 180 if str(hit[1].get("promotion") or "none") == "none" else 600
+            # 读到「免费」缓存久一点（10 分钟）；读到「无促销」按负缓存 30 分钟——
+            # 这些站每条列表页种子都要单独读一次优惠历史，老种绝大多数一直没促销，
+            # 3 分钟缓存等于每轮都重读一遍同一批。代价：老种刚被挂上免费最多晚半小时发现
+            # （新种第一次读到就判，不受影响）。free 结论仍按 10 分钟，到期删种要准。
+            ttl = PROMO_HISTORY_NONE_TTL if str(hit[1].get("promotion") or "none") == "none" else 600
             if now_ts - hit[0] < ttl:
                 return dict(hit[1])
         try:
@@ -700,7 +721,14 @@ class NexusPhpSpider(BaseSiteSpider):
 
     def free_torrents(self) -> Generator[Torrent, Torrent, Torrent]:
         if self.rss_fetch:
-            yield from self._rss_free_torrents()
+            seen_ids = set()
+            for torrent in self._rss_free_torrents():
+                seen_ids.add(str(getattr(torrent, "id", "")))
+                yield torrent
+            # RSS 窗口之外的新种（老一点、但仍在列表页第一页）由兜底通道补：
+            # 只在这个站点显式打开 list_promo_fallback 时走，默认关不影响其它站。
+            if self.list_promo_fallback:
+                yield from self._list_promo_fallback(seen_ids)
             return
         urls = self._browse_urls()
         rows_total = 0
@@ -1154,6 +1182,116 @@ class NexusPhpSpider(BaseSiteSpider):
                 return emitted, False, reason
         return emitted, bool(round_ok), ""
 
+    def _list_promo_fallback(self, seen_ids=None):
+        """列表页 + 优惠历史兜底：把 RSS 窗口外的免费种补进本轮候选（站点级开关）。
+
+        为什么需要：瓷器（HDWinG）的 RSS 只给最近 rows 条，一颗种几分钟就被挤出去；
+        列表页第一页有一百多颗、覆盖更宽，但列表页的促销格是空的
+        `<span class="sp_state_placeholder">`，促销只能逐颗读 promotion.php。
+        所以这条通道的顺序是「先花 1 次请求读优惠历史判免费，只对免费的再读 1 次详情页
+        拿体积/做种数/H&R」，一轮的成本 ≈ 1 次列表页 + N 颗优惠历史（N 上限
+        list_promo_max）+ 极少数详情页；已判无促销的种子走 30 分钟负缓存，
+        第二轮起基本不再花请求。
+
+        宁可漏抓也不误加：详情页取不到（None）或体积读不出来的一律跳过，
+        因为 H&R 标记只在详情页里，猜错会把 H&R 种当普通种加进来、删了就挨考核。
+        """
+        if not self.list_promo_fallback:
+            return
+        seen = {str(x) for x in (seen_ids or set()) if str(x)}
+        skip_ids = {str(x) for x in (getattr(self, "skip_detail_ids", None) or set())}
+        urls = self._browse_urls()
+        if not urls:
+            logger.info(f"[{self.site_name}] 列表页兜底：站点没有可用的列表页地址，本轮跳过")
+            return
+        budget = int(self.list_promo_max or 0)
+        logger.info(
+            f"[{self.site_name}] 列表页兜底：从 {urls[0]} 补抓 RSS 窗口外的免费种，"
+            f"最多核对 {budget if budget > 0 else '不限'} 颗的优惠历史"
+        )
+        try:
+            resp = self.fetch(urls[0])
+        except Exception as e:  # noqa: BLE001
+            logger.warning(f"[{self.site_name}] 列表页兜底：列表页请求失败，本轮跳过：{e}")
+            return
+        text = resp.text or ""
+        rows = self._rows_of(text)
+        checked = emitted = 0
+        not_free = no_detail = 0
+        for row in rows:
+            torrent_id = self._torrent_id(row)
+            if torrent_id is None:
+                continue
+            tid = str(torrent_id)
+            if tid in seen or tid in skip_ids:
+                continue
+            if budget > 0 and checked >= budget:
+                break
+            checked += 1
+            try:
+                hist = self._promotion_from_history(tid)
+            except Exception as e:  # noqa: BLE001
+                logger.debug(f"[{self.site_name}] 列表页兜底：优惠历史读取异常 id={tid}: {e}")
+                continue
+            if hist is None:
+                # 优惠历史页取不到（登录墙/维护页/网络）：这一颗不下结论，下一轮再试
+                not_free += 1
+                continue
+            promotion = str(hist.get("promotion") or "none")
+            if promotion not in ("free", "free_2x") or not self._promotion_allowed(promotion):
+                not_free += 1
+                continue
+            try:
+                status = self._detail_status(torrent_id, "")
+            except Exception as e:  # noqa: BLE001
+                logger.debug(f"[{self.site_name}] 列表页兜底：详情页核对异常 id={tid}: {e}")
+                no_detail += 1
+                continue
+            if not status:
+                # 详情页没取到 / 被登录墙拦：拿不到 H&R 与体积，不能猜着加
+                no_detail += 1
+                continue
+            size = int(status.get("size") or 0)
+            if size <= 0:
+                no_detail += 1
+                continue
+            promotion = str(status.get("promotion") or promotion)
+            if promotion not in ("free", "free_2x"):
+                not_free += 1
+                continue
+            free_end = status.get("free_end")
+            if not free_end:
+                free_end = datetime.now() + timedelta(hours=self.default_free_hours)
+            try:
+                solved = Torrent(
+                    id=torrent_id,
+                    name=str(status.get("name") or "") or self._parse_name(row),
+                    size=size,
+                    seeders=int(status.get("seeders") or 0),
+                    leechers=int(status.get("leechers") or 0),
+                    created_time=status.get("created") or datetime.now(),
+                    pub_time=status.get("created"),
+                    free_end_time=free_end,
+                    site=self.site_name,
+                    promotion=promotion,
+                    hit_and_run=bool(status.get("hit_and_run")),
+                    hr_hours=float(status.get("hr_hours") or 0),
+                )
+            except Exception as e:  # noqa: BLE001
+                logger.debug(f"[{self.site_name}] 列表页兜底：条目构造失败 id={tid}: {e}")
+                continue
+            if not solved.name:
+                # 名字是空的条目下游既不能做同名保护、也不能在搜片里对上，直接丢
+                continue
+            yield solved
+            emitted += 1
+        logger.info(
+            f"[{self.site_name}] 列表页兜底完成：本页 {len(rows)} 行，核对优惠历史 {checked} 颗，"
+            f"产出 {emitted} 颗"
+            + (f"，非免费/判不了 {not_free}" if not_free else "")
+            + (f"，详情页没取到 {no_detail}" if no_detail else "")
+        )
+
     def _detail_status(self, torrent_id: int, title: str = "") -> Optional[Dict[str, Any]]:
         """读一次详情页，把这条种子的当前状态整包解析出来（带 10 分钟缓存）。
 
@@ -1227,7 +1365,17 @@ class NexusPhpSpider(BaseSiteSpider):
         # 体积」，而是登录墙太长绕过了上面的长度阈值、或者站点改版。按 10 分钟缓存等于
         # 把这 10 分钟里整站种子都判成「体积 0 非免费」，抓种静默 0 产出。
         usable = int(status.get("size") or 0) > 0
-        _DETAIL_STATUS_CACHE[key] = (status, now, DETAIL_STATUS_TTL if usable else DETAIL_STATUS_BAD_TTL)
+        # 「体积读得出来、但促销是 none」= 这颗现在确实没促销（不是登录墙那种空包），
+        # 按 30 分钟负缓存：瓷器这类站每颗都要读一次详情页 + 一次优惠历史，
+        # 老种大多数一直没促销，10 分钟缓存等于每轮重读同一批。
+        # 促销一旦读到 free 仍只按 10 分钟缓存，免费截止不会被缓存拖旧。
+        if not usable:
+            ttl = DETAIL_STATUS_BAD_TTL
+        elif str(status.get("promotion") or "none") == "none":
+            ttl = DETAIL_STATUS_NONE_TTL
+        else:
+            ttl = DETAIL_STATUS_TTL
+        _DETAIL_STATUS_CACHE[key] = (status, now, ttl)
         return status
 
     def _parse_detail_page(self, page: str, torrent_id: int, title: str = "") -> Dict[str, Any]:
