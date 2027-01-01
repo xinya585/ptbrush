@@ -9,23 +9,26 @@ import { defineComponent } from 'vue';
  * 页面是静态数据：站点适配情况由人工实测后写在这里，不依赖后端接口。
  */
 
+// 表格与卡片都直接按这个数组顺序渲染，所以这里按住拼音首字母 A→Z 排（同名首字母再按全拼比），
+// 新站插进来时按位置放好，别再把新站追加到末尾。
 const SITES = [
-    { name: 'TTG', domain: 'totheglory.im', type: 'NexusPHP', list: 'browse.php', free: 9, free2x: 0, note: 'browse 行含多个外链，已按行首精确切分' },
-    { name: '天空', domain: 'hdsky.me', type: 'NexusPHP', list: 'torrents.php', free: 12, free2x: 0, note: '详情页含「同片其他版本」表格，只认本种标题区' },
-    { name: '家园', domain: 'hdhome.org', type: 'NexusPHP', list: 'torrents.php', free: 10, free2x: 0, note: '标准标记，列表与详情一致' },
     { name: '彩虹岛', domain: 'ptchdbits.co', type: 'NexusPHP', list: 'torrents.php', free: 7, free2x: 0, note: 'H&R 走详情页判定' },
-    { name: '憨憨', domain: 'hhanclub.net', type: 'NexusPHP', list: 'torrents.php', free: 69, free2x: 0, note: 'Tailwind 版式，促销标签在标题后' },
-    { name: '我堡', domain: 'ourbits.club', type: 'NexusPHP', list: 'torrents.php', free: 7, free2x: 0, note: '顶部「热门海报」模块已排除' },
     { name: '春天', domain: 'springsunday.net', type: 'NexusPHP', list: 'torrents.php', free: 27, free2x: 0, note: '1/3/14 日返还种不计入免费，按口径跳过' },
-    { name: '朋友', domain: 'pt.keepfrds.com', type: 'NexusPHP', list: 'torrents.php', free: 2, free2x: 0, note: '标题栏 [免费] 与页面别处 2X 图标分别判定' },
-    { name: '猫站', domain: 'pterclub.net', type: 'NexusPHP', list: 'torrents.php', free: 59, free2x: 1, note: '标准标记，含 2X免费' },
-    { name: '皇后', domain: 'open.cd', type: 'NexusPHP', list: 'torrents.php', free: 9, free2x: 4, note: '音乐站，2X免费 与 免费 分开认' },
+    { name: '瓷器', domain: 'hdwing.org', type: 'NexusPHP', list: 'torrents.php', free: 2, free2x: 0, note: '列表页促销位只有空占位，改读 promotion.php 优惠历史并按下/截止时间判定；H&R 详情页是注释占位，0 表示无考核，全站也不强制' },
+    { name: '高清杜比', domain: 'uhddolby.com', type: 'NexusPHP', list: 'torrents.php', free: 73, free2x: 2, note: '标准标记，含 2X免费' },
     { name: '观众', domain: 'audiences.me', type: 'NexusPHP', list: 'torrents.php', free: 78, free2x: 0, note: '无 spstate 筛选器，靠正文标记识别' },
     { name: '海豚', domain: 'dicmusic.com', type: 'Gazelle', list: 'torrents.php?freetorrent=1', free: 3, free2x: 0, note: '音乐站，列表页带 freetorrent=1 直接只取免费种，按 tl_free 标记判剩余时间' },
+    { name: '憨憨', domain: 'hhanclub.net', type: 'NexusPHP', list: 'torrents.php', free: 69, free2x: 0, note: 'Tailwind 版式，促销标签在标题后' },
+    { name: '皇后', domain: 'open.cd', type: 'NexusPHP', list: 'torrents.php', free: 9, free2x: 4, note: '音乐站，2X免费 与 免费 分开认' },
+    { name: '家园', domain: 'hdhome.org', type: 'NexusPHP', list: 'torrents.php', free: 10, free2x: 0, note: '标准标记，列表与详情一致' },
     { name: '馒头', domain: 'zp.m-team.io', type: 'M-Team', list: 'api/search', free: 17, free2x: 0, note: '按 API discount 字段判定' },
-    { name: '高清杜比', domain: 'uhddolby.com', type: 'NexusPHP', list: 'torrents.php', free: 73, free2x: 2, note: '标准标记，含 2X免费' },
-    { name: '肉丝', domain: 'rousi.pro', type: 'PeerGo', list: 'api/v1/torrents', free: 2, free2x: 0, note: 'PeerGo 接口，按 promotion 字段判定；下载种子需 Cookie' },
+    { name: '猫站', domain: 'pterclub.net', type: 'NexusPHP', list: 'torrents.php', free: 59, free2x: 1, note: '标准标记，含 2X免费' },
+    { name: '朋友', domain: 'pt.keepfrds.com', type: 'NexusPHP', list: 'torrents.php', free: 2, free2x: 0, note: '标题栏 [免费] 与页面别处 2X 图标分别判定' },
     { name: '麒麟', domain: 'hdkyl.in', type: 'NexusPHP', list: 'torrents.php', free: 5, free2x: 0, note: '标准标记，列表与详情一致' },
+    { name: '肉丝', domain: 'rousi.pro', type: 'PeerGo', list: 'api/v1/torrents', free: 2, free2x: 0, note: 'PeerGo 接口，按 promotion 字段判定；下载种子需 Cookie' },
+    { name: '天空', domain: 'hdsky.me', type: 'NexusPHP', list: 'torrents.php', free: 12, free2x: 0, note: '详情页含「同片其他版本」表格，只认本种标题区' },
+    { name: 'TTG', domain: 'totheglory.im', type: 'NexusPHP', list: 'browse.php', free: 9, free2x: 0, note: 'browse 行含多个外链，已按行首精确切分' },
+    { name: '我堡', domain: 'ourbits.club', type: 'NexusPHP', list: 'torrents.php', free: 7, free2x: 0, note: '顶部「热门海报」模块已排除' },
     { name: '樱花', domain: 'pt.yinghuapt.top', type: 'NexusPHP', list: 'torrents.php', free: 1, free2x: 0, note: '下载走 download.php?downhash 令牌链接，已单独适配；当前站内种子较少' },
 ];
 
