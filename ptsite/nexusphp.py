@@ -683,6 +683,7 @@ class NexusPhpSpider(BaseSiteSpider):
             if tag == "enclosure":
                 fields["enclosure"] = child.attrib.get("url", "") or ""
                 fields["enclosure_length"] = child.attrib.get("length", "") or ""
+                fields["enclosure_type"] = child.attrib.get("type", "") or ""
                 continue
             if tag not in fields:
                 fields[tag] = (child.text or "").strip()
@@ -730,25 +731,44 @@ class NexusPhpSpider(BaseSiteSpider):
         return None
 
     @classmethod
-    def _usable_rss_enclosure(cls, url: str) -> bool:
+    def _usable_rss_enclosure(cls, url: str, enc_type: str = "") -> bool:
         """RSS 的 <enclosure> 是不是种子下载地址（而不是封面图 / 详情页跳转）。
 
         以前只要 enclosure 非空就「拿它当下载直链 + 从它里面抠种子 id」：
         封面图地址常写成 `cover.jpg?coverid=9` 甚至 `img.php?id=9`，前者会抠出错误 id，
         后者两者都错——id 是图片的、下载地址也是那张图，加种必失败还会把站推进退避。
+
+        判据（命中任一即可，图片一律先排除）：
+        - 路径以 .torrent 结尾；
+        - `type` 声明 bittorrent（`application/x-bittorrent` 是站点自己给的权威信号）；
+        - 地址里带 `id=`（NexusPHP 最常见的 `download.php?id=123`）；
+        - 路径是 download.php 且查询串里带 hash/passkey/token。
+          最后这条是 HDWinG（瓷器，hdwing.org）这类站：直链写成
+          `download.php?hash=<base64url>&uid=<uid>`，既没有 `id=`、也不以 .torrent 结尾，
+          以前整站被判定「enclosure 不可用」——不采信它的 length（50 条全部报「体积缺失」
+          直接跳过，抓种 0 产出），加种时也拿不到真正的直链。
         """
         if not url:
+            return False
+        if "image/" in (enc_type or "").lower():
             return False
         low = url.lower()
         path = low.split("?", 1)[0]
         if re.search(r"\.(?:jpe?g|png|webp|gif|bmp|avif)$", path):
             return False
+        # 图片接口（img.php?id=… / poster.php?id=…）路径先一票否决：有的站给封面图也挂
+        # `type=application/x-bittorrent`，把 type 放在前面会让 img.php?id= 被当成直链、
+        # id 也从图片参数里抠（第 203 轮的回归就是这么抓出来的）。
+        if re.search(r"/(?:img|image|images|cover|covers|poster|posters|pic|pics?)\b", path):
+            return False
         if path.endswith(".torrent"):
             return True
+        if "bittorrent" in (enc_type or "").lower():
+            return True
         if cls.RSS_ID_RE.search(url):
-            # 图片类接口常把参数写成 img.php?id=…，路径里带 img/image/cover/poster 的一律不信
-            if re.search(r"/(?:img|image|images|cover|covers|poster|posters|pic|pics?)\b", path):
-                return False
+            return True
+        if path.endswith("download.php") and re.search(
+                r"[?&](?:hash|passkey|pass_key|token|auth|key)=", low):
             return True
         return False
 
@@ -873,7 +893,7 @@ class NexusPhpSpider(BaseSiteSpider):
                 enclosure = fields.get("enclosure", "")
                 # enclosure 不可用（封面图/详情跳转）时先看 <link>/<guid> 取 id，
                 # 否则会抠出图片参数里的 id，站上根本没有这颗种。
-                enc_ok = self._usable_rss_enclosure(enclosure)
+                enc_ok = self._usable_rss_enclosure(enclosure, fields.get("enclosure_type", ""))
                 if enc_ok:
                     torrent_id = self._rss_id(enclosure, link, fields.get("guid", ""))
                 else:

@@ -318,7 +318,15 @@ class RssSpider(BaseSiteSpider):
             return True
         if low.split("?", 1)[0].endswith(".torrent"):
             return True
-        return "bittorrent" in (enc_type or "").lower()
+        if "bittorrent" in (enc_type or "").lower():
+            return True
+        # HDWinG（瓷器）这类站的直链是 `download.php?hash=…&uid=…`：没有 id=、不以
+        # .torrent 结尾，靠 type 声明也能认出来；type 缺省时按「download.php + 下载类
+        # 参数」兜底，否则整站条目会被判「enclosure 不可用」→ 体积全丢、一条都产不出。
+        if low.split("?", 1)[0].endswith("download.php") and re.search(
+                r"[?&](?:hash|passkey|pass_key|token|auth|key)=", low):
+            return True
+        return False
 
     def _parse_item(self, item, stats: Optional[Dict[str, int]] = None,
                     origin_url: str = "") -> Optional[Torrent]:
