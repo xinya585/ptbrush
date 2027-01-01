@@ -1306,7 +1306,12 @@ class NexusPhpSpider(BaseSiteSpider):
         return seeders, leechers
 
     def _detail_hr(self, body: str) -> tuple:
-        """本种 H&R：先看图标/class 标记，再看「H&R: 3day」这种文本。"""
+        """本种 H&R：先看图标/class 标记，再看「H&R: 3day」这种文本。
+
+        先剥掉脚本/样式与 HTML 注释：瓷器详情页每颗都有一行
+        `<!-- H&R: <b style="color:green">0</b> -->`，不剥的话整个站都会被判成 HR。
+        """
+        body = self._strip_scripts(body)
         for tag in TAG_ANY_RE.findall(body):
             if HIT_AND_RUN_RE.search(tag):
                 m = self.DETAIL_HR_RE.search(tag) or self.DETAIL_HR_RE.search(body)
@@ -1380,12 +1385,19 @@ class NexusPhpSpider(BaseSiteSpider):
 
     @staticmethod
     def _strip_scripts(text: str) -> str:
-        """剥掉整行里夹带的 `<script>` / `<style>`。
+        """剥掉整行里夹带的 `<script>` / `<style>` 与 **HTML 注释**。
 
         TTG 每行尾部会带 freeleech-hint.js 这类脚本，文件名里的 free 会被促销匹配
         当成免费标签；样式表里的 class 名同理。刷流与搜片两条路径都必须先剥再判。
+
+        注释也必须剥：注释不是渲染出来的内容，用户根本看不到。瓷器（HDWinG）详情页
+        每颗种子都挂着一行 `<!-- H&R: <b style="color:green">0</b> -->`（值是 0，
+        意思是这颗没有 H&R 考核），而 `<[^>]+>` 会把 `<!-- H&R: <b style=...>` 整段
+        当成一个「标签」扫到，HIT_AND_RUN_RE 命中的就是注释里的那三个字 ——
+        2027-01-01 实测整站 50 颗全被判 HR、8 颗免费种全被「H&R 排除」拦掉。
         """
-        out = re.sub(r"<script\b.*?</script>", " ", text, flags=re.S | re.I)
+        out = re.sub(r"<!--.*?-->", " ", text, flags=re.S)
+        out = re.sub(r"<script\b.*?</script>", " ", out, flags=re.S | re.I)
         return re.sub(r"<style\b.*?</style>", " ", out, flags=re.S | re.I)
 
     def _parse_row(self, row: str) -> Optional[Torrent]:
