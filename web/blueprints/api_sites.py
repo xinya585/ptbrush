@@ -22,7 +22,7 @@ import json
 import os
 import threading
 import time
-from datetime import datetime, timedelta
+from datetime import datetime
 
 from flask import Blueprint, Response, jsonify, request
 from loguru import logger
@@ -1101,22 +1101,13 @@ def sites_probe():
     now = datetime.now()
 
     def reason_of(torrent) -> str:
-        # 促销缺省值和 tasks.services.filter_candidate_reason 保持同一口径：适配器没给
-        # promotion 时按 free 算（真实选种就是这么判的）。这里留空串会让这种种子在模拟里
-        # 报「促销不符」、真正刷流却放行，用户对着模拟结果白改配置。
-        promo = str(getattr(torrent, "promotion", "") or "free").lower()
-        if "all" not in allowed and promo not in allowed:
-            return "促销不符"
-        if exclude_hr and bool(getattr(torrent, "hit_and_run", False)):
-            return "H&R 排除"
-        if promo in ("free", "free_2x") and min_free_hours and getattr(torrent, "free_end_time", None):
-            # 手改配置留下字符串时间戳时不能让整个模拟接口 500，按「这条没结论」跳过
-            try:
-                if torrent.free_end_time < now + timedelta(hours=min_free_hours):
-                    return "免费时间不足"
-            except TypeError:
-                pass
-        return ""
+        # 直接复用真正跑选种的那一份判定（tasks.services.filter_candidate_reason）：
+        # 促销缺省按 free、H&R 排除、免费剩余时长不足，三处（选种 / 促销复核 / 抓种模拟）
+        # 各写一套已经漂移过一次（模拟报「促销不符」、实盘却放行，用户对着结果白改配置），
+        # 这里不再抄一份，口径只留一个来源。
+        from tasks.services import filter_candidate_reason
+
+        return filter_candidate_reason(torrent, allowed, exclude_hr, min_free_hours, now)
 
     def fmt_dt(value) -> str:
         """时间字段格式化：拿到字符串/数字这类脏值时退回原样，别让整次模拟作废。

@@ -791,6 +791,42 @@ def parse_time_ranges(time_ranges: str) -> list[tuple[time, time]]:
     return result
 
 
+# 这几个刷流参数在「保存接口」（web.config_schemas.BrushInput）里有严格校验，
+# 但 config.toml 可以手改、自定义套餐也能整份导入，走的是模型层这条路径。
+# 模型层没有边界时，非法值会把语义改掉而界面上看起来正常：
+#   高速/低速的判定窗口 0 → 所有低速种「瞬间」不占下载位，下载位超发；
+#   无上传超时 -1 → 语义反成「立即超时」，一轮就把种子全删了。
+# 统一夹回合法区间并告警（不抛异常：抛了整份配置加载失败、服务起不来，
+# 用户只能进容器改文件，比夹值糟糕得多）。brush_interval / check_interval /
+# max_downloading_torrents 原有的 field_validator 只夹了下限、没有上限，
+# 这里补上另一端并统一告警，避免「界面限 1~100、手改 1000 就真按 1000 跑」。
+_BRUSH_CLAMPS = {
+    "brush_interval": (5, 1440, "刷流间隔", "分钟"),
+    "check_interval": (1, 1440, "检查周期", "分钟"),
+    "download_cycle": (60, 86400, "低速判定窗口", "秒"),
+    "max_downloading_torrents": (1, 100, "下载位上限", "个"),
+    "max_no_activate_time": (0, 100000, "无上传超时", "分钟"),
+}
+# 配置每次加载都会跑一遍这里，同一句告警只在进程内说一次，别把日志刷满
+_BRUSH_CLAMP_WARNED: set = set()
+
+
+def _int_str_to_int(v):
+    """TOML 里把整数写成带引号的 `"10"`、或套餐文件把数字存成字符串时，pydantic 的
+    int 类型直接报 int_parsing，整份配置加载失败、服务起不来、配置页也打不开。
+    这里只把「纯数字字符串」转成 int，其余原样返回交给 pydantic 正常报错。"""
+    if isinstance(v, str):
+        s = v.strip()
+        try:
+            return int(s)
+        except ValueError:
+            try:
+                return int(float(s))
+            except ValueError:
+                return v
+    return v
+
+
 class BrushConfig(BaseModel):
 
     # 保留最小剩余磁盘空间，支持单位如 "1GiB"、"100MiB" 等，默认单位为B
@@ -904,7 +940,8 @@ class BrushConfig(BaseModel):
     # 所以总量超限、池子里全是没做满时长的种子时这一轮既不删也不加种，等它们做满再回收。
     seed_volume_gb: float = Field(default=0, ge=0, le=1_000_000)
     # 条件删种每轮上限：把「一次改小保种时间、整批种子同秒被删」摊成多轮。
-    # 0 = 不限制（老行为）。约束做种时长、分享率、保种总量这三条（后两条各自独立计额度），
+    # 0 = 不限制（老行为）。约束做种时长与分享率（这两条在 clean_by_conditions 里合成一份
+    # 候选列表、共用这一个额度），保种总量单独算一份、各轮最多删这么多颗；
     # 止损类规则（免费到期、促销失效、黑车慢车、低速、添加超时）不受影响，否则会白烧下载量。
     condition_delete_max_per_round: int = Field(default=20, ge=0, le=500)
     # 掉线下载器忽略时长（小时，0 = 不忽略）：只影响「保种总量」统计。多下载器时只要有一台
@@ -974,6 +1011,69 @@ class BrushConfig(BaseModel):
     # 出厂默认 5 分钟：比刷流间隔（10 分钟）更勤，下不动/等待的种子能更快腾出并发位
     check_interval: int = Field(default=5, ge=1, le=1440)
 
+    @model_validator(mode="before")
+    @classmethod
+    def _coerce_int_str(cls, data):
+        """手改 config.toml 写成 `brush_interval = "10"`（带引号）时，别让整份配置加载失败。"""
+        if not isinstance(data, dict):
+            return data
+        data = dict(data)
+        for key in _BRUSH_CLAMPS:
+            if key in data:
+                data[key] = _int_str_to_int(data[key])
+        return data
+
+    @model_validator(mode="after")
+    def _clamp_numeric_bounds(self):
+        """把几个「没写边界就会改变行为」的数值夹回合法区间，并解释原因（详见 _BRUSH_CLAMPS）。"""
+        for key, (low, high, label, unit) in _BRUSH_CLAMPS.items():
+            raw = getattr(self, key, None)
+            try:
+                value = int(raw)
+            except (TypeError, ValueError):
+                continue
+            fixed = max(low, min(high, value))
+            if fixed == value:
+                continue
+            object.__setattr__(self, key, fixed)
+            msg = f"「{label}」填了 {value}{unit}，超出 {low}~{high}{unit} 的合法范围，按 {fixed}{unit} 执行"
+            if key not in _BRUSH_CLAMP_WARNED:
+                _BRUSH_CLAMP_WARNED.add(key)
+                logger.warning(msg)
+        mode = str(getattr(self, "ratio_mode", "download") or "download").strip().lower()
+        if mode not in ("download", "size"):
+            object.__setattr__(self, "ratio_mode", "download")
+            if "ratio_mode" not in _BRUSH_CLAMP_WARNED:
+                _BRUSH_CLAMP_WARNED.add("ratio_mode")
+                logger.warning(
+                    f"「分享率口径」填了 {mode!r}（只认 download = 上传/下载、size = 上传/种子体积），按 download 执行"
+                )
+        return self
+
+    @model_validator(mode="after")
+    def _warn_slow_delete_order(self):
+        """「死种先删、再让位」靠 slow_delete_minutes < download_cycle 保证。
+
+        反过来的话（比如把删种分钟数改成 30、判定窗口还是 20 分钟），一颗死种会先被
+        「低速不占位」放行、下载位被下一颗顶上，删种却要再过 10 分钟才轮到它 ——
+        下载位短暂超发，盘和带宽都白占。这是配置组合问题，不夹用户的值，只提醒。
+        """
+        try:
+            slow_min = int(getattr(self, "slow_delete_minutes", 0) or 0)
+            window_min = int(getattr(self, "download_cycle", 1200) or 0) / 60
+        except (TypeError, ValueError):
+            return self
+        if slow_min > 0 and window_min > 0 and slow_min > window_min:
+            key = f"slow_order:{slow_min}:{window_min:g}"
+            if key not in _BRUSH_CLAMP_WARNED:
+                _BRUSH_CLAMP_WARNED.add(key)
+                logger.warning(
+                    f"「低速下载持续就删」填了 {slow_min} 分钟，比「低速判定窗口」{window_min:g} 分钟还长："
+                    f"死种会先被算作「不占下载位」、之后才被删，下载位可能短暂超发；"
+                    f"把删种分钟数改到 {window_min:g} 分钟以内即可恢复「先删再让位」"
+                )
+        return self
+
     @field_validator("qb_category", mode="before")
     def validate_qb_category(cls, v):
         """分类名留空/只有空格 → 回落 ptbrush（和配置说明、接口返回、前端保存一致）。
@@ -1004,10 +1104,25 @@ class BrushConfig(BaseModel):
     
     @field_validator('min_disk_space')
     def validate_min_disk_space(cls, v):
+        """最小剩余空间解析不了时回落出厂默认（100 GiB），而不是让整份配置加载失败。
+
+        这是一条「读盘路径」的容错：手改 config.toml 写成 `min_disk_space = "50 G B"`
+        或漏了单位，`parse_size` 抛 ValueError，以前会直接把 PTBrushConfig() 打穿——
+        所有接口 500、配置页打不开、定时任务也读不到配置，用户只能进容器改文件。
+        写入口（web.config_schemas.BrushInput 的 SizeWithUnit）仍然是严格校验，
+        界面提交错字照样拿到 400 和提示；这里只负责「已经存进盘里的脏值别把服务弄挂」。
+        回落默认值而不是 0：0 等于关掉磁盘下限，盘写满照刷更糟。
+        """
         try:
             return parse_size(v)
         except ValueError as e:
-            raise ValueError(f"Invalid min_disk_space value: {e}")
+            if "min_disk_space" not in _BRUSH_CLAMP_WARNED:
+                _BRUSH_CLAMP_WARNED.add("min_disk_space")
+                logger.warning(
+                    f"「最小剩余空间」= {v!r} 解析不了（{e}）：按出厂默认 100 GiB 处理，"
+                    f"config.toml 未改动；请在配置页把它改成 20G / 100GiB 这样的写法"
+                )
+            return 100 * 1024 * 1024 * 1024
 
     @field_validator('work_time')
     def validate_work_time(cls, v):
