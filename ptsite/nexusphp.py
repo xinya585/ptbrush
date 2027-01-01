@@ -625,6 +625,16 @@ class NexusPhpSpider(BaseSiteSpider):
                 # 优惠历史页取不到 / 是登录墙维护页：这次判不了，别把「判不了」说成「不免费」，
                 # 否则促销复核会立刻删掉正在免费的种
                 return None
+            if hist and hist.get("unreliable"):
+                # 优惠历史页这次是 HTTP 4xx/5xx 或空响应：同样只是「判不了」。
+                # 以前把 unreliable 的 none 原样返回，「促销复核」就把它当「促销已结束」，
+                # 立刻把正在免费下载的种子连文件删掉（白烧下载量，还可能踩 H&R）——
+                # 一次 CDN 502 就能触发。这里和 hist is None 一样不下结论。
+                self._warn_promo_page_once(
+                    f"优惠历史页 {torrent_id} 返回异常（HTTP 错误或空内容），"
+                    "本次促销复核不下结论"
+                )
+                return None
             if hist:
                 return str(hist.get("promotion") or "none")
         return "none"
@@ -1283,7 +1293,7 @@ class NexusPhpSpider(BaseSiteSpider):
         text = resp.text or ""
         rows = self._rows_of(text)
         checked = emitted = 0
-        not_free = no_detail = 0
+        not_free = no_detail = no_hist = 0
         for row in rows:
             torrent_id = self._torrent_id(row)
             if torrent_id is None:
@@ -1299,9 +1309,9 @@ class NexusPhpSpider(BaseSiteSpider):
             except Exception as e:  # noqa: BLE001
                 logger.debug(f"[{self.site_name}] 列表页兜底：优惠历史读取异常 id={tid}: {e}")
                 continue
-            if hist is None:
-                # 优惠历史页取不到（登录墙/维护页/网络）：这一颗不下结论，下一轮再试
-                not_free += 1
+            if hist is None or hist.get("unreliable"):
+                # 优惠历史页取不到（登录墙/维护页/网络/HTTP 错误）：这一颗不下结论，下一轮再试
+                no_hist += 1
                 continue
             promotion = str(hist.get("promotion") or "none")
             if promotion not in ("free", "free_2x") or not self._promotion_allowed(promotion):
@@ -1321,11 +1331,18 @@ class NexusPhpSpider(BaseSiteSpider):
             if size <= 0:
                 no_detail += 1
                 continue
-            promotion = str(status.get("promotion") or promotion)
+            # 详情页读不到促销标记（瓷器这类站服务端根本不渲染促销，只有优惠历史里有）
+            # 时不能拿它推翻已经读到的 free：以前就是 `status.get("promotion") or promotion`
+            # 把 none 覆盖上去，免费种被当「非免费」丢掉（实测一轮 40 颗里 26 颗这样被扔）。
+            detail_promo = str(status.get("promotion") or "").strip().lower()
+            if detail_promo and detail_promo != "none":
+                promotion = detail_promo
             if promotion not in ("free", "free_2x"):
                 not_free += 1
                 continue
-            free_end = status.get("free_end")
+            # 免费截止优先用详情页（更权威），详情页没有就用优惠历史给的截止，
+            # 都没有才按 default_free_hours 兜底——别把「明天下午到期」的种记成「+24 小时」。
+            free_end = status.get("free_end") or hist.get("free_end")
             if not free_end:
                 free_end = datetime.now() + timedelta(hours=self.default_free_hours)
             try:
@@ -1354,7 +1371,8 @@ class NexusPhpSpider(BaseSiteSpider):
         logger.info(
             f"[{self.site_name}] 列表页兜底完成：本页 {len(rows)} 行，核对优惠历史 {checked} 颗，"
             f"产出 {emitted} 颗"
-            + (f"，非免费/判不了 {not_free}" if not_free else "")
+            + (f"，非免费 {not_free}" if not_free else "")
+            + (f"，优惠历史没取到 {no_hist}" if no_hist else "")
             + (f"，详情页没取到 {no_detail}" if no_detail else "")
         )
 
@@ -1413,6 +1431,16 @@ class NexusPhpSpider(BaseSiteSpider):
             if hist is None:
                 # 优惠历史页取不到（登录墙/维护页/网络）：这条的判断没有结论，
                 # 返回 None 让调用方退回 RSS 元数据，别按「不免费」处理，也别把空结果缓存 10 分钟
+                return None
+            if hist.get("unreliable"):
+                # 优惠历史页这次是 HTTP 错误/空响应：同样是「判不了」。不能按 none 写进
+                # `_DETAIL_STATUS_CACHE` —— 这个结果会以 DETAIL_STATUS_NONE_TTL（30 分钟）
+                # 负缓存，30 分钟里这颗种子在 RSS 抓种、列表页兜底里一律被判「非免费」，
+                # 一次站点 5xx 就能让整站抓种空转半小时。这里直接不下结论、也不缓存。
+                self._warn_promo_page_once(
+                    f"优惠历史页 {torrent_id} 返回异常（HTTP 错误或空内容），"
+                    "详情页这条不下结论（不缓存）"
+                )
                 return None
             if hist:
                 promotion = str(hist.get("promotion") or "none")
