@@ -135,6 +135,10 @@ DETAIL_STATUS_BAD_TTL = 60
 # 换来的是第二轮起几乎不再为老种花请求。free 结论仍然只缓存 10 分钟（到期删种要准）。
 DETAIL_STATUS_NONE_TTL = 1800
 PROMO_HISTORY_NONE_TTL = 1800
+# RSS 逐条核对前的优惠历史预筛（rss_promo_prefilter）只对「发帖超过这么久」的条目下结论：
+# 刚发出来的种，管理员/系统的免费记录可能还没写进 promotion.php，这时判「没促销」会漏抓。
+# 10 分钟足够站点把记录写进去，也不会把整页新种都放过详情页。
+RSS_PREFILTER_MIN_AGE = 600
 # RSS 条目自带的下载直链缓存（`_link_cache`）：只是「别为同一条重复拼 download.php」
 # 的小优化。站点与 RSS 条目都可能累计几万颗种子，无上限涨下去一年就是几百 MB 常驻字典，
 # 而 RSS 每轮都会重新给出这些链接，清空没有任何副作用。
@@ -355,6 +359,13 @@ class NexusPhpSpider(BaseSiteSpider):
         )
         if self.list_promo_max <= 0:
             self.list_promo_max = self.DEFAULT_LIST_PROMO_MAX
+        # ---- RSS 逐条核对前先用优惠历史筛一遍（站点级开关，默认关）----
+        # 开了以后，RSS 的每一条先花 1 次请求读 promotion.php 判促销：
+        # 判「不可能是免费」的直接不进详情页（详情页是最贵的一次请求，实测瓷器 ~5 秒/颗）；
+        # 判免费 / 判不了 / 新种（发帖不足 10 分钟，优惠历史可能还没落库）才照常读详情页拿
+        # 体积、做种数、H&R、免费截止。判过没促销的种子有 30 分钟负缓存，第二轮起几乎零成本。
+        # 只对这种站开：优惠历史不可靠的站（详情页才写促销）开了会漏抓，所以默认关。
+        self.rss_promo_prefilter = self._truthy(opts.get("rss_promo_prefilter"), False)
         # 下载模板里可以写 {passkey}：站点通常只在 RSS 地址里带 passkey（页面没有单独填它的地方），
         # 所以没写 options.passkey 时从 rss_url 里取一次，否则模板会拼出一个空 passkey 的直链，
         # 加种时被站点回登录页 / 403，表现为「下载种子内容失败」且看不出原因。
@@ -654,7 +665,9 @@ class NexusPhpSpider(BaseSiteSpider):
                 f"[{self.site_name}] 优惠历史页异常 id={tid}"
                 f"（HTTP {getattr(resp, 'status_code', '?')}），本条按「无促销」处理"
             )
-            return {"promotion": "none"}
+            # unreliable 标记：调用方（促销复核）继续按 none 处理，维持「宁可判无促销」的老行为；
+            # 但 RSS 预筛不能拿它下结论 —— 请求失败被当成「这颗没促销」就会整轮把免费种筛掉。
+            return {"promotion": "none", "unreliable": True}
         # 200 也可能是「假正常页」（登录墙 / 维护页 / 改版模板）：连「优惠类型」表头都没有。
         # 以前这里直接返回 none，一旦 Cookie 在免费期内失效，促销复核会把正在免费的种
         # 判成「促销已结束」删掉。没有表头就不下结论（None），让调用方保留原判定。
@@ -718,6 +731,41 @@ class NexusPhpSpider(BaseSiteSpider):
             return
         self._promo_page_warned = True
         logger.warning(f"[{self.site_name}] {message}")
+
+    def _rss_prefilter_skip(self, torrent_id, created, title_promotion) -> bool:
+        """RSS 逐条核对前先看优惠历史：能不能确定「这颗不可能是本轮要的促销」。
+
+        返回 True 表示可以省掉这颗的详情页请求。只在下面几种情况才敢省：
+        - 站点开了 rss_promo_prefilter（默认关，只给优惠历史可靠的站开）；
+        - 标题里没有明写免费（标题写了免费就以详情页为准，别自己推翻）；
+        - 发帖时间够久（>= RSS_PREFILTER_MIN_AGE）：刚发出来的种，站点可能还没写优惠记录；
+        - 优惠历史读得到、且不是请求失败兜底出来的 none（unreliable）；
+        - 读到的促销不在本站允许列表里（允许的 2X/50% 之类仍然要详情页拿体积和 H&R）。
+
+        任何一步拿不准都返回 False，也就是照旧读详情页——宁可多花一次请求，也不要漏抓免费种。
+        """
+        if not getattr(self, "rss_promo_prefilter", False):
+            return False
+        if str(title_promotion or "").lower() in ("free", "free_2x"):
+            return False
+        if created:
+            try:
+                age = (datetime.now() - created).total_seconds()
+            except TypeError:
+                age = None
+            if age is not None and age < RSS_PREFILTER_MIN_AGE:
+                return False
+        try:
+            hist = self._promotion_from_history(torrent_id)
+        except Exception as e:  # noqa: BLE001
+            logger.debug(f"[{self.site_name}] 优惠历史预筛异常 id={torrent_id}: {e}")
+            return False
+        if not hist or hist.get("unreliable"):
+            return False
+        promotion = str(hist.get("promotion") or "none")
+        if self._promotion_allowed(promotion):
+            return False
+        return True
 
     def free_torrents(self) -> Generator[Torrent, Torrent, Torrent]:
         if self.rss_fetch:
@@ -1047,6 +1095,7 @@ class NexusPhpSpider(BaseSiteSpider):
         detail_unusable = 0
         item_errors = 0
         size_unknown = 0
+        prefiltered = 0
         skip_ids = getattr(self, "skip_detail_ids", None) or set()
         for item in items:
             if budget and emitted >= budget:
@@ -1093,6 +1142,13 @@ class NexusPhpSpider(BaseSiteSpider):
                 hr_hours = 0.0
 
                 if self.rss_detail_check:
+                    # 先花 1 次便宜的优惠历史请求筛掉「肯定不是要的促销」的条目：
+                    # 一审一轮 RSS 50~100 条、详情页每颗约 5 秒，全核一轮十几分钟；
+                    # 这些站 90% 的条目是没促销的老种，预筛后详情页只剩免费那几颗。
+                    if self._rss_prefilter_skip(torrent_id, created, promotion):
+                        prefiltered += 1
+                        skipped_promo += 1
+                        continue
                     status = self._detail_status(torrent_id, title)
                     if status:
                         checked += 1
@@ -1157,6 +1213,7 @@ class NexusPhpSpider(BaseSiteSpider):
             f"[{self.site_name}] RSS 模式完成：条目 {len(items)}，详情核对 {checked}，"
             f"促销不符 {skipped_promo}，产出 {emitted}"
             + (f"，已刷过跳过 {skipped_known}" if skipped_known else "")
+            + (f"，优惠历史预筛掉 {prefiltered}" if prefiltered else "")
             + (f"，详情页没取到 {detail_failed}" if detail_failed else "")
             + (f"，条目解析失败 {item_errors}" if item_errors else "")
             + (f"，体积缺失 {size_unknown}" if size_unknown else "")

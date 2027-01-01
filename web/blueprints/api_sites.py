@@ -48,6 +48,8 @@ api_sites_bp = Blueprint("api_sites", __name__)
 # 站点编辑框里可改的 options 项：其余开关（pages / request_interval 等）留在 toml 里不暴露
 _EDITABLE_OPTIONS = (
     "rss_url", "rss_fetch", "rss_detail_check", "rss_rows",
+    # RSS 逐条核对前先用优惠历史筛（只给「促销只写在 promotion.php」的站开，默认关）
+    "rss_promo_prefilter",
     "list_promo_fallback", "list_promo_max",
     "user_agent", "timeout", "request_interval", "pages",
     # 单站抓种周期（分钟）：0/空 = 每个抓种周期都抓；填了就以它为准
@@ -204,6 +206,8 @@ def _site_payload(site, snapshot=None, statistic=None) -> dict:
         "rss_fetch": _truthy(options.get("rss_fetch"), True),
         "rss_detail_check": _truthy(options.get("rss_detail_check"), True),
         "rss_rows": _opt_int(options, "rss_rows", 0),
+        # RSS 逐条核对前先用优惠历史筛（默认关）：省掉非免费条目的详情页请求
+        "rss_promo_prefilter": _truthy(options.get("rss_promo_prefilter"), False),
         # 列表页 + 优惠历史兜底（默认关）：RSS 窗口外的免费种靠列表页补，逐颗读 promotion.php
         "list_promo_fallback": _truthy(options.get("list_promo_fallback"), False),
         "list_promo_max": _opt_int(options, "list_promo_max", 0),

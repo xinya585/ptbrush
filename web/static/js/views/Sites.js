@@ -81,6 +81,9 @@ function emptySite() {
         // 填了 RSS 地址时，默认用它当种子来源；详情页核对默认打开
         rss_fetch: true,
         rss_detail_check: true,
+        // RSS 逐条核对前先用优惠历史筛（默认关）：只给「促销只写在 promotion.php」的站开，
+        // 非免费条目不再逐颗开详情页（详情页是最贵的一次请求）
+        rss_promo_prefilter: false,
         // 默认 50 条：站点 RSS 默认只给 10 条，新种几分钟就把免费种挤出窗口
         rss_rows: 50,
         // 列表页 + 优惠历史兜底（默认关）：给「促销只在 promotion.php 里」的站补一条通道，
@@ -665,6 +668,8 @@ export default defineComponent({
                     // 填了 RSS 就用它抓种；详情页核对默认开（cookie 才有用武之地）
                     rss_fetch: rssUrl ? !!d.rss_fetch : false,
                     rss_detail_check: !!d.rss_detail_check,
+                    // 预筛只对「优惠历史可信」的站开；没开就照旧逐条开详情页
+                    rss_promo_prefilter: rssUrl ? !!d.rss_promo_prefilter : false,
                     rss_rows: Number(d.rss_rows) || 50,
                     // 列表页 + 优惠历史兜底：只有 RSS 站点才带上，默认关
                     list_promo_fallback: rssUrl ? !!d.list_promo_fallback : false,
@@ -1121,6 +1126,7 @@ export default defineComponent({
                     rss_url: rssUrl,
                     rss_fetch: rssUrl ? !!site.rss_fetch : false,
                     rss_detail_check: !!site.rss_detail_check,
+                    rss_promo_prefilter: rssUrl ? !!site.rss_promo_prefilter : false,
                     rss_rows: Number(site.rss_rows) || 50,
                     // 和编辑框同一口径：兜底开关/上限要一起发，否则「模拟抓取」看不出
                     // 开了兜底之后能补到哪些 RSS 窗口外的免费种。
@@ -1746,6 +1752,15 @@ export default defineComponent({
                                 </div>
                                 <!-- 兜底单独一行：三列网格里塞五项会空一格，两块兜底说明也容易和上面的开关混着看 -->
                                 <div class="sm-grid c3">
+                                    <div class="sm-f">
+                                        <div class="sm-toggle" :class="{ 'is-on': !!draft.rss_promo_prefilter }">
+                                            <div class="sm-toggle-row">
+                                                <el-switch v-model="draft.rss_promo_prefilter" size="small" />
+                                                <span class="sm-toggle-name">先用优惠历史筛</span>
+                                            </div>
+                                            <div class="sm-help">逐条开详情页前，先用 1 次 promotion.php 判促销：判不到免费的老条目不进详情页，单轮明显变短。只给「促销只写在优惠历史里」的站开（如瓷器）；发帖不足 10 分钟的新种仍照旧读详情页。</div>
+                                        </div>
+                                    </div>
                                     <div class="sm-f">
                                         <div class="sm-toggle" :class="{ 'is-on': !!draft.list_promo_fallback }">
                                             <div class="sm-toggle-row">
