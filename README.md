@@ -143,6 +143,7 @@ services:
       - WEB_PORT=44445
     volumes:
       - /path/to/ptbrush/data:/app/data
+      - /vol2/1000/刷流:/vol2/1000/刷流   # 与 qB 里填的保存路径完全一致（换成你自己的）
 ```
 
 ```bash
@@ -150,6 +151,37 @@ docker compose up -d
 ```
 
 浏览器打开 `http://<NAS-IP>:44445`。
+
+### 保存目录要挂进容器（1.4.20 起）
+
+孤儿文件检测、以及删种后补删残留文件，都要直接读 qBittorrent 的保存目录。所以除了 `data`，还要把 qB 的保存路径**按相同路径**挂进容器：容器里的路径必须和 qB 里配的保存路径一字不差。
+
+```yaml
+    volumes:
+      - /path/to/ptbrush/data:/app/data
+      - /vol2/1000/刷流:/vol2/1000/刷流      # 左=宿主机路径，右=容器内路径，两边必须一样
+```
+
+- 不要改写成 `/downloads` 之类的短路径：qB 报回来的 `save_path` 是宿主机上的原路径，容器里对不上就当没挂载。
+- 需要读写权限（检测只读，清理要删），别挂成 `:ro`。
+- 只读挂载或没挂载时，点「孤儿文件检测」会直接提示「目录读不到」，扫不到任何文件，也不会删东西——不会误删。
+- 挂完检查一下：
+
+```bash
+docker exec ptbrush ls /vol2/1000/刷流 | head
+```
+
+能列出文件就对了。SSH 直接跑容器（不用 compose）时同理：
+
+```bash
+docker run -d --name ptbrush --network host --restart always \
+  -e PUID=1000 -e PGID=1000 -e WEB_PORT=44445 -e TZ=Asia/Shanghai \
+  -v /path/to/ptbrush/data:/app/data \
+  -v /vol2/1000/刷流:/vol2/1000/刷流 \
+  xinya585/ptbrush:latest
+```
+
+Windows 便携版与 Linux 原生安装不需要挂载：程序和 qB 在同一台机器上，直接读本机路径。
 
 ### 环境变量
 
@@ -234,6 +266,9 @@ data/
 
 **Q：删种记录能留多久？**
 没有过期清理，只按条数展示最近 60 条，历史都在 `ptbrush.db` 的 `brushdelrecord` 表里。
+
+**Q：孤儿文件检测提示「目录读不到」？**
+说明 qB 的保存目录没有挂进容器，或者挂进去的路径和 qB 里填的不一样。按「保存目录要挂进容器」那一节把同一路径映射加上（例如 `- /vol2/1000/刷流:/vol2/1000/刷流`），重建容器后再点一次；检测只读，没挂载时不会删任何东西。Windows / Linux 原生安装没有这个问题。
 
 **Q：容器版怎么升级？**
 `docker compose pull && docker compose up -d`。容器里的代码在镜像内，程序没法替换自己，所以 Docker 版设置页不显示「程序升级」入口；`data` 目录不动，配置和记录都在。
