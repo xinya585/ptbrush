@@ -3187,8 +3187,15 @@ class QBTorrentService():
                 "少算只会少删，不会误删"
             )
         limit_bytes = int(limit_gb * 1024 ** 3)
+        # 排除明细（H&R / 保护名单 / 手动暂停…）在这条规则的每条日志后面都带上：
+        # 「上限没触发」最常见的原因不是规则坏了，而是用户按仪表盘「做种体积」设的数，
+        # 而那个数把这批不能删的种子也算进去了。
+        excluded_note = self._pool_excluded_summary()
         if total <= limit_bytes:
-            logger.info(f"保种总量 {total / 1024 ** 3:.2f} GiB，未超过上限 {limit_gb:g} GiB，跳过")
+            logger.info(
+                f"保种总量 {total / 1024 ** 3:.2f} GiB，未超过上限 {limit_gb:g} GiB，跳过"
+                + excluded_note
+            )
             return 0
 
         # 时长优先：没做满「做种时长」的种子不进候选。它们仍然计入总量（确实占着盘），
@@ -3228,7 +3235,7 @@ class QBTorrentService():
                 logger.info(
                     f"保种总量 {total / 1024 ** 3:.2f} GiB 超过上限 {limit_gb:g} GiB，"
                     f"但其余 {blocked} 颗都还没做满保种时长 {seed_time_h:g} 小时，"
-                    f"本轮不删（时长优先）"
+                    f"本轮不删（时长优先）" + excluded_note
                 )
             return 0
         # 「还有几颗要删」只在被每轮上限截住时才存在：正常删到上限以下就是收工，
@@ -3281,6 +3288,7 @@ class QBTorrentService():
             f"保种总量 {total / 1024 ** 3:.2f} GiB 超过上限 {limit_gb:g} GiB，"
             f"本轮按做种时长从长到短删 {len(picked)} 颗（约 {freed / 1024 ** 3:.2f} GiB）"
             + tail
+            + excluded_note
         )
 
         # 按下载器分组批量删：同一台只汇报一次、只发一次删除请求
@@ -3405,6 +3413,10 @@ class QBTorrentService():
                 f"（{deferred_fail} 颗删除失败、约 {failed_bytes / 1024 ** 3:.2f} GiB 仍占着盘，"
                 f"下一轮重试）"
             )
+        if exhausted and blocked:
+            # 卡在「可删的删完了、剩下的没做满时长」时，把口径差额也带上：
+            # 这时用户最想不通的就是「明明盘上比上限多」，答案通常在 H&R / 暂停那批里。
+            summary += excluded_note
         logger.info(summary)
         return deleted
 
@@ -3476,6 +3488,15 @@ class QBTorrentService():
         total = 0
         self._pool_partial = False
         self._pool_ignored = []
+        # 被口径排除掉的那几类（暂停/停止、H&R、保护名单、没下完、体积读不出）按类别记颗数和体积：
+        # 「保种总量」规则和仪表盘「做种体积」不是一套口径（后者包含 H&R / 保护名单 / 手动暂停），
+        # 用户照着仪表盘的数字设上限、规则却一直不触发时，唯一的解释就在这几个数字里。
+        self._pool_excluded: Dict[str, Dict[str, int]] = {}
+
+        def _excluded(kind: str, size: int) -> None:
+            slot = self._pool_excluded.setdefault(kind, {"count": 0, "bytes": 0})
+            slot["count"] += 1
+            slot["bytes"] += max(0, int(size or 0))
         # 掉线下载器忽略时长：0 = 一台读不到就算总量不完整（默认，最保守）
         try:
             ignore_hours = float(
@@ -3517,22 +3538,78 @@ class QBTorrentService():
                 offline_changed = True
                 _OFFLINE_WARNED.pop(key, None)
             for t in torrents:
-                if not getattr(t, "completed", False):
-                    continue
-                if str(getattr(t, "state", "") or "") not in SEEDING_STATES:
-                    continue
+                state = str(getattr(t, "state", "") or "")
                 size = int(getattr(t, "total_size", 0) or 0) or int(getattr(t, "size", 0) or 0)
                 if size <= 0:
+                    _excluded("size_zero", 0)
+                    continue
+                if not getattr(t, "completed", False):
+                    _excluded("unfinished", size)
+                    continue
+                if state not in SEEDING_STATES:
+                    # 手动暂停/停止单独一类（用户意图：这颗留着），其余（error/missingFiles 等）归「其它状态」
+                    _excluded("paused" if state in USER_PAUSED_STATES else "other_state", size)
                     continue
                 if self._is_protected(t, keep):
+                    _excluded("protected", size)
                     continue
                 if (str(t.site or ""), str(t.torrent_id or "")) in hr_keys:
+                    _excluded("hr", size)
                     continue
                 items.append((t, qb, size))
                 total += size
         if offline_changed:
             self._write_offline_state(offline)
         return items, total
+
+    # 排除类别的展示名：顺序也是日志里的顺序（用户最想看到的是「暂停了几颗」）
+    _POOL_EXCLUDED_LABELS = (
+        ("paused", "手动暂停/停止"),
+        ("hr", "H&R"),
+        ("protected", "保护名单"),
+        ("other_state", "其它状态（报错/缺文件等）"),
+        ("unfinished", "没下完"),
+    )
+
+    def _pool_excluded_summary(self) -> str:
+        """把 `seeding_pool` 排除掉的那几类拼成一句人话，附在「保种总量」日志后面。
+
+        为什么要有这段：`seeding_pool` 按产品口径排除了 H&R、保护名单、手动暂停/停止的种子
+        （它们不能被删，计进总量只会逼规则去删别的种），而仪表盘「做种体积」卡片是把这些
+        全算进去的。用户照仪表盘的数去设「保种总量上限」，数字永远对不上、规则看着像没生效。
+        有差额时把来源写清楚，比反复解释口径省事。
+        """
+        data = getattr(self, "_pool_excluded", None) or {}
+        parts: List[str] = []
+        total_bytes = 0
+        for key, label in self._POOL_EXCLUDED_LABELS:
+            slot = data.get(key) or {}
+            count = int(slot.get("count") or 0)
+            size = int(slot.get("bytes") or 0)
+            if count <= 0 or size <= 0:
+                continue
+            total_bytes += size
+            parts.append(f"{label} {count} 颗 {size / 1024 ** 3:.1f} GiB")
+        if not parts:
+            return ""
+        return (
+            f"（另有 {total_bytes / 1024 ** 3:.1f} GiB 按口径不计入保种总量："
+            + "、".join(parts)
+            + "；仪表盘「做种体积」包含这部分，所以会比这里大）"
+        )
+
+    def _pool_excluded_payload(self) -> Dict[str, Dict[str, float]]:
+        """同一份排除明细的结构化版本，给接口/诊断卡用（体积统一 GiB）。"""
+        data = getattr(self, "_pool_excluded", None) or {}
+        out: Dict[str, Dict[str, float]] = {}
+        for key, label in self._POOL_EXCLUDED_LABELS:
+            slot = data.get(key) or {}
+            count = int(slot.get("count") or 0)
+            size = int(slot.get("bytes") or 0)
+            if count <= 0 or size <= 0:
+                continue
+            out[key] = {"label": label, "count": count, "gb": round(size / 1024 ** 3, 1)}
+        return out
 
     @single_flight("clean_by_car_rules")
     def clean_by_car_rules(self) -> int:
@@ -6213,6 +6290,14 @@ class BrushService():
             "seed_volume_gb": round(seeding_gb, 1),
             "seed_volume_limit_gb": round(volume_limit_gb, 1),
         }
+        # 口径差额（H&R / 保护名单 / 手动暂停…）：仪表盘「做种体积」把它们算进去了，
+        # 这里只算「能删的」，把差多少颗、多少 GiB 一并给出去，诊断卡就不用再解释。
+        excluded = cleaner._pool_excluded_payload()
+        if excluded:
+            snapshot["seed_volume_excluded"] = excluded
+            snapshot["seed_volume_excluded_gb"] = round(
+                sum(float(item.get("gb") or 0) for item in excluded.values()), 1
+            )
         ignored = getattr(cleaner, "_pool_ignored", None) or []
         if ignored:
             # 有下载器掉线够久、被排除在统计外：这个「已用」比真实存量小，
@@ -6232,7 +6317,7 @@ class BrushService():
                 "seed_volume_full",
                 f"保种总量 {seeding_gb:.1f} GiB 已达到上限 {volume_limit_gb:g} GiB，"
                 f"本轮没有加种（等删种把存量降回上限以下；还没做满保种时长的种子不会被删，"
-                f"要等它们做满）",
+                f"要等它们做满）" + cleaner._pool_excluded_summary(),
                 snapshot,
             )
         return "", "", snapshot

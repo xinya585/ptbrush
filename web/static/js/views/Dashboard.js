@@ -650,6 +650,13 @@ export default defineComponent({
                     ? r.seed_volume_gb + ' / ' + r.seed_volume_limit_gb + ' GiB'
                     : r.seed_volume_gb + ' GiB');
             }
+            if (r.seed_volume_excluded_gb) {
+                // 上面这个「已用」只算能删的种子（暂停/停止、H&R、保护名单不参与删种），
+                // 单独报一行差额，免得用户拿仪表盘「做种体积」和这里对不上、以为规则没生效
+                const parts = Object.values(r.seed_volume_excluded || {})
+                    .map(x => x.label + ' ' + x.count + ' 颗 ' + x.gb + ' GiB');
+                put('不计入总量', r.seed_volume_excluded_gb + ' GiB（' + parts.join('、') + '）');
+            }
             if (Array.isArray(r.seed_pool_ignored) && r.seed_pool_ignored.length) {
                 // 这些下载器掉线够久、按「掉线下载器忽略时长」被排除：上面的保种总量不含它们
                 const detail = r.seed_pool_ignored
