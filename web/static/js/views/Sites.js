@@ -1,4 +1,4 @@
-import { defineComponent, computed, ref, onMounted, onUnmounted } from 'vue';
+import { defineComponent, computed, ref, watch, onMounted, onUnmounted } from 'vue';
 import { ElMessage, ElMessageBox } from 'element-plus';
 import { api } from '../api.js';
 import CookieCloudCard from '../components/CookieCloudCard.js';
@@ -51,6 +51,11 @@ function emptySite() {
         library_name: '',
         type: '',
         base_url: '',
+        // 上一次因为「选了站点库里某个站」自动填进来的地址；名字再换站时只覆盖这个值，
+        // 用户自己手填/手改过的地址一律不动
+        auto_url: '',
+        // 同 auto_url，记自动选上的解析方式；名字改成库外的站时把它收回去
+        auto_type: '',
         rss_url: '',
         cookie: '',
         api_key: '',
@@ -113,6 +118,9 @@ export default defineComponent({
         // 站点配置库（pre-dessert-sites）每周一 04:19 自动同步一次：图标 + 适配变化
         const libReport = ref(null);
         const libLoading = ref(false);
+        // 站点库里的「名称 → 域名」清单：新建站点的名称下拉用它，选中就顺手填地址
+        const libSites = ref([]);
+        const libLoaded = ref(false);
         // 单站刷新按域名列出「正在刷的站」：以前只存一个 key，同时刷两站时
         // 先回来的那个会把 key 清空，另一个站的按钮提前解禁、还能再点一次
         const refreshingKeys = ref([]);
@@ -667,6 +675,98 @@ export default defineComponent({
             d.name_source = 'library';
         }
 
+        // ---- 站点名称下拉：站点库里的「名字 ↔ 域名」，选中就把地址与解析方式填上 ----
+        // 站点库由 pre-dessert-sites 每周同步，接口只给名称/域名/备用域名/解析方式，
+        // 没有收录的站（新兴站、私站）照旧手打名字，下拉允许自由输入。
+        function loadLibSites() {
+            if (libLoaded.value) return;
+            api.get('/api/sites/library').then((res) => {
+                const list = Array.isArray(res && res.sites) ? res.sites.slice() : [];
+                // 接口按编码序返回，中文会乱；这里按中文排序规则（等同拼音序）重排一次
+                list.sort((a, b) => String(a.name || '').localeCompare(String(b.name || ''), 'zh-Hans-CN'));
+                libSites.value = list;
+                libLoaded.value = true;
+            }).catch(() => {
+                // 站点库没同步成功 / 接口异常时不卡住新建流程：下拉退化成纯输入
+                libSites.value = [];
+                libLoaded.value = true;
+            });
+        }
+
+        // 上一次处理过的站点名（用来判断「换站」时地址该不该跟着改）
+        const libLastName = ref('');
+        const libByName = computed(() => {            const map = new Map();
+            (libSites.value || []).forEach((item) => {
+                const key = String(item.name || '').trim().toLowerCase();
+                if (key && !map.has(key)) map.set(key, item);
+            });
+            return map;
+        });
+
+        function libHit(name) {
+            const key = String(name || '').trim().toLowerCase();
+            return key ? (libByName.value.get(key) || null) : null;
+        }
+
+        function libUrlOf(entry) {
+            const domain = String((entry && entry.domain) || '').trim().toLowerCase();
+            return domain ? `https://${domain}` : '';
+        }
+
+        // 只覆盖「空着的」或「上一次自动填进来的」地址：用户手填/手改过的地址不碰，
+        // 免得选个站把人家已配置的地址冲掉
+        function applyLibEntry(entry, prevEntry) {
+            const d = draft.value;
+            if (!d || !entry) return;
+            const url = libUrlOf(entry);
+            const cur = String(d.base_url || '').trim();
+            // 编辑已有站点时，存下来的地址可能正好等于它原来那个站的库内域名，
+            // 这种也算「跟库走」，换站才能跟着改地址
+            const prevUrl = libUrlOf(prevEntry);
+            const followable = !cur || cur === d.auto_url || (!!prevUrl && cur === prevUrl);
+            if (url && followable) {
+                d.base_url = url;
+                d.auto_url = url;
+            }
+            // 解析方式只在「自动推断」时才替用户选，手选过的不动
+            if (!String(d.type || '').trim() && entry.type) {
+                d.type = entry.type;
+                d.auto_type = entry.type;
+            }
+            if (entry.name) d.library_name = entry.name;
+        }
+
+        // 名字从库里的站改成库外的名字（新站/私站/自己加后缀）：把自动填进来的地址与解析方式收回去，
+        // 否则会带着上一个站的域名保存，测种/刷流一路报 Cookie 失效
+        function dropAutoEntry() {
+            const d = draft.value;
+            if (!d) return;
+            const cur = String(d.base_url || '').trim();
+            if (d.auto_url && cur === d.auto_url) {
+                d.base_url = '';
+                d.auto_url = '';
+            }
+            if (d.auto_type && String(d.type || '') === d.auto_type) d.type = '';
+            d.auto_type = '';
+            d.library_name = '';
+        }
+
+        watch(() => (draft.value ? draft.value.name : ''), (name) => {
+            const d = draft.value;
+            if (!d) return;
+            const prevEntry = libHit(libLastName.value);
+            const entry = libHit(name);
+            libLastName.value = name;
+            if (entry) {
+                // 名字与库里的中文名完全一致 → 跟随站点库（库里改名会自动跟上）
+                d.name_source = String(name || '').trim() === String(entry.name || '') ? 'library' : 'user';
+                applyLibEntry(entry, prevEntry);
+            } else if (String(name || '').trim()) {
+                d.name_source = 'user';
+                dropAutoEntry();
+            }
+        });
+
         function validate() {
             const d = draft.value || {};
             const name = (d.name || '').trim();
@@ -855,6 +955,7 @@ export default defineComponent({
             loadSupport();
             loadDownloaders();
             loadLib();
+            loadLibSites();
             document.addEventListener('click', closeMenuOnOutside);
             scheduleHourlyRefresh();
             document.addEventListener('visibilitychange', onVisibility);
@@ -1159,6 +1260,7 @@ export default defineComponent({
             sortedSites, counts, maxUp, maxDown,
             load, refreshAll, refreshOne, openEdit, openNew, closeModal, toggleMenu, toggleProxy,
             libReport, libLoading, libText, libChanged, loadLib, syncLib,
+            libSites, libLoaded, libHit, libUrlOf,
             browse, statusMeta, statusTitle, upText, downText, ratioText, seedingText,
             initialOf, iconBroken, barStyle, domainOf, humanBytes,
             headerValue, setHeaderValue, secretPlaceholder, secretBusy, secretError, loadSecret,
@@ -1446,8 +1548,36 @@ export default defineComponent({
                                             站点名称
                                             <span class="sm-src" :class="draft.name_source === 'library' ? 'lib' : 'own'">{{ draft.name_source === 'library' ? '跟随站点库' : (draft.name_source === 'user' ? '自定义' : '未标记') }}</span>
                                         </div>
-                                        <el-input v-model="draft.name" placeholder="例如 家园 / 天空 / 馒头" @input="draft.name_source = 'user'" />
+                                        <el-select
+                                            v-model="draft.name"
+                                            filterable
+                                            allow-create
+                                            default-first-option
+                                            clearable
+                                            placeholder="选择或输入站点名称，自动填域名"
+                                            class="sm-lib-pick"
+                                            style="width:100%;">
+                                            <el-option
+                                                v-for="item in libSites"
+                                                :key="item.domain + '|' + item.name"
+                                                :label="item.name"
+                                                :value="item.name">
+                                                <span class="sm-lib-opt">
+                                                    <span class="sm-lib-opt-name">{{ item.name }}</span>
+                                                    <span class="sm-lib-opt-dom">{{ item.domain }}</span>
+                                                    <span v-if="item.added" class="sm-lib-opt-flag">已添加</span>
+                                                </span>
+                                            </el-option>
+                                        </el-select>
+                                        <div v-if="libHit(draft.name)" class="sm-help sm-lib-hit">
+                                            站点库里对上「{{ libHit(draft.name).name }}」：地址
+                                            <b>{{ libUrlOf(libHit(draft.name)) || '库内无域名' }}</b>
+                                            <template v-if="libHit(draft.name).type">，解析方式 {{ libHit(draft.name).type }}</template>
+                                            ，已自动填好，可再手改。
+                                        </div>
                                         <div class="sm-help">
+                                            下拉里是站点库已收录的 <b>{{ libSites.length }}</b> 个站，选中会顺手把域名与解析方式填上；
+                                            库里没有的站（新站、私站、改名站）直接输入名字即可。
                                             <template v-if="draft.library_name && draft.library_name !== draft.name">
                                                 站点库里的名字是「{{ draft.library_name }}」，
                                                 <a class="sm-link" href="#" @click.prevent="useLibName">用库名</a>

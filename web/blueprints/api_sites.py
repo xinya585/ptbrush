@@ -8,6 +8,7 @@
 路由一览：
   GET    /api/sites                     站点列表（配置 + 最新快照 + 统计 + 图标）
   GET    /api/sites/support             支持的类型与字段说明
+  GET    /api/sites/library             站点配置库里的「名称 → 域名」（新建站点下拉 + 自动填地址）
   GET    /api/sites/overview            仪表盘用的批量账号概览（兼容老接口）
   GET    /api/sites/icon?domain=        站点图标（base64 解码后直接返回二进制）
   POST   /api/sites                     新增
@@ -434,6 +435,80 @@ def sites_support():
             },
         }
     )
+
+
+_LIB_TYPE = {
+    # 站点库里 schema 写法五花八门：同一种程序有几个名字，NexusPHP 的站还会标成
+    # 各自站点的专属 schema（ttg / hdsky / chdbits…）。这里统一归到本程序的四个适配器上，
+    # 认不出来的留空，前端就不替用户选解析方式。
+    "nexusphp": "nexusphp",
+    "ttg": "nexusphp",
+    "hdsky": "nexusphp",
+    "chdbits": "nexusphp",
+    "u2": "nexusphp",
+    "opencd": "nexusphp",
+    "zhuque": "nexusphp",
+    "pt52pt": "nexusphp",
+    "attendance_captcha": "nexusphp",
+    "mteam": "mteam",
+    "m-team": "mteam",
+    "mtorrent": "mteam",
+    "peergo": "peergo",
+    "rousi": "peergo",
+    "gazelle": "gazelle",
+    "dicmusic": "gazelle",
+    "dic": "gazelle",
+}
+# 少数库条目没写 schema，按站点 id 兜一下（这几个是明确非 NexusPHP 的）
+_LIB_SID_TYPE = {
+    "dic": "gazelle",
+    "mteam": "mteam",
+    "rousi": "peergo",
+}
+
+
+@api_sites_bp.route("/api/sites/library", methods=["GET"])
+@login_required
+def sites_library():
+    """站点配置库（pre-dessert-sites）里的站：名称、域名、备用域名、解析方式。
+
+    前端「新建站点」的站点名称下拉用它：选中名字顺手把地址与解析方式填上，
+    省掉用户去站点里翻域名这一步。已配置的站标 added=True，页面里给个「已添加」提示，
+    但仍可选中（有的是要按备用域名再加一份配置）。
+    """
+    try:
+        from tasks.predessert import library_groups
+    except Exception as e:
+        logger.exception("读取站点库失败")
+        return jsonify({"error": f"站点库读不到：{e}", "sites": [], "total": 0}), 500
+    try:
+        groups = library_groups() or []
+    except Exception as e:
+        logger.exception("读取站点库失败")
+        return jsonify({"error": f"站点库读不到：{e}", "sites": [], "total": 0}), 500
+    try:
+        configured = {_key_of(s) for s in (PTBrushConfig().sites or [])}
+    except Exception:
+        configured = set()
+    items = []
+    for g in groups:
+        domain = str(g.get("domain") or "")
+        sid = str(g.get("sid") or "").strip().lower()
+        schema = str(g.get("schema") or "").strip().lower()
+        items.append(
+            {
+                "sid": g.get("sid") or "",
+                "name": g.get("name") or "",
+                "domain": domain,
+                "aliases": list(g.get("aliases") or []),
+                "type": _LIB_TYPE.get(schema) or _LIB_SID_TYPE.get(sid, ""),
+                "schema": g.get("schema") or "",
+                "added": bool(domain) and (domain in configured or site_domain_of(domain) in configured),
+            }
+        )
+    # 按站名排（中文按 pinyin 没法在纯 Python 里做，交给前端按中文排序；这里给稳定顺序）
+    items.sort(key=lambda x: (str(x["name"] or ""), str(x["domain"] or "")))
+    return jsonify({"sites": items, "total": len(items)})
 
 
 @api_sites_bp.route("/api/sites/icon", methods=["GET"])

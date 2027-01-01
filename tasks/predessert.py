@@ -379,7 +379,8 @@ def _load_library():
                     hosts.append(host)
         if not hosts:
             continue
-        groups.append({"sid": sid, "name": name, "domain": hosts[0], "aliases": hosts[1:]})
+        groups.append({"sid": sid, "name": name, "domain": hosts[0], "aliases": hosts[1:],
+                       "schema": str(cfg.get("schema") or "")})
         for host in hosts:
             alias_map.setdefault(host, hosts[0])
     _LIB_CACHE["key"] = key

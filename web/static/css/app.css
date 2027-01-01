@@ -6493,6 +6493,27 @@ body {
 }
 .sm-link:hover { text-decoration: underline; }
 
+/* 站点名称下拉：选项右侧带域名，已配置过的站补一枚小标记 */
+.sm-lib-pick .el-select__wrapper { min-height: 32px; }
+.sm-lib-opt {
+    display: flex; align-items: center; gap: 8px;
+    width: 100%; min-width: 0;
+}
+.sm-lib-opt-name { flex: 0 1 auto; color: #223046; }
+.sm-lib-opt-dom {
+    flex: 1 1 auto; min-width: 0;
+    overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+    font-size: 11px; color: #9aa7b8;
+}
+.sm-lib-opt-flag {
+    flex: none;
+    padding: 0 5px;
+    border-radius: 999px;
+    font-size: 10px; line-height: 15px; letter-spacing: .2px;
+    color: #8a94a6; background: rgba(138, 148, 166, .12);
+}
+.sm-lib-hit b { color: #1f6feb; font-weight: 600; }
+
 /* 开关贴片 */
 .sm-toggle {
     height: 100%;
