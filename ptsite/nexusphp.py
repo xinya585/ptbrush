@@ -1091,6 +1091,7 @@ class NexusPhpSpider(BaseSiteSpider):
         checked = 0
         skipped_promo = 0
         skipped_known = 0
+        skipped_keyword = 0
         detail_failed = 0
         detail_unusable = 0
         item_errors = 0
@@ -1121,6 +1122,13 @@ class NexusPhpSpider(BaseSiteSpider):
                 # 一轮 50 条里通常只有几条是新的，全部核对等于每 10 分钟给站点刷 50 个详情页。
                 if str(torrent_id) in skip_ids:
                     skipped_known += 1
+                    continue
+                # 站点排除关键词只看标题，而这里已经拿到标题了：命中就别再往下读详情页。
+                # 以前这类条目要开完详情页才在上层被丢掉 —— 一条关键词种白花一次请求，
+                # 一轮下来能和真正的免费种抢几十次。产出结果不变，只是不再白读。
+                keywords = getattr(self, "exclude_keywords", None) or []
+                if keywords and any(kw in title.lower() for kw in keywords):
+                    skipped_keyword += 1
                     continue
                 if enc_ok:
                     self._remember_link(torrent_id, enclosure)
@@ -1213,6 +1221,7 @@ class NexusPhpSpider(BaseSiteSpider):
             f"[{self.site_name}] RSS 模式完成：条目 {len(items)}，详情核对 {checked}，"
             f"促销不符 {skipped_promo}，产出 {emitted}"
             + (f"，已刷过跳过 {skipped_known}" if skipped_known else "")
+            + (f"，排除关键词跳过 {skipped_keyword}" if skipped_keyword else "")
             + (f"，优惠历史预筛掉 {prefiltered}" if prefiltered else "")
             + (f"，详情页没取到 {detail_failed}" if detail_failed else "")
             + (f"，条目解析失败 {item_errors}" if item_errors else "")

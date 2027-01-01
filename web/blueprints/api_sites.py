@@ -744,6 +744,15 @@ def _migrate_site_name(old_name: str, new_name: str) -> None:
     except Exception as e:  # noqa: BLE001
         logger.warning(f"站点改名迁移 RSS 轮次失败（跳过）: {e}")
 
+    # 3.5) 抓种状态里的站点键：单站抓种周期读的就是它。改名不迁的话该站会被当成
+    # 「从没抓过」，刚设的长周期立刻失效、下一轮就抓，旧名字还留一条孤儿记录。
+    try:
+        from tasks.services import migrate_fetch_state_site_name
+
+        migrate_fetch_state_site_name(old_name, new_name)
+    except Exception as e:  # noqa: BLE001
+        logger.warning(f"站点改名迁移抓种状态失败（跳过）: {e}")
+
     # 4) qB 站点标签：放后台做，别让一次改名卡住接口；失败只影响标签显示
     threading.Thread(
         target=_retag_site_async, args=(old_name, new_name), name="site-retag", daemon=True

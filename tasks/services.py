@@ -745,6 +745,55 @@ def filter_candidate_reason(candidate, promotions, exclude_hr=True, min_free_hou
     return ""
 
 
+def migrate_fetch_state_site_name(old_name: str, new_name: str) -> bool:
+    """站点改名后把 `fetch_state.json` 里的站点键一起迁走，动了文件返回 True。
+
+    这份状态里的 `sites` 按站点名记「该站上次抓完的时刻」，是单站抓种周期
+    （站点配置里填的「抓种周期（分钟）」）的唯一依据。改名不迁的话键就断了：
+    下一次读到空值按「从没抓过」处理，刚设了 180 分钟周期的站会立刻被抓一次，
+    周期形同失效；旧名字还会在文件里留一条查不到的孤儿记录。
+    """
+    if not old_name or not new_name or old_name == new_name:
+        return False
+    path = PtTorrentService._state_path()
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return False
+    except Exception as e:  # noqa: BLE001
+        logger.warning(f"站点改名迁移抓种状态失败（读不了 {path.name}，跳过）: {e}")
+        return False
+    if not isinstance(raw, dict):
+        return False
+    sites = raw.get("sites")
+    if not isinstance(sites, dict) or old_name not in sites:
+        return False
+
+    def _ts(value) -> float:
+        try:
+            return float(value)
+        except (TypeError, ValueError):
+            return 0.0
+
+    moved = sites.pop(old_name)
+    # 新名字下已经有记录（改回原名再改一次）时取较晚的那个时刻，别把更新的记录盖回旧的
+    sites[new_name] = max(_ts(moved), _ts(sites.get(new_name)))
+    raw["sites"] = sites
+    tmp = path.with_suffix(".json.tmp")
+    try:
+        tmp.write_text(json.dumps(raw, ensure_ascii=False, indent=2), encoding="utf-8")
+        os.replace(tmp, path)
+    except Exception as e:  # noqa: BLE001
+        logger.warning(f"站点改名迁移抓种状态失败（写不进去，跳过）: {e}")
+        try:
+            tmp.unlink(missing_ok=True)
+        except OSError:
+            pass
+        return False
+    logger.info(f"站点改名迁移：抓种状态 {old_name} → {new_name}")
+    return True
+
+
 # 从PT站获取种子
 class PtTorrentService():
 
