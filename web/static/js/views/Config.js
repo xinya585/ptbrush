@@ -171,8 +171,9 @@ export default defineComponent({
     components: { SizeInput, WorkTimePicker },
     setup() {
         const form = reactive(emptyForm());
-        const supportedSites = ref([]);
-        const siteTypes = ref([]);
+        // 页面只渲染 form.brush / form.sites / promotionTypes 这几块：
+        // supported_sites / site_types 后端仍在回，但刷流配置页没有任何地方用到，
+        // 以前存下来纯粹是两份没人读的 ref，去掉省得以后误以为这里有站点库数据。
         const promotionTypes = ref([]);
         const loaded = ref(false);
         const loading = ref(false);
@@ -303,8 +304,6 @@ export default defineComponent({
                 targetsTouched.value = false;
                 Object.assign(form.brush, data.brush);
                 form.sites = data.sites || [];
-                supportedSites.value = data.supported_sites || [];
-                siteTypes.value = data.site_types || [];
                 promotionTypes.value = data.promotion_types || [];
                 loaded.value = true;
             } catch (e) {
@@ -373,6 +372,8 @@ export default defineComponent({
         }
 
         async function testSite(site) {
+            // 刷流配置页的站点表没有测试按钮（连通性测试在「站点配置」页做），
+            // 这个入口留着给旧调用方用，参数与 /api/config/test-site 对齐。
             try {
                 const res = await api.post('/api/config/test-site', {
                     name: site.name,
@@ -474,7 +475,7 @@ export default defineComponent({
         onMounted(load);
 
         return {
-            form, brushSiteList, supportedSites, siteTypes, promotionTypes, loaded, loading, saving,
+            form, brushSiteList, promotionTypes, loaded, loading, saving,
             load, save, testSite, togglePromotion, siteKey,
             clearDeleteConditions, runOnce, running,
             isTargeted, toggleTarget, targetSummary, persistTargets,

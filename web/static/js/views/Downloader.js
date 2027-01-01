@@ -1,5 +1,5 @@
 import { defineComponent, reactive, ref, onMounted, computed } from 'vue';
-import { ElMessage } from 'element-plus';
+import { ElMessage, ElMessageBox } from 'element-plus';
 import { api } from '../api.js';
 
 /**
@@ -69,7 +69,22 @@ export default defineComponent({
             items.value.push(emptyItem(items.value.length + 1));
         }
 
-        function removeItem(index) {
+        // 删除下载器要二次确认：这里一点就少一张卡，接着随手「保存」就真的从 config.toml 里
+        // 删掉了；绑在这台下载器上的站点会退回主下载器，种子落到别的盘、配额也按另一台算。
+        async function removeItem(index) {
+            const item = items.value[index];
+            if (!item) return;
+            const alias = (item.alias || '').trim() || `下载器${index + 1}`;
+            try {
+                await ElMessageBox.confirm(
+                    `删除下载器「${alias}」？保存后才会真正生效。绑在这台下载器上的站点会退回第一个（主）下载器，`
+                    + '已下完的种子不会被删除，只是之后不再按它统计剩余空间与任务数。',
+                    '删除下载器',
+                    { type: 'warning', confirmButtonText: '删除', cancelButtonText: '取消' },
+                );
+            } catch (e) {
+                return;
+            }
             items.value.splice(index, 1);
         }
 

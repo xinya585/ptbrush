@@ -131,6 +131,8 @@ export default defineComponent({
 
         // 窄屏（手机 / 小屏平板）顶部横向菜单放不下，改成汉堡 + 右侧抽屉。
         const isMobile = ref(false);
+        // onMounted 里建的 ResizeObserver 句柄，onUnmounted 时逐个断开（见下面的注释）
+        let resizeObservers = [];
         const menuOpen = ref(false);
         let mq = null;
 
@@ -151,11 +153,16 @@ export default defineComponent({
             if (mq.addEventListener) mq.addEventListener('change', applyViewport);
             // 首次渲染时内容还没撑出滚动条，必须等数据加载后重新测；
             // 之后内容增加/减少会改变 .el-main 的 content 宽度，用 ResizeObserver 跟进。
+            // 观察器要留句柄：卸载时不断开的话，回调会一直挂在已经移除的节点上，
+            // 每进一次外壳就多一个观察器（刷新屏宽时白跑一遍测量）。
+            const observers = [];
             nextTick(() => {
                 syncScrollbar();
                 const main = document.querySelector('.el-main');
                 if (main && window.ResizeObserver) {
-                    new ResizeObserver(syncScrollbar).observe(main);
+                    const ro = new ResizeObserver(syncScrollbar);
+                    ro.observe(main);
+                    observers.push(ro);
                 }
                 setTimeout(syncScrollbar, 800);
             });
@@ -163,15 +170,22 @@ export default defineComponent({
             nextTick(() => {
                 syncNotice();
                 if (noticeBox.value && window.ResizeObserver) {
-                    new ResizeObserver(syncNotice).observe(noticeBox.value);
+                    const ro = new ResizeObserver(syncNotice);
+                    ro.observe(noticeBox.value);
+                    observers.push(ro);
                 }
                 setTimeout(syncNotice, 400);
             });
+            resizeObservers = observers;
         });
 
         onUnmounted(() => {
             window.removeEventListener('resize', syncScrollbar);
             if (mq && mq.removeEventListener) mq.removeEventListener('change', applyViewport);
+            (resizeObservers || []).forEach((ro) => {
+                try { ro.disconnect(); } catch (e) { /* 老浏览器没有 disconnect 也不影响 */ }
+            });
+            resizeObservers = [];
         });
 
         // 右侧「加入 QQ 群」浮标：竖排文字贴在状态栏上方，点一下从右侧滑出二维码面板。

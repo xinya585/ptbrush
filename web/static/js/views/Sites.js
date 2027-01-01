@@ -968,12 +968,24 @@ export default defineComponent({
                 return;
             }
             try {
-                const res = await api.delete(apiPath(site.domain));
-                sites.value = sites.value.filter(s => s.domain !== site.domain);
+                const res = await api.delete(apiPath(site.domain || site.name));
+                // 只在本地摘卡片是不够的：后端删站时的键可能是「显式 domain」，也可能是从
+                // base_url / rss_url 推出来的域名，甚至退回站点名。没配域名的站按 domain 比
+                // 永远不相等，卡片会留在页面上、点进去又报 404。这里用后端回的 removed
+                // （名字 + 实际键）比对，最后再拉一次列表兜住所有边角情况。
+                const gone = (res && res.removed) || {};
+                const goneKey = String(gone.domain || '');
+                const goneName = String(gone.name || '');
+                sites.value = sites.value.filter(s => {
+                    if (goneKey && s.domain === goneKey) return false;
+                    if (goneName && (s.name || '') === goneName) return false;
+                    return !(s.domain === site.domain && (site.domain || '') !== '');
+                });
                 // 删掉的正好是「参与刷流」名单里最后一个站时，后端会把名单改成
                 // 「一个都不参与」（否则空名单等于全站参与），这里必须把原因说出来
                 if (res && res.note) ElMessage.warning(res.note);
                 else ElMessage.success(`已删除站点「${site.name}」`);
+                await load();
             } catch (e) {
                 ElMessage.error(e.message || '删除失败');
             }
@@ -1463,8 +1475,8 @@ export default defineComponent({
                         </button>
                         <button
                             class="ptc-op"
-                            :class="{ 'is-busy': refreshingKeys.includes(site.domain) }"
-                            :disabled="refreshingKeys.includes(site.domain)"
+                            :class="{ 'is-busy': refreshingKeys.includes(site.domain || site.name) }"
+                            :disabled="refreshingKeys.includes(site.domain || site.name)"
                             title="刷新这个站点的账号数据"
                             @click="refreshOne(site)">
                             <svg class="ptc-op-icon" viewBox="0 0 24 24" aria-hidden="true">
@@ -1486,8 +1498,8 @@ export default defineComponent({
                         </button>
                         <button
                             class="ptc-op ptc-op-proxy"
-                            :class="{ on: site.proxy, 'is-busy': proxyBusy === site.domain }"
-                            :disabled="proxyBusy === site.domain"
+                            :class="{ on: site.proxy, 'is-busy': proxyBusy === (site.domain || site.name) }"
+                            :disabled="proxyBusy === (site.domain || site.name)"
                             :title="site.proxy ? '已开启系统代理，点击关闭' : '已关闭系统代理，点击开启'"
                             @click="toggleProxy(site)">
                             <svg class="ptc-op-icon" viewBox="0 0 24 24" aria-hidden="true">
@@ -1674,18 +1686,10 @@ export default defineComponent({
                                     <div class="sm-l">RSS 地址</div>
                                     <div class="rss-addr-row">
                                         <el-input v-model="draft.rss_url" placeholder="https://pt.example.com/torrentrss.php?rows=50&amp;passkey=..." />
-                                        <el-select v-model="draft.rss_rows" class="rss-rows-pick" placeholder="推荐 50">
-                                            <el-option
-                                                v-if="draft.rss_rows && ![50, 100, 150, 200].includes(Number(draft.rss_rows))"
-                                                :value="Number(draft.rss_rows)"
-                                                :label="draft.rss_rows + ' 条（当前）'" />
-                                            <el-option :value="50" label="推荐 50" />
-                                            <el-option :value="100" label="100 条" />
-                                            <el-option :value="150" label="150 条" />
-                                            <el-option :value="200" label="200 条" />
-                                        </el-select>
+                                        <!-- 条数只留下面「每次抓几条」一个输入框：这里以前还有个 50/100/150/200
+                                             的下拉，两个控件写同一个值，改完一个再看另一个对不上，容易以为没生效。 -->
                                     </div>
-                                    <div class="sm-help">右侧数字＝每次从这条 RSS 取多少条，保存后生效并覆盖地址里的 <b>rows=</b>；默认 <b>50</b>，少于 20 容易漏免费种。</div>
+                                    <div class="sm-help">抓种条数在下面「每次抓几条」里填（常用 50 / 100 / 200），保存后生效并覆盖地址里的 <b>rows=</b>；默认 <b>50</b>，少于 20 容易漏免费种。</div>
                                     <div v-if="(draft.rss_url || '').trim()" class="rss-run-note">
                                         <div class="rss-run-note-title">
                                             <span>填了 RSS 之后的运行方式</span>
@@ -1739,6 +1743,9 @@ export default defineComponent({
                                         <el-input-number v-model="draft.rss_rows" :min="0" :max="200" :step="10" controls-position="right" class="st-num" />
                                         <div class="sm-help">建议 50；填 0 或不填按 50 处理。</div>
                                     </div>
+                                </div>
+                                <!-- 兜底单独一行：三列网格里塞五项会空一格，两块兜底说明也容易和上面的开关混着看 -->
+                                <div class="sm-grid c3">
                                     <div class="sm-f">
                                         <div class="sm-toggle" :class="{ 'is-on': !!draft.list_promo_fallback }">
                                             <div class="sm-toggle-row">

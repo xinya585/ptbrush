@@ -22,7 +22,6 @@ export default defineComponent({
         const historyRows = ref([]);
         const statusInfo = ref({ pending: 0, sent_last_hour: 0, worker: false });
         const sampleEvent = ref('delete');
-        const showSecret = reactive({});
 
         const form = reactive({
             enabled: false,
@@ -233,7 +232,7 @@ export default defineComponent({
 
         return {
             loading, saving, loaded, testing, events, channelTypes, historyRows, statusInfo,
-            sampleEvent, showSecret, form, typeMap, enabledCount,
+            sampleEvent, form, typeMap, enabledCount,
             fieldsOf, labelOf, addChannel, changeType, removeChannel, load, save, testChannel,
             sendSample, refreshHistory, clearHistory, failDetail, runDaily,
         };
@@ -327,7 +326,7 @@ export default defineComponent({
                             </span>
                             <el-input
                                 v-model="ch.params[f.key]"
-                                :type="f.secret && !showSecret[ch.id + f.key] ? 'password' : 'text'"
+                                :type="f.secret ? 'password' : 'text'"
                                 :show-password="!!f.secret"
                                 :placeholder="f.placeholder || ''"
                                 clearable />
@@ -430,3 +429,4 @@ export default defineComponent({
         </div>
     `,
 });
+

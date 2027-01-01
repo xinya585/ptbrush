@@ -15,7 +15,7 @@ const SITES = [
     { name: '彩虹岛', domain: 'ptchdbits.co', type: 'NexusPHP', list: 'torrents.php', free: 7, free2x: 0, note: 'H&R 走详情页判定' },
     { name: '春天', domain: 'springsunday.net', type: 'NexusPHP', list: 'torrents.php', free: 27, free2x: 0, note: '1/3/14 日返还种不计入免费，按口径跳过' },
     { name: '瓷器', domain: 'hdwing.org', type: 'NexusPHP', list: 'torrents.php', free: 2, free2x: 0, note: '列表页促销位只有空占位，改读 promotion.php 优惠历史并按下/截止时间判定；H&R 详情页是注释占位，0 表示无考核，全站也不强制' },
-    { name: '高清杜比', domain: 'uhddolby.com', type: 'NexusPHP', list: 'torrents.php', free: 73, free2x: 2, note: '标准标记，含 2X免费' },
+    { name: '高清杜比', domain: 'uhdolby.com', type: 'NexusPHP', list: 'torrents.php', free: 73, free2x: 2, note: '标准标记，含 2X免费' },
     { name: '观众', domain: 'audiences.me', type: 'NexusPHP', list: 'torrents.php', free: 78, free2x: 0, note: '无 spstate 筛选器，靠正文标记识别' },
     { name: '海豚', domain: 'dicmusic.com', type: 'Gazelle', list: 'torrents.php?freetorrent=1', free: 3, free2x: 0, note: '音乐站，列表页带 freetorrent=1 直接只取免费种，按 tl_free 标记判剩余时间' },
     { name: '憨憨', domain: 'hhanclub.net', type: 'NexusPHP', list: 'torrents.php', free: 69, free2x: 0, note: 'Tailwind 版式，促销标签在标题后' },

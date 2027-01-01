@@ -220,7 +220,9 @@ def get_stats():
                     "dlspeed": 0 if stale or not latest_status else latest_status.dlspeed,
                     "up_total": 0 if stale or not latest_status else latest_status.up_total_size,
                     "dl_total": 0 if stale or not latest_status else latest_status.dl_total_size,
-                    "free_space": 0 if stale or not latest_status or not hasattr(latest_status, "free_space_size") else latest_status.free_space_size,
+                    # 剩余空间和活跃种子数保持同一口径：qB 读不到时回 None（界面显示「—」），
+                    # 不再填 0。填 0 会被读成「磁盘已经满了」，而实际只是没拿到数据。
+                    "free_space": None if stale or not latest_status or not hasattr(latest_status, "free_space_size") else latest_status.free_space_size,
                     "timestamp": latest_status.created_time.strftime("%Y-%m-%d %H:%M:%S") if latest_status else "",
                 },
                 "torrents": torrents_data,

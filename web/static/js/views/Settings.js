@@ -95,7 +95,8 @@ export default defineComponent({
             }
         }
 
-        async function testProxy() {            proxyTesting.value = true;
+        async function testProxy() {
+            proxyTesting.value = true;
             try {
                 const res = await api.post('/api/security/proxy/test', proxyForm.value);
                 if (res?.ok) ElMessage.success(res.message);

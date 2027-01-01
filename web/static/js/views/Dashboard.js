@@ -11,7 +11,8 @@ export default defineComponent({
             dlspeed: 0,
             up_total: 0,
             dl_total: 0,
-            free_space: 0,
+            // 初始为 null：第一帧还没拿到数据时显示「—」，别先闪一个「0 GiB」
+            free_space: null,
             timestamp: '',
         });
         const torrents = ref([]);
@@ -73,7 +74,15 @@ export default defineComponent({
                     ? '—'
                     : formatGiB(seedVolume.value),
             },
-            { label: '剩余空间', unit: 'GiB', val: formatGiB(stats.free_space) },
+            {
+                // 剩余空间：后端在 qB 读不到时回 None，这里必须显示「—」。
+                // 以前落到 formatGiB(0) 上显示「0 GiB」，看着像磁盘已经满了。
+                label: '剩余空间',
+                unit: 'GiB',
+                val: stats.free_space === null || stats.free_space === undefined
+                    ? '—'
+                    : formatGiB(stats.free_space),
+            },
         ]);
 
         // ---- 未识别这一类（认不出站点归属的种子）：单独一块，不混进管理种子 ----
@@ -1071,7 +1080,7 @@ export default defineComponent({
                         <template #default="{ row }"><span class="num">{{ row.addedText }}</span></template>
                     </el-table-column>
                     <el-table-column label="分享率" width="88" align="right">
-                        <template #default="{ row }"><span class="num">{{ row.ratio.toFixed(2) }}</span></template>
+                        <template #default="{ row }"><span class="num">{{ Number(row.ratio || 0).toFixed(2) }}</span></template>
                     </el-table-column>
                 </el-table>
                 <div class="brush-mobile-list">
@@ -1084,7 +1093,7 @@ export default defineComponent({
                             <div class="brush-mobile-kv"><span>体积</span><span>{{ row.sizeText }}</span></div>
                             <div class="brush-mobile-kv"><span>状态</span><span>{{ row.stateText }}</span></div>
                             <div class="brush-mobile-kv"><span>加种时间</span><span>{{ row.addedText }}</span></div>
-                            <div class="brush-mobile-kv"><span>分享率</span><span>{{ row.ratio.toFixed(2) }}</span></div>
+                            <div class="brush-mobile-kv"><span>分享率</span><span>{{ Number(row.ratio || 0).toFixed(2) }}</span></div>
                         </div>
                     </div>
                 </div>
