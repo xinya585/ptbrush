@@ -1091,14 +1091,15 @@ export default defineComponent({
                     <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;">
                         <span>未识别</span>
                         <span style="color:#909399;font-size:12px;">
-                            {{ unrecognizedView.count }} 颗 · {{ unrecognizedView.sizeText }} GiB ｜ 不计入做种体积，也不参与自动删种
+                            {{ unrecognizedView.count }} 颗 · {{ unrecognizedView.sizeText }} GiB ｜ 暂不计入做种体积与自动删种，软件会自动识别纳管
                         </span>
                     </div>
                 </template>
                 <div class="unrecognized-hint">
-                    这些种子在下载器的刷流分类里，但库里没有它们的站点归属（例如加种成功后正好重启，或种子被改过名），
-                    所以既不算「管理种子」、也不进做种体积。标签列是加种时写进下载器的站点名，仅供参考；
-                    要收回管理，到下载器里确认后手动删掉或重新加种即可。
+                    这些种子在下载器的刷流分类里，但软件还没认出它们的站点归属（例如手工拖进来的，或加种成功后正好重启）。
+                    软件每 5 分钟自动导入一次：能认出站点的会补齐促销、免费截止、H&amp;R 与体积，之后与软件自己抓种下载的完全一样——
+                    进种子列表、算做种体积与今日下载计费，并受免费到期、条件删种、保种总量等全部规则管理。
+                    持续认不出来的（站点没配置、站内已下架）会留在这里，可以到站点页用「同步 qB 种子」手动再试一次。
                 </div>
                 <el-table :data="unrecognizedView.items" size="small" stripe max-height="320" class="unrecognized-table">
                     <el-table-column label="种子名" min-width="300" show-overflow-tooltip>

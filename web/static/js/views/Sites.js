@@ -2121,12 +2121,13 @@ export default defineComponent({
                             :loading="qbsBusy"
                             :disabled="!qbsResult || !qbsResult.ready"
                             @click="qbsToApply">写入种子库</el-button>
-                        <span class="probe-tip">扫描只读；写入后这些种子才会被统计、占下载位、受限速与删种规则管理</span>
+                        <span class="probe-tip">软件每 5 分钟自动跑一次同样的纳管流程；这里是立即手动触发。写入后这些种子才进做种体积、今日下载计费，并受限速与删种/保种规则管理</span>
                     </div>
 
                     <div class="probe-hint">
                         识别方式：读每颗种子 <b>.torrent</b> 里的 comment（PT 站通常写的就是详情页地址）→ 解析出站点与种子 ID → 读详情页补促销、免费截止、H&amp;R。
                         comment 里没有链接时，用 tracker 域名匹配已配置站点，再按种子名到站内搜索；仍拿不到 ID 的会列在下面，需要站点配置或手动处理。
+                        定时任务对「认不出 / 失败」的种子会退避（6 小时内不重试、连续 5 次失败后不再自动重试），本页的「重新扫描」不受这个限制。
                     </div>
 
                     <template v-if="qbsResult">

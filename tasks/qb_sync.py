@@ -27,7 +27,7 @@ from urllib.parse import urlsplit
 from loguru import logger
 
 from config.config import PTBrushConfig, site_domain_of
-from db import SeedMeta, Torrent as TorrentDB, hash_key
+from db import SeedMeta, Torrent as TorrentDB, SyncTry, hash_key
 from ptsite import TorrentFetch
 
 # comment / 页面里出现的 URL；中文标点、括号、引号都当边界
@@ -559,10 +559,17 @@ def _free_end_for(detail: Optional[Dict[str, Any]], now: datetime) -> Tuple[date
 
 
 def sync_unknown_torrents(apply: bool = True, limit: int = MAX_ITEMS,
-                          only_hash: str = "") -> Dict[str, Any]:
+                          only_hash: str = "", skip_hashes: Optional[set] = None,
+                          loosen: bool = True, quiet: bool = False) -> Dict[str, Any]:
     """扫描 qB 分类里软件不认识的种子并补齐。
 
     apply=False 只预演：不写 SeedMeta / 候选池，返回「能补成什么样」。
+
+    skip_hashes：这些 infohash 本轮直接跳过（自动导入用它做退避，见 db.SyncTry）。
+    loosen：是否把「还是旧版默认 3 秒」的站点间隔临时压到 1 秒——只给手动同步用；
+    定时自动导入必须尊重站点自己的限速，不能借后台任务悄悄放宽。
+    quiet：没有新种要处理时把汇总日志降到 debug。定时任务每 5 分钟一轮，
+    分类里本来就没有手工种时不该每轮往日志里写一条一样的「同步完成」。
     """
     started = time.time()
     try:
@@ -599,6 +606,7 @@ def sync_unknown_torrents(apply: bool = True, limit: int = MAX_ITEMS,
     total = 0
     recognized = 0
     truncated = 0
+    skipped = 0
     error = ""
 
     def fetcher_of(row: Dict[str, Any]) -> Optional[TorrentFetch]:
@@ -612,7 +620,8 @@ def sync_unknown_torrents(apply: bool = True, limit: int = MAX_ITEMS,
             fetchers[key] = None
             return None
         fetchers[key] = fetcher
-        _loosen_default_limit(getattr(fetcher, "_spider", None))
+        if loosen:
+            _loosen_default_limit(getattr(fetcher, "_spider", None))
         return fetcher
 
     try:
@@ -635,6 +644,11 @@ def sync_unknown_torrents(apply: bool = True, limit: int = MAX_ITEMS,
                     recognized += 1
                     continue
                 if only_hash and hkey != str(only_hash).strip().lower():
+                    continue
+                # 自动导入的退避：这颗最近试过、或已经失败到上限，本轮不再碰它
+                # （不计进 items，否则日志里「本轮处理 N 颗」会被退避的种子撑大）
+                if skip_hashes and hkey in skip_hashes:
+                    skipped += 1
                     continue
                 if qb_hash in seen:
                     continue
@@ -778,11 +792,17 @@ def sync_unknown_torrents(apply: bool = True, limit: int = MAX_ITEMS,
     blocked = sum(1 for it in items if it["status"] in ("unknown_site", "no_tid", "no_detail"))
     failed = sum(1 for it in items if it["status"] in ("error", "detail_failed"))
 
-    logger.info(
+    summary = (
         f"qB 种子同步：分类内 {total} 颗，已识别 {recognized}，"
         f"新识别 {ready}（写入 {applied}），站点未配置/无 ID {blocked}，失败 {failed}"
+        + (f"，退避跳过 {skipped} 颗" if skipped else "")
         + (f"，本轮上限 {limit} 颗，还剩 {truncated} 颗下轮再同步" if truncated else "")
     )
+    if quiet and not items and not error:
+        # 定时任务每一轮都会走到这里：分类里本来就没有手工种时，别每 5 分钟写一条一样的日志
+        logger.debug(f"qB 种子同步：分类内 {total} 颗全部已识别，没有手工种待导入")
+    else:
+        logger.info(summary)
     return {
         "ok": not error,
         "error": error,
@@ -794,7 +814,125 @@ def sync_unknown_torrents(apply: bool = True, limit: int = MAX_ITEMS,
         "ready": ready,
         "blocked": blocked,
         "failed": failed,
+        "skipped": skipped,
         "truncated": truncated,
         "elapsed": round(time.time() - started, 1),
         "items": items,
     }
+
+
+# --------------------------------------------------------------- 定时自动导入
+# 每轮最多自动处理多少颗手工种：一颗要导一次 .torrent，至多再加一次站内搜索和一次详情页。
+# 6 颗 × 5 分钟一轮 ≈ 每小时七十来颗，刚拖进来的一批种十来分钟就能全部纳管；
+# 又不至于因为分类里堆着几百颗认不出的种子，把站点连着打到 429。
+AUTO_LIMIT = 6
+# 同一颗种子的重试间隔：「站点没配 / 站内已下架」这类认不出的种子，重复试也不会有新结果。
+# 6 小时一次足够覆盖「刚把站点加进配置」这种真实变化，也不会每轮都去搜一遍。
+AUTO_RETRY_HOURS = 6
+# 连续试满这么多次还在失败，就不再自动重试（站点页的手动「同步」按钮不受这个限制）
+AUTO_MAX_ATTEMPTS = 5
+
+
+def _load_skip(now: datetime) -> set:
+    """本轮要退避的 infohash：最近试过的、以及失败到上限的。"""
+    skip = set()
+    try:
+        since = now - timedelta(hours=AUTO_RETRY_HOURS)
+        for row in SyncTry.select():
+            hkey = hash_key(row.hash or "")
+            if not hkey:
+                continue
+            if int(row.attempts or 0) >= AUTO_MAX_ATTEMPTS:
+                # 试到上限：留给手动同步，自动这边彻底放手
+                skip.add(hkey)
+                continue
+            last = row.last_time
+            if last and last > since:
+                skip.add(hkey)
+    except Exception as e:  # noqa: BLE001
+        # 读不到退避表就当没有退避：宁可多重试一轮，也不要因为这张表坏了让手工种永远不纳管
+        logger.warning(f"读取手工种导入尝试记录失败，本轮不做退避: {e}")
+    return skip
+
+
+def _note_try(qb_hash: str, status: str, message: str, now: datetime) -> None:
+    """记一次失败的尝试（成功的不记，直接删行）。"""
+    hkey = hash_key(qb_hash)
+    if not hkey:
+        return
+    try:
+        row = SyncTry.get_or_none(SyncTry.hash == hkey)
+        if row is None:
+            row = SyncTry(hash=hkey, attempts=0)
+        row.attempts = int(row.attempts or 0) + 1
+        row.status = str(status or "")[:64]
+        row.message = str(message or "")[:200]
+        row.last_time = now
+        row.save()
+    except Exception as e:  # noqa: BLE001
+        logger.warning(f"记录手工种导入尝试失败（不影响本轮结果）: {e}")
+
+
+def _clear_try(qb_hash: str) -> None:
+    hkey = hash_key(qb_hash)
+    if not hkey:
+        return
+    try:
+        SyncTry.delete().where(SyncTry.hash == hkey).execute()
+    except Exception as e:  # noqa: BLE001
+        logger.debug(f"清理手工种导入记录失败（种子已纳管，不影响管理）: {e}")
+
+
+def auto_import_manual(limit: int = AUTO_LIMIT) -> Dict[str, Any]:
+    """定时入口：把刷流分类里手工加的种子自动补成「软件认识的种子」。
+
+    与站点页「同步」按钮的区别只有三点，别当成两套逻辑：
+    - 每轮只处理几颗（AUTO_LIMIT），一颗一颗来，走站点自己的限速（不借后台任务放宽）；
+    - 用 SyncTry 退避：最近试过 / 失败到上限的本轮不碰，避免每 5 分钟重打站点；
+    - 无需人工点按钮，5 分钟内自动纳管。
+
+    纳管之后与软件自己抓种下载的种子完全同一条链路：
+    - seedmeta 建立 hash → 站点/ID/免费截止映射：仪表盘列表能显示站点与免费到期，
+      「免费到期」规则按它判断；
+    - 候选池 Torrent 补齐促销/H&R/H&R 时长/体积/做种数（`brushed=True`）：分数、
+      「条件删种」「保种总量」「Tracker 核对」「今日下载（计费）」都按这张表读；
+    - 站点标签由 sync_qb_site_tags 补齐，仪表盘按站点统计做种数/做种量。
+    """
+    now = datetime.now()
+    skip = _load_skip(now)
+    try:
+        result = sync_unknown_torrents(
+            apply=True, limit=limit, skip_hashes=skip, loosen=False, quiet=True,
+        )
+    except Exception as e:  # noqa: BLE001
+        logger.error(f"手工种自动导入失败: {e}")
+        return {"ok": False, "auto": True, "error": str(e)[:200], "applied": 0, "items": []}
+
+    items = list(result.get("items") or [])
+    applied = 0
+    for item in items:
+        qb_hash = str(item.get("hash") or "")
+        status = str(item.get("status") or "")
+        if status == "applied":
+            applied += 1
+            _clear_try(qb_hash)
+            logger.info(
+                f"手工种已纳管：{item.get('site') or '?'}.{item.get('torrent_id') or '?'} "
+                f"{(item.get('name') or '')[:60]}" + (f"（{item['message']}）" if item.get("message") else "")
+            )
+        else:
+            # 认不出 / 没 ID / 详情页失败：记一次，之后按退避跳过
+            _note_try(qb_hash, status, str(item.get("message") or ""), now)
+    # 只留最近 30 天：种子被删掉之后没人再来清这张表，别让它无限长
+    try:
+        SyncTry.delete().where(SyncTry.last_time < now - timedelta(days=30)).execute()
+    except Exception as e:  # noqa: BLE001
+        logger.debug(f"清理过期手工种导入记录失败: {e}")
+
+    if items:
+        logger.info(
+            f"手工种自动导入：本轮处理 {len(items)} 颗，纳管 {applied} 颗，"
+            f"待重试 {len(items) - applied} 颗，退避跳过 {result.get('skipped') or 0} 颗"
+        )
+    result["auto"] = True
+    return result

@@ -367,6 +367,8 @@ def migrate_database():
             SeedMeta,
             # 刷流加种流水（每日/每小时配额的唯一计数依据，只增不改）
             BrushAddLog,
+            # 手工种自动导入的尝试记录（退避 / 失败上限，成功即删）
+            SyncTry,
         ])
 
         # 第一次升级到带「加种流水」的版本：把近 7 天已加成功的种子补记进流水，
@@ -532,6 +534,28 @@ class SeedMeta(BaseModel):
     torrent_id = peewee.CharField(default="")
     name = peewee.CharField(default="")
     free_end_time = peewee.DateTimeField()
+
+    class Meta:
+        database = database
+
+
+class SyncTry(BaseModel):
+    """手工加进刷流分类的种子：自动导入的尝试记录（同一颗别每轮重打站点）。
+
+    背景：老版本只在站点页留了一个「同步」按钮，手工拖进 qB 分类的种子要人点一次
+    才能被认出来。做成定时自动导入后，麻烦的是「认不出来的那几颗」——每 5 分钟一轮
+    都会重新导出 .torrent、再去站内搜一次，既打站点又刷日志。这张表按 infohash 记
+    「试了几次、上次什么结果」，自动导入按它做退避：
+    - 6 小时内试过的不再试（`AUTO_RETRY_HOURS`）；
+    - 连续失败到 5 次就不再自动重试（`AUTO_MAX_ATTEMPTS`），留给站点页的手动同步；
+    - **导入成功立刻删掉这一行**：seedmeta 里已有映射，这颗种子从此走正常管理链路。
+    """
+
+    hash = peewee.CharField(unique=True, index=True)
+    attempts = peewee.IntegerField(default=0)
+    status = peewee.CharField(default="")       # applied / unknown_site / no_tid / error ...
+    message = peewee.CharField(default="")
+    last_time = peewee.DateTimeField(default=datetime.now, index=True)
 
     class Meta:
         database = database

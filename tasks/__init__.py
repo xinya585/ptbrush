@@ -27,6 +27,8 @@ _TASK_TITLES = {
     "fetch_qb_status": "采集下载器状态",
     "brush": "刷流加种",
     "sync_qb_site_tags": "同步站点标签",
+    # 手工拖进刷流分类的种子：自动识别站点、补齐促销/免费期/H&R，纳入与自抓种一致的管理
+    "sync_qb_manual_torrents": "手工种自动纳管",
     "check_brush_torrents": "删种与体检",
     "tracker_check": "Tracker 状态核对",
     "history_purge": "历史数据清理",
@@ -112,6 +114,16 @@ def brush():
 @catch_error
 def sync_qb_site_tags():
     QBTorrentService().sync_site_tags()
+
+
+# 手工拖进刷流分类的种子：自动补成「软件认识的种子」，之后与自抓种同一条管理链路。
+# 模块内部延迟导入：qb_sync 会连带拉 ptsite / 站点适配器，放在任务函数里导，
+# 网页进程只是 import tasks 时不必为它多付启动时间。
+@catch_error
+def sync_qb_manual_torrents():
+    from tasks.qb_sync import auto_import_manual
+
+    auto_import_manual()
 
 
 # 定期检查刷流种子：到期清理 + 无活跃清理 + 条件删种 + 动态删种（周期由 check_interval 控制）
