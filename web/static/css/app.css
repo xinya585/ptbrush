@@ -6960,7 +6960,8 @@ body {
     display: flex;
     align-items: center;
     gap: 10px;
-}
+    /* 卡头内边距/分隔线/渐变的声明块以前少了这一层括号，成了孤立规则被浏览器丢掉：
+       结果所有 el-card 的卡头没有内边距、也没有底部细分隔线。 */
     padding: 12px 18px;
     border-bottom: 1px solid var(--pb-line-soft);
     background: linear-gradient(180deg, #fcfdff, #ffffff);
@@ -7526,4 +7527,211 @@ body {
     .qq-tab { bottom: 46px; padding: 12px 7px; font-size: 12px; }
     .qq-panel { bottom: 46px; width: min(268px, 84vw); }
     .qq-tab.is-open { right: min(268px, 84vw); }
+}
+
+/* 仪表盘「正在执行的刷流站点」卡头：窄屏时标题独占一行，别把标题折成两半 */
+.brush-sites-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    flex-wrap: wrap;
+}
+
+.brush-sites-meta {
+    color: #909399;
+    font-size: 12px;
+}
+
+/* ===== 节日横幅（元旦 / 新年）：只在仪表盘顶部出现，过窗口自动消失 =====
+   配色沿用全站的冷色底（青蓝）配一点点暖金，避免整页突然变红；
+   文字都用现有墨色 / 次要色，保证和下面的卡片是一个体系。 */
+.festive-hero {
+    position: relative;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 18px;
+    margin-bottom: 18px;
+    padding: 18px 20px 18px 22px;
+    border-radius: 14px;
+    border: 1px solid rgba(56, 189, 248, .26);
+    background:
+        radial-gradient(120% 160% at 0% 0%, rgba(186, 230, 253, .55) 0%, rgba(186, 230, 253, 0) 46%),
+        radial-gradient(100% 140% at 100% 0%, rgba(253, 230, 138, .32) 0%, rgba(253, 230, 138, 0) 52%),
+        linear-gradient(120deg, #f7fbff 0%, #f2f9ff 52%, #fffdf7 100%);
+    box-shadow: 0 10px 26px -22px rgba(15, 42, 76, .55), inset 0 1px 0 rgba(255, 255, 255, .8);
+    overflow: hidden;
+    transition: box-shadow .25s ease, border-color .25s ease;
+}
+
+.festive-hero:hover {
+    border-color: rgba(56, 189, 248, .44);
+    box-shadow: 0 16px 34px -24px rgba(15, 42, 76, .6), inset 0 1px 0 rgba(255, 255, 255, .9);
+}
+
+/* 顶上一条缓慢流动的细带：青 → 金 → 淡紫，作为「节日灯带」的克制表达 */
+.festive-hero-band {
+    position: absolute;
+    left: 0;
+    right: 0;
+    top: 0;
+    height: 3px;
+    background: linear-gradient(90deg,
+        rgba(34, 211, 238, .0) 0%,
+        rgba(34, 211, 238, .85) 18%,
+        rgba(125, 211, 252, .55) 40%,
+        rgba(253, 224, 71, .75) 62%,
+        rgba(196, 181, 253, .6) 82%,
+        rgba(34, 211, 238, 0) 100%);
+    background-size: 220% 100%;
+    animation: festive-flow 9s linear infinite;
+}
+
+@keyframes festive-flow {
+    from { background-position: 0% 0; }
+    to { background-position: -220% 0; }
+}
+
+/* 右下角一层浅浅的雪点，纯装饰，不接收事件 */
+.festive-hero::after {
+    content: "";
+    position: absolute;
+    right: -10px;
+    bottom: -18px;
+    width: 210px;
+    height: 120px;
+    pointer-events: none;
+    background-image:
+        radial-gradient(circle at 12% 30%, rgba(56, 189, 248, .28) 1.4px, transparent 1.6px),
+        radial-gradient(circle at 38% 62%, rgba(56, 189, 248, .2) 1.2px, transparent 1.4px),
+        radial-gradient(circle at 62% 26%, rgba(253, 224, 71, .38) 1.4px, transparent 1.6px),
+        radial-gradient(circle at 84% 58%, rgba(56, 189, 248, .22) 1.1px, transparent 1.3px);
+    background-size: 100% 100%;
+    opacity: .9;
+}
+
+.festive-hero-body {
+    position: relative;
+    z-index: 1;
+    min-width: 0;
+}
+
+.festive-kicker {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 12px;
+    font-weight: 600;
+    letter-spacing: .6px;
+    color: #0284c7;
+}
+
+.festive-spark {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: linear-gradient(135deg, #22d3ee, #facc15);
+    box-shadow: 0 0 0 4px rgba(34, 211, 238, .12);
+    animation: festive-pulse 2.6s ease-in-out infinite;
+}
+
+@keyframes festive-pulse {
+    0%, 100% { box-shadow: 0 0 0 4px rgba(34, 211, 238, .12); }
+    50% { box-shadow: 0 0 0 7px rgba(34, 211, 238, .06); }
+}
+
+.festive-rest {
+    font-weight: 500;
+    color: var(--pb-mut);
+}
+
+.festive-title {
+    margin-top: 8px;
+    font-size: 21px;
+    font-weight: 700;
+    letter-spacing: .2px;
+    color: var(--pb-ink);
+}
+
+.festive-lead {
+    margin-top: 6px;
+    font-size: 13px;
+    line-height: 1.6;
+    color: #4b5b73;
+}
+
+.festive-side {
+    position: relative;
+    z-index: 1;
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    flex: none;
+}
+
+/* 竖排「新年」小印章：青蓝底 + 暖金描边，和顶部灯带呼应 */
+.festive-seal {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 2px;
+    width: 40px;
+    padding: 8px 0;
+    border-radius: 10px;
+    background: linear-gradient(160deg, #0ea5e9 0%, #22d3ee 100%);
+    border: 1px solid rgba(250, 204, 21, .55);
+    box-shadow: 0 8px 18px -12px rgba(14, 165, 233, .8);
+    color: #fff;
+    font-size: 13px;
+    font-weight: 700;
+    letter-spacing: 1px;
+}
+
+.festive-close {
+    padding: 5px 10px;
+    border-radius: 8px;
+    border: 1px solid rgba(134, 149, 171, .3);
+    background: rgba(255, 255, 255, .7);
+    color: #64748b;
+    font-size: 12px;
+    cursor: pointer;
+    transition: color .2s ease, border-color .2s ease, background .2s ease;
+}
+
+.festive-close:hover {
+    color: #0284c7;
+    border-color: rgba(56, 189, 248, .5);
+    background: #fff;
+}
+
+@media (max-width: 820px) {
+    .festive-hero {
+        padding: 14px 52px 14px 16px;
+        gap: 10px;
+    }
+    .festive-title { font-size: 18px; }
+    .festive-lead { font-size: 12px; }
+    /* 窄屏只留右上角「收起」，印章和正文争位置时先让位 */
+    .festive-side { position: absolute; right: 12px; top: 12px; }
+    .festive-seal { display: none; }
+    .festive-close { padding: 4px 8px; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .festive-hero-band { animation: none; }
+    .festive-spark { animation: none; }
+}
+
+/* 删种记录卡头：窄屏把长说明挪到第二行，否则标题会被挤成竖排（「删种记录 · 最近 0 条」折三行） */
+@media (max-width: 820px) {
+    .brush-deletions-head { flex-wrap: wrap; gap: 8px; }
+    .brush-deletions-head > div { flex-wrap: wrap; gap: 8px; }
+    .brush-deletions-tip {
+        order: 2;
+        flex-basis: 100%;
+        line-height: 1.5;
+        font-size: 11px;
+    }
 }

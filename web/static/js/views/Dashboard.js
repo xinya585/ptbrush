@@ -2,6 +2,7 @@ import { defineComponent, computed, reactive, ref, onMounted, onUnmounted } from
 import { ElMessage, ElMessageBox } from 'element-plus';
 import { api } from '../api.js';
 import { formatBytes, formatSpeed, formatGiB, truncate } from '../utils.js';
+import { festiveSkin, dismissFestive } from '../festive.js';
 
 export default defineComponent({
     name: 'Dashboard',
@@ -26,6 +27,14 @@ export default defineComponent({
         const statsConfigured = ref(true);
         const statsStale = ref(false);
         const health = ref({ ok: true, missing: [] });
+
+        // 节日装饰（元旦 / 新年）：只在时间窗口内出现，过点自动消失；点「收起」立即隐藏。
+        // 逻辑全在 festive.js 里，这里只负责拿一次快照 + 收起时把本地开关写上。
+        const festive = ref(festiveSkin());
+        function closeFestive() {
+            dismissFestive();
+            festive.value = null;
+        }
 
         async function loadStats() {
             try {
@@ -801,6 +810,8 @@ export default defineComponent({
             managedCount,
             statCards,
             health,
+            festive,
+            closeFestive,
             reportView,
             formatBytes,
             formatSpeed,
@@ -846,6 +857,23 @@ export default defineComponent({
                     </div>
                 </div>
             </div>
+            <div v-if="festive" class="festive-hero">
+                <div class="festive-hero-band" aria-hidden="true"></div>
+                <div class="festive-hero-body">
+                    <div class="festive-kicker">
+                        <span class="festive-spark" aria-hidden="true"></span>
+                        2027 新年季
+                        <span class="festive-rest">{{ festive.rest }}</span>
+                    </div>
+                    <div class="festive-title">{{ festive.title }}</div>
+                    <div class="festive-lead">{{ festive.lead }}</div>
+                </div>
+                <div class="festive-side">
+                    <div class="festive-seal" aria-hidden="true"><span>新</span><span>年</span></div>
+                    <button type="button" class="festive-close" @click="closeFestive">收起</button>
+                </div>
+            </div>
+
             <el-alert
                 v-if="!health.ok && health.missing?.length"
                 type="warning"
@@ -895,9 +923,9 @@ export default defineComponent({
 
             <el-card class="mt-4 brush-sites" shadow="hover" style="margin-top:16px;">
                 <template #header>
-                    <div style="display:flex;justify-content:space-between;align-items:center;">
+                    <div class="brush-sites-head">
                         <span>正在执行的刷流站点</span>
-                        <span style="color:#909399;font-size:12px;">
+                        <span class="brush-sites-meta">
                             每 5 分钟更新 ｜ 账号数据: {{ brushSitesUpdated || '-' }}
                         </span>
                     </div>
